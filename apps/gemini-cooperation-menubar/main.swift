@@ -1946,9 +1946,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     private var lastPassiveQuotaRefreshClickTime: TimeInterval = 0
     private var pendingQuotaRefreshAfterReply: Bool = false
 
-    private func isGeminiSettingsWindow(_ win: AXUIElement) -> Bool {
+    /// Strictly detects Gemini.app main chat windows so quota sync NEVER targets or clicks inside a chat window
+    /// (even if the user's conversation title contains "设置", "用量", "Settings", or "Usage").
+    private func isGeminiChatWindow(_ win: AXUIElement) -> Bool {
         let title = axStringAttr(win, kAXTitleAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = title.lowercased()
+        if lower == "gemini" || lower.hasPrefix("gemini - ") || lower.hasPrefix("gemini – ") || lower.hasPrefix("gemini — ") {
+            return true
+        }
+        var stack: [(AXUIElement, Int)] = [(win, 0)]
+        var visited = 0
+        while !stack.isEmpty && visited < 180 {
+            let (el, depth) = stack.removeLast()
+            visited += 1
+            let axId = axStringAttr(el, "AXIdentifier")
+            if axId == "sidebar_header_search"
+                || axId == "sidebar_toggle"
+                || axId == "tab_stop_model_selector"
+                || axId == "mic_button"
+                || axId.hasPrefix("sidebar.conversation.") {
+                return true
+            }
+            if axId == "settings_search_field" || axId == "smart_model_selection_toggle" {
+                return false
+            }
+            let role = axStringAttr(el, kAXRoleAttribute as String)
+            if role == "AXMenuButton" {
+                let desc = axStringAttr(el, kAXDescriptionAttribute as String).lowercased()
+                if desc.contains("账号和设置") || desc.contains("account and settings") {
+                    return true
+                }
+            }
+            if depth < 8 {
+                for k in axChildren(el).reversed() { stack.append((k, depth + 1)) }
+            }
+        }
+        return false
+    }
+
+    private func isGeminiSettingsWindow(_ win: AXUIElement) -> Bool {
+        // Hard guard: NEVER mistake a chat window for Settings, regardless of conversation title!
+        if isGeminiChatWindow(win) {
+            return false
+        }
+        let title = axStringAttr(win, kAXTitleAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = title.lowercased()
+        let subrole = axStringAttr(win, kAXSubroleAttribute as String)
         let knownTitles: Set<String> = [
             "设置", "偏好设置", "用量限额", "用量", "常规", "外观", "快捷键",
             "个性化智能服务", "gemini 的声音", "speak to window", "任务", "浏览器",
@@ -1956,62 +1999,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             "settings", "preferences", "usage limits", "usage", "general",
             "appearance", "shortcuts", "extensions", "permissions", "about", "debug",
         ]
-        if knownTitles.contains(lower) || lower.contains("设置") || lower.contains("setting") || lower.contains("偏好") || lower.contains("用量") || lower.contains("usage") {
-            // Confirm it's not a chat window whose title happens to contain a keyword
-            var quickStack: [(AXUIElement, Int)] = [(win, 0)]
-            var quickVisited = 0
-            while !quickStack.isEmpty && quickVisited < 80 {
-                let (el, depth) = quickStack.removeLast()
-                quickVisited += 1
-                let axId = axStringAttr(el, "AXIdentifier")
-                if axId == "settings_search_field" || axId == "smart_model_selection_toggle" {
-                    return true
-                }
-                if axId.hasPrefix("sidebar.conversation.") {
-                    return false
-                }
-                if depth < 6 {
-                    for k in axChildren(el).reversed() { quickStack.append((k, depth + 1)) }
-                }
-            }
-            return true
-        }
-        // Fallback: walk deeper for settings_search_field / 搜索设置 / usage markers
+
+        // Require positive structural proof of a real Settings/Usage window (never blind title substring matching)
         var stack: [(AXUIElement, Int)] = [(win, 0)]
         var visited = 0
-        var hasSidebarConv = false
         var hasSettingsMarker = false
-        while !stack.isEmpty && visited < 160 {
+        while !stack.isEmpty && visited < 240 {
             let (el, depth) = stack.removeLast()
             visited += 1
             let axId = axStringAttr(el, "AXIdentifier")
-            if axId.hasPrefix("sidebar.conversation.") {
-                hasSidebarConv = true
-                break
+            if axId == "sidebar_header_search"
+                || axId == "sidebar_toggle"
+                || axId == "tab_stop_model_selector"
+                || axId == "mic_button"
+                || axId.hasPrefix("sidebar.conversation.") {
+                return false
             }
             if axId == "settings_search_field" || axId == "smart_model_selection_toggle" {
                 hasSettingsMarker = true
                 break
             }
-            let txt = [
-                axStringAttr(el, kAXTitleAttribute as String),
-                axStringAttr(el, kAXDescriptionAttribute as String),
-                axStringAttr(el, kAXValueAttribute as String),
-            ].joined(separator: " ")
-            if txt.contains("搜索设置") || txt.contains("Search Settings") || txt.contains("当前用量") || txt.contains("每周限额") || txt.contains("Current usage") || txt.contains("Weekly limit") || txt == "用量限额" || txt == "Usage limits" {
-                hasSettingsMarker = true
-                break
+            let role = axStringAttr(el, kAXRoleAttribute as String)
+            if role == (kAXTextFieldRole as String) || role == (kAXStaticTextRole as String) || role == "AXHeading" {
+                let txt = [
+                    axStringAttr(el, kAXTitleAttribute as String),
+                    axStringAttr(el, kAXDescriptionAttribute as String),
+                    axStringAttr(el, kAXValueAttribute as String),
+                ].joined(separator: " ")
+                if txt.contains("搜索设置") || txt.contains("Search Settings")
+                    || txt.contains("当前用量") || txt.contains("每周限额")
+                    || txt.contains("Current usage") || txt.contains("Weekly limit")
+                    || txt.contains("方案的用量限额") {
+                    hasSettingsMarker = true
+                    break
+                }
             }
-            if depth < 8 {
+            if depth < 10 {
                 let kids = axChildren(el)
                 for k in kids.reversed() { stack.append((k, depth + 1)) }
             }
         }
-        return !hasSidebarConv && hasSettingsMarker
+        if hasSettingsMarker {
+            return true
+        }
+        return subrole == "AXDialog" && knownTitles.contains(lower)
     }
 
     private func findGeminiSettingsWindow(_ appEl: AXUIElement) -> AXUIElement? {
         let (focused, all) = getGeminiWindows(appEl)
+        // Prefer AXDialog windows first (Gemini.app Settings is an AXDialog, never an AXStandardWindow chat)
+        for w in all {
+            if axStringAttr(w, kAXSubroleAttribute as String) == "AXDialog" && isGeminiSettingsWindow(w) {
+                return w
+            }
+        }
         if let f = focused, isGeminiSettingsWindow(f) { return f }
         for w in all {
             if isGeminiSettingsWindow(w) { return w }
@@ -2113,8 +2154,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                 for k in kids.reversed() { stack.append((k, depth + 1)) }
             }
         }
-        // Fallback: click matched sidebar item frame center directly
-        if let el = matchedEl, let f = axFrame(el), f.width > 4, f.height > 4 {
+        // Fallback: only physically click matched sidebar item when window is visible (NEVER click through a minimized window)
+        let isMinimized = axBoolAttr(win, kAXMinimizedAttribute as String, defaultValue: false)
+        if !isMinimized, let el = matchedEl, let f = axFrame(el), f.width > 4, f.height > 4 {
             clickScreenPoint(CGPoint(x: f.midX, y: f.midY))
             return true
         }
@@ -2287,6 +2329,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
 
     /// Silently clicks the Refresh / 刷新 button inside Gemini.app's Settings -> Usage window via AXPress (zero focus steal).
     private func clickRefreshButtonInSettings(_ win: AXUIElement) -> Bool {
+        // Hard safety guard: NEVER click inside a chat window or non-Usage Settings pane!
+        guard isGeminiSettingsWindow(win) else {
+            return false
+        }
+        let winTitle = axStringAttr(win, kAXTitleAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isUsageWindowTitle = (winTitle == "用量限额" || winTitle == "用量" || winTitle == "usage limits" || winTitle == "usage")
+        let hasUsageContent = buildGeminiQuotaPayload(tokens: collectSettingsUsageTokens(win)) != nil
+        guard isUsageWindowTitle || hasUsageContent else {
+            return false
+        }
+
         func axFrame(_ el: AXUIElement) -> CGRect {
             var pRef: CFTypeRef?
             var sRef: CFTypeRef?
@@ -2321,6 +2374,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                 toolbarFrame = axFrame(el)
             }
             if role == (kAXButtonRole as String) {
+                let subrole = axStringAttr(el, kAXSubroleAttribute as String)
+                if subrole == "AXCloseButton" || subrole == "AXMinimizeButton" || subrole == "AXFullScreenButton" || subrole == "AXZoomButton" {
+                    continue
+                }
                 let enabled = axBoolAttr(el, kAXEnabledAttribute as String, defaultValue: true)
                 if enabled {
                     let labels = [
@@ -2341,17 +2398,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                         }
                     }
                     // Gemini.app's Settings -> Usage refresh button sits at the far right of AXToolbar
-                    // with empty title/description/help/id (unlike the left "隐藏边栏" / sidebar toggle button).
+                    // as an unlabeled AXButton (empty title/description/help/id, unlike "隐藏边栏" or any menu button).
                     if nowInToolbar {
-                        let isSidebarOrWindowControl = labels.contains { raw in
-                            let s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                            return s.contains("边栏") || s.contains("sidebar") || s.contains("隐藏") || s.contains("hide")
+                        let nonEmptyLabels = labels.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty }
+                        let isForbiddenButton = nonEmptyLabels.contains { s in
+                            s.contains("边栏") || s.contains("sidebar") || s.contains("隐藏") || s.contains("hide")
                                 || s.contains("关闭") || s.contains("close") || s.contains("缩放") || s.contains("zoom")
+                                || s.contains("更多") || s.contains("more") || s.contains("菜单") || s.contains("menu")
+                                || s.contains("删除") || s.contains("delete") || s.contains("共享") || s.contains("share")
+                                || s.contains("搜索") || s.contains("search")
                         }
-                        if !isSidebarOrWindowControl {
+                        if !isForbiddenButton && nonEmptyLabels.isEmpty {
                             let f = axFrame(el)
-                            let minRightX = toolbarFrame.width > 100 ? (toolbarFrame.minX + toolbarFrame.width * 0.55) : 0
-                            if f.minX >= minRightX {
+                            let minRightX = toolbarFrame.width > 100 ? (toolbarFrame.minX + toolbarFrame.width * 0.65) : 0
+                            if f.minX >= minRightX && f.width >= 20 && f.width <= 72 {
                                 var actRef: CFArray?
                                 if AXUIElementCopyActionNames(el, &actRef) == .success,
                                    let acts = actRef as? [String],
@@ -2546,16 +2606,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             return
         }
 
-        // Zero-flash silent path: if Gemini.app already has its Usage pane open (even in background / minimized),
-        // silently trigger AXPress Refresh without activating or popping any window!
+        // Zero-flash silent path: if Gemini.app already has its Settings/Usage window open (even in background / minimized),
+        // ensure it's on the Usage pane and silently trigger AXPress Refresh without activating or popping any window!
         let preAppEl = AXUIElementCreateApplication(geminiApp.processIdentifier)
         if let existingSettingsWin = findGeminiSettingsWindow(preAppEl) {
             DispatchQueue.global(qos: .userInteractive).async { [weak self] in
                 guard let self else { return }
+                if self.buildGeminiQuotaPayload(tokens: self.collectSettingsUsageTokens(existingSettingsWin)) == nil {
+                    _ = self.clickUsageTabInSettings(existingSettingsWin)
+                    Thread.sleep(forTimeInterval: 0.40)
+                }
                 self.lastPassiveQuotaRefreshClickTime = Date().timeIntervalSince1970
                 let res = self.refreshAndReadSettingsUsage(existingSettingsWin, maxWaitSeconds: 5.0)
                 if let directPayload = res.payload {
                     self.logPaste("syncGeminiQuota fastPassiveHit refreshed=\(res.refreshed) cur=\(directPayload["current_used_pct"] ?? "nil") wk=\(directPayload["weekly_used_pct"] ?? "nil") label=\(directPayload["updated_label"] ?? "")")
+                    self.postPassiveQuotaDirectlyToServer(directPayload)
                     completion(directPayload)
                     return
                 }

@@ -1943,15 +1943,7 @@ function renderCooperationHtml(token) {
 </head>
 <body>
 <header>
-  <div class="brand">
-    <span class="brand-badge" aria-hidden="true">协</span>
-    <span>Gemini Cooperation</span>
-    <span id="btnSyncPill" class="sync-pill" style="display:none;" title="本地 SSE 实时同步状态 · 点击查看同步与设置">
-      <span id="sseDot" class="dot"></span>
-      <span id="sseStatusText">重连中</span>
-    </span>
-  </div>
-  <div class="header-right">
+  <div class="header-left">
     <div class="tabs" role="tablist" aria-label="功能分区">
       <button class="tab-btn active" data-tab="quota" role="tab">额度</button>
       <button class="tab-btn" data-tab="news" role="tab">热点<span id="newsResetDot" class="news-tab-dot" style="display:none;"></span></button>
@@ -1963,6 +1955,12 @@ function renderCooperationHtml(token) {
       <button class="tab-btn" data-tab="preview" role="tab">预览</button>
       <button class="tab-btn" data-tab="mcp" role="tab">MCP<span id="mcpPendingBadge" class="tab-count-badge"></span></button>
     </div>
+  </div>
+  <div class="header-right">
+    <span id="btnSyncPill" class="sync-pill" style="display:none;margin-bottom:9px;" title="本地 SSE 实时同步状态 · 点击查看同步与设置">
+      <span id="sseDot" class="dot"></span>
+      <span id="sseStatusText">重连中</span>
+    </span>
     <button id="btnQuickStyle" class="style-quick-btn" type="button" title="切换美学风格：宋代美学 / 水墨风" aria-label="切换美学风格">
       <span class="style-quick-dot" aria-hidden="true"></span>
       <span id="quickStyleLabel">宋韵</span>
