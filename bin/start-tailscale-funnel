@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PORT="${MAC_MCP_PORT:-3847}"
+PID_DIR="${HOME}/.gemini/mac-mcp-run"
+mkdir -p "${PID_DIR}"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --port)
+      PORT="${2:-3847}"
+      shift 2
+      ;;
+    *)
+      shift
+      ;;
+  esac
+done
+
+MCP_PID_FILE="${PID_DIR}/mcp.pid"
+MCP_LOG="${PID_DIR}/mcp.log"
+URL_FILE="${PID_DIR}/public-url.txt"
+
+TAILSCALE_BIN="$(command -v tailscale || echo /Applications/Tailscale.app/Contents/MacOS/Tailscale)"
+if [[ ! -x "$TAILSCALE_BIN" ]]; then
+  echo "Error: tailscale CLI not found. Install Tailscale first." >&2
+  exit 1
+fi
+
+NODE_BIN="${MAC_MCP_NODE_BIN:-$(command -v node || true)}"
+if [[ -z "$NODE_BIN" || ! -x "$NODE_BIN" ]]; then
+  echo "Error: node binary not found. Set MAC_MCP_NODE_BIN or install Node.js." >&2
+  exit 1
+fi
+
+# Start local OAuth MCP server if not already healthy on PORT
+if ! curl -sf "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1; then
+  nohup "${SCRIPT_DIR}/mac-mcp-server" --oauth --port "${PORT}" </dev/null >"${MCP_LOG}" 2>&1 &
+  MCP_PID=$!
+  echo "${MCP_PID}" > "${MCP_PID_FILE}"
+
+  for _ in $(seq 1 30); do
+    if curl -sf "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1; then
+      break
+    fi
+    sleep 0.25
+  done
+
+  if ! curl -sf "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1; then
+    echo "Error: mac-mcp-server failed to start. Check ${MCP_LOG}" >&2
+    exit 1
+  fi
+fi
+
+# Expose local PORT via Tailscale Funnel (background)
+"${TAILSCALE_BIN}" funnel --bg "${PORT}"
+
+DNS_NAME="$("${TAILSCALE_BIN}" status --json 2>/dev/null | "${NODE_BIN}" -e '
+  let d = "";
+  process.stdin.on("data", c => d += c);
+  process.stdin.on("end", () => {
+    try {
+      const j = JSON.parse(d);
+      const dns = (j.Self && j.Self.DNSName) ? String(j.Self.DNSName).replace(/\.$/, "") : "";
+      if (dns) process.stdout.write(dns);
+    } catch {}
+  });
+' || true)"
+
+if [[ -z "${DNS_NAME}" ]]; then
+  echo "Warning: Tailscale Funnel started, but could not detect Self.DNSName automatically." >&2
+  echo "Run: tailscale funnel status" >&2
+  exit 0
+fi
+
+PUBLIC_URL="https://${DNS_NAME}"
+echo "${PUBLIC_URL}/mcp" > "${URL_FILE}"
+echo "MCP_URL=${PUBLIC_URL}/mcp"

@@ -1,0 +1,39 @@
+{
+  "name": "gemini-cooperation",
+  "version": "1.5.0",
+  "description": "Local macOS Gemini Cooperation (Song & Ink-Wash UI, Quota Monitor, 44-Source AI News, Prompt/Session/Queue Manager) with optional Mac MCP Server",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/rycan-top/gemini-cooperation.git"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "main": "src/index.js",
+  "bin": {
+    "mac-mcp-server": "bin/mac-mcp-server",
+    "gemini-cooperation": "bin/mac-mcp-server"
+  },
+  "scripts": {
+    "setup": "bash scripts/setup.sh",
+    "start": "node src/index.js",
+    "start:cooperation": "node src/index.js --cooperation-only --port 3848",
+    "start:http": "node src/index.js --http --local-port 3848",
+    "start:oauth": "node src/index.js --oauth --port 3847 --local-port 3848",
+    "build:app": "bash apps/gemini-cooperation-menubar/build.sh",
+    "doctor": "node src/index.js --doctor",
+    "tunnel:start": "./bin/start-gemini-tunnel",
+    "tunnel:stop": "./bin/stop-gemini-tunnel",
+    "ngrok:start": "./bin/start-ngrok-tunnel",
+    "ngrok:stop": "./bin/stop-ngrok-tunnel",
+    "funnel:start": "./bin/start-tailscale-funnel",
+    "funnel:stop": "./bin/stop-tailscale-funnel",
+    "test": "node test/smoke.test.js && node test/oauth.test.js && node test/desktop.test.js && node test/terminal.test.js && node test/cooperation.test.js && node test/cooperation_hud.test.js && node test/news.test.js && node test/tunnel_pin_research.test.js && node test/coding_tools.test.js && node test/audit.test.js && node test/doctor_snapshot.test.js && node test/control_profile_trace.test.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "zod": "^3.25.0"
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "manifest_version": 3,
+  "name": "Gemini Web Bridge & Auto Quota Sync (Mac MCP Cooperation)",
+  "version": "1.1.0",
+  "description": "Localhost-only bridge for (1) zero-click silent background quota sync from Gemini Web, Google One, Flow, Colab & Jules to Mac MCP Cooperation, and (2) reverse research delegation.",
+  "permissions": ["tabs", "alarms"],
+  "host_permissions": [
+    "https://gemini.google.com/*",
+    "https://one.google.com/*",
+    "https://labs.google/*",
+    "https://colab.research.google.com/*",
+    "https://jules.google.com/*",
+    "http://127.0.0.1:3848/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://gemini.google.com/*"],
+      "js": ["quota_main_world.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://gemini.google.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://one.google.com/*",
+        "https://labs.google/*",
+        "https://colab.research.google.com/*",
+        "https://jules.google.com/*"
+      ],
+      "js": ["quota_collector.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

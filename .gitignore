@@ -1,0 +1,15 @@
+node_modules/
+apps/voyager-probe/node_modules/
+apps/gemini-cooperation-menubar/Gemini Cooperation.app/
+.DS_Store
+*.log
+*.db
+*.db-wal
+*.db-shm
+/tmp/
+HANDOFF.md
+PLAN.md
+RESEARCH_NOTE.md
+.env
+.env.local
+secrets.env

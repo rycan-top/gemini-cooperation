@@ -1,0 +1,495 @@
+/* Gemini Cooperation Ops Module: Tunnel One-Click Selector, Local PIN Gate, & Dual-Target Reverse Research Bridge */
+(function () {
+  const hooks = window.__COOPERATION_HOOKS__;
+  if (!hooks) return;
+
+  const { api, toast, esc, copyText } = hooks;
+
+  let tunnelState = null;
+  let tunnelSwitching = false;
+  let pinState = null;
+  let researchState = null;
+
+  // ===== 1. FLOATING LOCAL PIN APPROVAL BANNER =====
+  function renderPinBanner() {
+    const el = document.getElementById("pinApprovalBanner");
+    if (!el) return;
+    const pending = Array.isArray(pinState?.pending) ? pinState.pending : [];
+    if (!pending.length) {
+      el.style.display = "none";
+      el.innerHTML = "";
+      return;
+    }
+
+    const req = pending[0];
+    el.style.display = "block";
+    el.innerHTML =
+      '<div class="pin-banner-inner">' +
+        '<div class="pin-banner-head">' +
+          '<span class="pin-banner-badge">🔐 本地 PIN 授权</span>' +
+          '<strong>' + esc(req.tool) + '</strong>' +
+          '<span class="card-meta">待确认 · 共 ' + pending.length + ' 条</span>' +
+        '</div>' +
+        (req.args_summary ? '<div class="pin-banner-args">' + esc(req.args_summary) + '</div>' : '') +
+        '<div class="pin-banner-row">' +
+          '<span class="card-meta">本次验证码：</span>' +
+          '<code class="pin-code-display" title="核对验证码并输入放行">' + esc(req.pin) + '</code>' +
+          '<input id="pinApproveInput" class="pin-input" type="text" inputmode="numeric" maxlength="6" placeholder="输入 6 位 PIN" autocomplete="off" />' +
+          '<button id="btnPinAllowWindow" class="btn xs ok" type="button">放行 ' + esc(pinState?.ttl_minutes || 30) + ' 分钟</button>' +
+          '<button id="btnPinAllowOnce" class="btn xs primary" type="button">仅放行本次</button>' +
+          '<button id="btnPinDeny" class="btn xs danger" type="button">拒绝</button>' +
+        '</div>' +
+      '</div>';
+
+    const submitDecision = async (action) => {
+      const entered = (document.getElementById("pinApproveInput")?.value || "").trim();
+      if (action !== "deny" && !entered) {
+        toast("请输入上方显示的 6 位 PIN 码以确认授权");
+        document.getElementById("pinApproveInput")?.focus();
+        return;
+      }
+      try {
+        const res = await api("/api/cooperation/pin/decision", {
+          method: "POST",
+          body: JSON.stringify({ id: req.id, pin: entered, action }),
+        });
+        if (res?.status) {
+          pinState = res.status;
+          renderPinBanner();
+          renderPinSettings();
+        }
+        toast(action === "deny" ? "已拒绝本次操作" : (action === "allow_window" ? "PIN 已验证，已开启临时放行窗口" : "PIN 已验证，已放行本次操作"));
+      } catch (err) {
+        toast(err?.message || "PIN 校验失败");
+      }
+    };
+
+    const btnWin = document.getElementById("btnPinAllowWindow");
+    const btnOnce = document.getElementById("btnPinAllowOnce");
+    const btnDeny = document.getElementById("btnPinDeny");
+    const inp = document.getElementById("pinApproveInput");
+    if (btnWin) btnWin.onclick = () => submitDecision("allow_window");
+    if (btnOnce) btnOnce.onclick = () => submitDecision("allow_once");
+    if (btnDeny) btnDeny.onclick = () => submitDecision("deny");
+    if (inp) {
+      inp.onkeydown = (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          submitDecision("allow_window");
+        }
+      };
+    }
+  }
+
+  // ===== 2. TUNNEL ONE-CLICK SELECTOR (IN SETTINGS DIALOG) =====
+  function renderTunnelSelector() {
+    const root = document.getElementById("tunnelSelectorRoot");
+    if (!root) return;
+    if (!tunnelState) {
+      root.innerHTML = '<div class="card-meta">正在检测隧道状态…</div>';
+      return;
+    }
+
+    const active = tunnelState.active_provider || "off";
+    const providers = tunnelState.providers || {};
+    const options = [
+      ["ngrok", "ngrok", providers.ngrok],
+      ["cloudflare", "Cloudflare", providers.cloudflare],
+      ["tailscale", "Tailscale", providers.tailscale],
+      ["off", "关闭", null],
+    ];
+
+    const btnsHtml = options
+      .map(([key, label, info]) => {
+        const disabled = tunnelSwitching || (info && !info.installed);
+        const title = info && !info.installed ? (label + " 未安装") : ("切换到 " + label);
+        return (
+          '<button type="button" class="ops-seg-btn ' + (active === key ? "active" : "") + '" data-tunnel-switch="' + key + '" title="' + esc(title) + '"' + (disabled ? " disabled" : "") + '>' +
+            esc(label) + (info && !info.installed ? " (未装)" : "") +
+          '</button>'
+        );
+      })
+      .join("");
+
+    const urlLine = tunnelState.mcp_url
+      ? '<div class="ops-url-row">' +
+          '<code class="ops-url-code">' + esc(tunnelState.mcp_url) + '</code>' +
+          '<button id="btnCopyTunnelUrl" class="btn xs" type="button">复制</button>' +
+        '</div>'
+      : '<div class="card-meta">当前未开启公网隧道（仅 127.0.0.1 本地模式）</div>';
+
+    root.innerHTML =
+      '<div class="ops-seg-bar">' + btnsHtml + '</div>' +
+      (tunnelSwitching ? '<div class="card-meta" style="margin-top:6px;">正在切换隧道并校验公网地址…</div>' : urlLine);
+
+    root.querySelectorAll("[data-tunnel-switch]").forEach((btn) => {
+      btn.onclick = async () => {
+        const target = btn.dataset.tunnelSwitch;
+        if (!target || tunnelSwitching) return;
+        tunnelSwitching = true;
+        renderTunnelSelector();
+        try {
+          const res = await api("/api/cooperation/tunnel/switch", {
+            method: "POST",
+            body: JSON.stringify({ provider: target }),
+          });
+          tunnelState = res;
+          toast(target === "off" ? "已关闭所有公网隧道" : ("已切换隧道至 " + target));
+        } catch (err) {
+          toast("切换隧道失败：" + (err?.message || "请检查二进制与网络"));
+          await refreshTunnelStatus();
+        } finally {
+          tunnelSwitching = false;
+          renderTunnelSelector();
+        }
+      };
+    });
+
+    const copyBtn = document.getElementById("btnCopyTunnelUrl");
+    if (copyBtn && tunnelState.mcp_url) {
+      copyBtn.onclick = () => copyText(tunnelState.mcp_url, "已复制公网 MCP URL");
+    }
+  }
+
+  async function refreshTunnelStatus() {
+    try {
+      tunnelState = await api("/api/cooperation/tunnel/status");
+      renderTunnelSelector();
+    } catch {}
+  }
+
+  // ===== 3. LOCAL PIN GATE SETTINGS (IN SETTINGS DIALOG) =====
+  function renderPinSettings() {
+    const root = document.getElementById("pinGateSettingsRoot");
+    if (!root) return;
+    if (!pinState) {
+      root.innerHTML = '<div class="card-meta">正在读取 PIN 门禁状态…</div>';
+      return;
+    }
+
+    const enabled = Boolean(pinState.enabled);
+    const unlocked = Boolean(pinState.unlocked && pinState.unlocked_until);
+    const unlockTime = unlocked
+      ? new Date(pinState.unlocked_until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+      : "";
+    const ttl = Number(pinState.ttl_minutes || 30);
+
+    root.innerHTML =
+      '<div class="ops-inline-row">' +
+        '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;">' +
+          '<input id="pinGateEnabledChk" type="checkbox"' + (enabled ? " checked" : "") + ' style="margin:0;" />' +
+          '<span>首次写/执行操作需本地 6 位 PIN 确认</span>' +
+        '</label>' +
+        '<div style="display:flex;align-items:center;gap:6px;">' +
+          '<select id="pinGateTtlSel" style="font-size:11.5px;padding:3px 6px;">' +
+            '<option value="15"' + (ttl === 15 ? " selected" : "") + '>放行 15 分钟</option>' +
+            '<option value="30"' + (ttl === 30 ? " selected" : "") + '>放行 30 分钟</option>' +
+            '<option value="60"' + (ttl === 60 ? " selected" : "") + '>放行 60 分钟</option>' +
+          '</select>' +
+          (enabled && unlocked ? '<button id="btnPinLockNow" class="btn xs" type="button">立即重锁</button>' : '') +
+        '</div>' +
+      '</div>' +
+      '<div class="card-meta" style="margin-top:4px;">' +
+        (enabled
+          ? (unlocked ? ('<span class="ink-dot ok" style="margin-right:5px;"></span>当前处于临时放行窗（至 ' + esc(unlockTime) + '）· 只读工具始终免审') : '<span class="ink-dot warn" style="margin-right:5px;"></span>已开启拦截 · 下一次写文件 / Shell / 派发任务将弹出 6 位本地 PIN 确认')
+          : '<span class="ink-dot" style="margin-right:5px;"></span>未开启 · 写工具目前仅受 OAuth 2.1 与 /audit 紧急暂停开关保护') +
+      '</div>';
+
+    const chk = document.getElementById("pinGateEnabledChk");
+    const sel = document.getElementById("pinGateTtlSel");
+    const lockBtn = document.getElementById("btnPinLockNow");
+
+    const saveCfg = async (extra = {}) => {
+      try {
+        const res = await api("/api/cooperation/pin/config", {
+          method: "POST",
+          body: JSON.stringify({
+            enabled: Boolean(chk?.checked),
+            ttl_minutes: Number(sel?.value || 30),
+            ...extra,
+          }),
+        });
+        if (res?.status) {
+          pinState = res.status;
+          renderPinSettings();
+          renderPinBanner();
+        }
+        toast(extra.lock_now ? "已重新锁定 PIN 授权窗" : (chk?.checked ? "已开启本地 PIN 授权门禁" : "已关闭本地 PIN 授权门禁"));
+      } catch (err) {
+        toast("保存 PIN 配置失败：" + (err?.message || ""));
+      }
+    };
+
+    if (chk) chk.onchange = () => saveCfg();
+    if (sel) sel.onchange = () => saveCfg();
+    if (lockBtn) lockBtn.onclick = () => saveCfg({ lock_now: true });
+  }
+
+  async function refreshPinStatus() {
+    try {
+      pinState = await api("/api/cooperation/pin/status");
+      renderPinBanner();
+      renderPinSettings();
+    } catch {}
+  }
+
+  // ===== 4. DUAL-TARGET REVERSE RESEARCH BRIDGE (GEMINI WEB + GEMINI.APP) =====
+  function statusBadge(st) {
+    const map = {
+      queued_for_web: ["Web 排队中", "accent"],
+      queued_for_app: ["App 队列待发", "warn"],
+      running: ["执行中", "accent"],
+      completed: ["已完成", "ok"],
+      needs_attention: ["需人工处理", "warn"],
+      failed: ["失败", "bad"],
+      cancelled: ["已取消", ""],
+    };
+    const [lbl, cls] = map[st] || [st || "未知", ""];
+    return '<span class="news-badge ' + cls + '">' + esc(lbl) + '</span>';
+  }
+
+  function bindResearchActions(container) {
+    container.querySelectorAll("[data-rj-complete]").forEach((btn) => {
+      btn.onclick = async () => {
+        const jobId = btn.dataset.rjComplete;
+        const pasted = window.prompt("粘贴 Gemini.app / Gemini Web 返回的调研结果（将自动写入 RESEARCH_NOTE.md 并标记任务完成）：");
+        if (!pasted || !pasted.trim()) return;
+        try {
+          await api("/api/cooperation/research/jobs/" + encodeURIComponent(jobId) + "/complete", {
+            method: "POST",
+            body: JSON.stringify({ result_markdown: pasted.trim(), source: "cooperation_ui" }),
+          });
+          toast("已回传结果并标记完成");
+          await refreshResearchJobs();
+        } catch (err) {
+          toast("回传失败：" + (err?.message || ""));
+        }
+      };
+    });
+
+    container.querySelectorAll("[data-rj-cancel]").forEach((btn) => {
+      btn.onclick = async () => {
+        const jobId = btn.dataset.rjCancel;
+        try {
+          await api("/api/cooperation/research/jobs/" + encodeURIComponent(jobId) + "/cancel", {
+            method: "POST",
+            body: JSON.stringify({}),
+          });
+          toast("已取消反向调研任务");
+          await refreshResearchJobs();
+        } catch (err) {
+          toast("取消失败：" + (err?.message || ""));
+        }
+      };
+    });
+
+    container.querySelectorAll("[data-rj-view]").forEach((btn) => {
+      btn.onclick = async () => {
+        const jobId = btn.dataset.rjView;
+        try {
+          const res = await api("/api/cooperation/research/jobs/" + encodeURIComponent(jobId));
+          const md = res?.job?.result_markdown || res?.job?.result_summary || "(无结果内容)";
+          const mdInput = document.getElementById("mdInput");
+          if (mdInput) {
+            mdInput.value = md;
+            document.getElementById("syncDialog")?.close?.();
+            document.querySelector('.tab-btn[data-tab="preview"]')?.click();
+            toast("已载入调研结论到预览页");
+          } else {
+            copyText(md, "已复制调研结论");
+          }
+        } catch (err) {
+          toast("读取结果失败：" + (err?.message || ""));
+        }
+      };
+    });
+  }
+
+  function renderResearchQueueBanner() {
+    const slot = document.getElementById("researchJobsQueueSlot");
+    if (!slot) return;
+    const jobs = Array.isArray(researchState?.jobs) ? researchState.jobs : [];
+    const active = jobs.filter((j) => ["queued_for_app", "queued_for_web", "running", "needs_attention"].includes(j.status));
+    if (!active.length) {
+      slot.innerHTML = "";
+      return;
+    }
+
+    slot.innerHTML =
+      '<div class="ops-research-strip">' +
+        '<div class="ops-research-strip-head">' +
+          '<strong>反向调研任务（宿主 0 Token 等待中 · ' + active.length + ' 条）</strong>' +
+          '<span class="card-meta">' + (researchState?.web_bridge?.online ? '<span class="ink-dot ok"></span>Web 扩展在线' : '<span class="ink-dot accent"></span>Gemini.app 队列模式') + '</span>' +
+        '</div>' +
+        active.slice(0, 3).map((j) => (
+          '<div class="ops-rj-row">' +
+            '<div style="min-width:0;flex:1;">' +
+              '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+                statusBadge(j.status) +
+                '<span class="tag-quiet">' + esc(j.target === "gemini_web" ? "Gemini Web" : "Gemini.app") + '</span>' +
+                '<span class="ops-rj-title">' + esc(j.title) + '</span>' +
+              '</div>' +
+            '</div>' +
+            '<div style="display:flex;gap:5px;flex-shrink:0;">' +
+              '<button class="btn xs primary" type="button" data-rj-complete="' + esc(j.id) + '">回传结果</button>' +
+              '<button class="btn xs" type="button" data-rj-cancel="' + esc(j.id) + '">取消</button>' +
+            '</div>' +
+          '</div>'
+        )).join("") +
+      '</div>';
+
+    bindResearchActions(slot);
+  }
+
+  function renderResearchSettings() {
+    const root = document.getElementById("researchBridgeRoot");
+    if (!root) return;
+    if (!researchState) {
+      root.innerHTML = '<div class="card-meta">正在读取反向调研桥状态…</div>';
+      return;
+    }
+
+    const wb = researchState.web_bridge || {};
+    const jobs = Array.isArray(researchState.jobs) ? researchState.jobs.slice(0, 5) : [];
+
+    const jobsHtml = jobs.length
+      ? '<div class="ops-rj-list">' +
+          jobs.map((j) => (
+            '<div class="ops-rj-row">' +
+              '<div style="min-width:0;flex:1;">' +
+                '<div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">' +
+                  statusBadge(j.status) +
+                  '<span class="tag-quiet">' + esc(j.target === "gemini_web" ? "Web" : "App") + '</span>' +
+                  '<span class="ops-rj-title">' + esc(j.title) + '</span>' +
+                '</div>' +
+                (j.error ? '<div class="card-meta" style="color:var(--warn);">' + esc(j.error) + '</div>' : '') +
+              '</div>' +
+              '<div style="display:flex;gap:4px;flex-shrink:0;">' +
+                (j.status === "completed"
+                  ? '<button class="btn xs" type="button" data-rj-view="' + esc(j.id) + '">看结论</button>'
+                  : '<button class="btn xs primary" type="button" data-rj-complete="' + esc(j.id) + '">回传</button>') +
+              '</div>' +
+            '</div>'
+          )).join("") +
+        '</div>'
+      : '<div class="card-meta" style="margin-top:6px;">暂无反向调研记录。Antigravity / Claude Code 可调用 MCP 工具 <code>start_gemini_research</code> 零 Token 外包任务。</div>';
+
+    root.innerHTML =
+      '<div class="ops-inline-row">' +
+        '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+          '<span class="news-badge ' + (wb.online ? "ok" : "") + '">' + (wb.online ? '<span class="ink-dot ok" style="margin-right:5px;"></span>Gemini Web 扩展在线' : '<span class="ink-dot" style="margin-right:5px;"></span>Gemini Web 扩展未连接') + '</span>' +
+          '<span class="news-badge ok"><span class="ink-dot ok" style="margin-right:5px;"></span>Gemini.app 协作队列就绪</span>' +
+        '</div>' +
+        '<button id="btnRefreshResearchBridge" class="btn xs" type="button">刷新</button>' +
+      '</div>' +
+      '<div class="card-meta" style="margin-top:4px;">Chrome 扩展目录：<code>extensions/gemini-web-bridge</code>（未装扩展时 <code>target="auto"</code> 自动走 Gemini.app 队列 + <code>RESEARCH_NOTE.md</code> 自动回传）</div>' +
+      jobsHtml;
+
+    const refBtn = document.getElementById("btnRefreshResearchBridge");
+    if (refBtn) refBtn.onclick = () => refreshResearchJobs();
+    bindResearchActions(root);
+  }
+
+  function syncMcpFoldToggleLabel() {
+    const btn = document.getElementById("btnToggleAllMcpFolds");
+    if (!btn) return;
+    const folds = Array.from(document.querySelectorAll("#view-mcp details.mcp-fold"));
+    if (!folds.length) return;
+    const allOpen = folds.every((d) => d.open);
+    btn.textContent = allOpen ? "折叠全部" : "展开全部";
+  }
+
+  function updateMcpTabBadge() {
+    const badge = document.getElementById("mcpPendingBadge");
+    const pinCount = Array.isArray(pinState?.pending) ? pinState.pending.length : 0;
+    const jobCount = Array.isArray(researchState?.jobs)
+      ? researchState.jobs.filter((j) => j.status === "queued" || j.status === "running").length
+      : 0;
+    if (pinCount > 0) {
+      const pinFold = document.getElementById("mcpFoldPin");
+      if (pinFold && !pinFold.open) pinFold.open = true;
+    }
+    if (jobCount > 0) {
+      const resFold = document.getElementById("mcpFoldResearch");
+      if (resFold && !resFold.open) resFold.open = true;
+    }
+    syncMcpFoldToggleLabel();
+    if (!badge) return;
+    const total = pinCount + jobCount;
+    badge.textContent = total > 0 ? String(total) : "";
+    badge.classList.toggle("visible", total > 0);
+  }
+
+  async function refreshResearchJobs() {
+    try {
+      researchState = await api("/api/cooperation/research/jobs?limit=15");
+      renderResearchQueueBanner();
+      renderResearchSettings();
+      updateMcpTabBadge();
+    } catch {}
+  }
+
+  async function refreshAll() {
+    await Promise.allSettled([
+      refreshTunnelStatus(),
+      refreshPinStatus(),
+      refreshResearchJobs(),
+      window.__COOPERATION_HUD__?.refreshToolsAndControl?.(),
+    ]);
+    updateMcpTabBadge();
+  }
+
+  // Wire into Cooperation SSE and MCP Tab
+  const prevSse = window.__onCooperationSseEvent;
+  window.__onCooperationSseEvent = (evtName, payload) => {
+    if (typeof prevSse === "function") {
+      try { prevSse(evtName, payload); } catch {}
+    }
+    if (evtName === "pin_state") {
+      pinState = payload;
+      renderPinBanner();
+      renderPinSettings();
+      updateMcpTabBadge();
+    } else if (evtName === "pin_approval_required") {
+      refreshPinStatus().then(updateMcpTabBadge);
+    } else if (evtName === "tunnel_updated") {
+      tunnelState = payload;
+      renderTunnelSelector();
+    } else if (evtName === "research_job") {
+      refreshResearchJobs();
+    }
+  };
+
+  document.getElementById("btnRefreshMcpTab")?.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    refreshAll();
+  });
+
+  document.getElementById("btnToggleAllMcpFolds")?.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const folds = Array.from(document.querySelectorAll("#view-mcp details.mcp-fold"));
+    const allOpen = folds.every((d) => d.open);
+    folds.forEach((d) => { d.open = !allOpen; });
+    syncMcpFoldToggleLabel();
+  });
+
+  document.querySelectorAll("#view-mcp details.mcp-fold").forEach((d) => {
+    d.addEventListener("toggle", syncMcpFoldToggleLabel);
+  });
+  syncMcpFoldToggleLabel();
+
+  window.__COOPERATION_OPS__ = {
+    refreshAll,
+    refreshTunnelStatus,
+    refreshPinStatus,
+    refreshResearchJobs,
+  };
+
+  // Initial lightweight checks
+  setTimeout(() => {
+    refreshPinStatus().then(updateMcpTabBadge);
+    refreshResearchJobs();
+  }, 800);
+})();

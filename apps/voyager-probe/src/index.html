@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Voyager Probe</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body {
+      margin: 0; padding: 14px 16px;
+      background: var(--color-background-primary, #1b1c1f);
+      color: var(--color-text-primary, #e8eaed);
+      font: 13px/1.5 var(--font-sans, -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif);
+    }
+    h1 { font-size: 15px; margin: 0 0 6px; }
+    .muted { color: var(--color-text-secondary, #9aa0a6); }
+    #status { margin: 6px 0 10px; font-weight: 600; }
+    #status.ok { color: var(--color-text-success, #81c995); }
+    #status.warn { color: var(--color-text-warning, #fdd663); }
+    #status.err { color: var(--color-text-danger, #f28b82); }
+    .card {
+      border: 1px solid var(--color-border-primary, #3c4043);
+      background: var(--color-background-secondary, #232427);
+      border-radius: 10px; padding: 10px 12px; margin-bottom: 10px;
+    }
+    .kv div { margin: 2px 0; }
+    .kv b { display: inline-block; min-width: 64px; color: var(--color-text-secondary, #9aa0a6); font-weight: 500; }
+    button {
+      background: var(--color-background-tertiary, #303134);
+      color: var(--color-text-primary, #e8eaed);
+      border: 1px solid var(--color-border-primary, #5f6368);
+      border-radius: 8px; padding: 4px 10px; font-size: 12px; cursor: pointer;
+    }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; }
+    .prompt { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
+    .prompt span { flex: 1; }
+    #log { max-height: 140px; overflow: auto; font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  </style>
+</head>
+<body>
+  <h1>🛰️ Voyager Probe · MCP Apps 渲染验证</h1>
+  <div class="muted">如果你能看到这个面板，说明 Gemini.app 支持在对话中渲染自定义应用的交互界面。</div>
+  <div id="status">⏳ 正在与宿主握手…</div>
+
+  <div class="card kv">
+    <div><b>宿主</b><span id="host">-</span></div>
+    <div><b>能力</b><span id="caps">-</span></div>
+    <div><b>上下文</b><span id="ctx">-</span></div>
+  </div>
+
+  <div class="card">
+    <div class="muted" style="margin-bottom:6px;">提示词库（演示）</div>
+    <div id="prompts"></div>
+  </div>
+
+  <div class="card row">
+    <button id="btn-send" disabled>向对话发送测试消息</button>
+    <button id="btn-server" disabled>调用服务器工具</button>
+  </div>
+
+  <div class="card"><div id="log"></div></div>
+
+  <script type="module">/*__APP_JS__*/</script>
+</body>
+</html>

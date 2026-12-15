@@ -1,0 +1,3655 @@
+import ApplicationServices
+import Carbon
+import Cocoa
+import UserNotifications
+import WebKit
+
+private func makeCooperationURL(portOverride: String? = nil) -> URL {
+    let env = ProcessInfo.processInfo.environment
+    let port = portOverride ?? env["MAC_MCP_LOCAL_PORT"] ?? "3848"
+    var comps = URLComponents()
+    comps.scheme = "http"
+    comps.host = "127.0.0.1"
+    comps.port = Int(port) ?? 3848
+    comps.path = "/cooperation"
+    return comps.url!
+}
+
+final class FloatingPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+}
+
+final class DragInterceptWebView: WKWebView {
+    var onNonImageFilesDropped: (([String]) -> Void)?
+    private static let imageExts: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic", "bmp", "tiff"]
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if extractNonImagePaths(from: sender.draggingPasteboard).isEmpty == false {
+            return .copy
+        }
+        return super.draggingEntered(sender)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let nonImagePaths = extractNonImagePaths(from: sender.draggingPasteboard)
+        if !nonImagePaths.isEmpty {
+            onNonImageFilesDropped?(nonImagePaths)
+            return true
+        }
+        return super.performDragOperation(sender)
+    }
+
+    private func extractNonImagePaths(from pb: NSPasteboard) -> [String] {
+        guard let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+              !urls.isEmpty else {
+            return []
+        }
+        return urls.compactMap { url in
+            let ext = url.pathExtension.lowercased()
+            if !ext.isEmpty && Self.imageExts.contains(ext) {
+                return nil
+            }
+            return url.path
+        }
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler, UNUserNotificationCenterDelegate {
+    private var statusItem: NSStatusItem!
+    private var panel: FloatingPanel!
+    private var webView: DragInterceptWebView!
+    private var hotKeyToggleRef: EventHotKeyRef?
+    private var hotKeyQuoteRef: EventHotKeyRef?
+    private var hotKeyErrorRef: EventHotKeyRef?
+    private var hotKeyShotRef: EventHotKeyRef?
+    private var isPinnedOnTop = false
+    private var replyNotifyEnabled = true
+    private var pinMenuItem: NSMenuItem!
+    private var notifyMenuItem: NSMenuItem!
+    private var cooperationURL = makeCooperationURL()
+    private let fallbackCooperationURL = makeCooperationURL(
+        portOverride: ProcessInfo.processInfo.environment["MAC_MCP_PORT"] ?? "3847"
+    )
+    private var didFallbackToMainPort = false
+
+    // Background reply-completion monitor state
+    private let monitorQueue = DispatchQueue(label: "local.macmcp.gemini-cooperation.monitor", qos: .utility)
+    private var monitorTimer: Timer?
+    private var quotaPassiveTimer: Timer?
+    private var isPollingBusy = false
+    private var wasGeminiBusy = false
+    private var lastBusySessionTitle = "当前会话"
+    private var consecutiveIdleChecks = 0
+
+    // High-speed AX sidebar & composer element cache (enables ms-level switch & send)
+    private let sidebarCacheLock = NSLock()
+    private var cachedSidebarButtonsById: [String: AXUIElement] = [:]
+    private var cachedSidebarButtonsByKey: [String: AXUIElement] = [:]
+    private var cachedSidebarOutline: AXUIElement? = nil
+    private var cachedComposerElement: AXUIElement? = nil
+    private var activeUserActionCount: Int = 0
+    private var cooperationToken: String = ""
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+        if UserDefaults.standard.object(forKey: "replyNotifyEnabled") != nil {
+            replyNotifyEnabled = UserDefaults.standard.bool(forKey: "replyNotifyEnabled")
+        }
+        if UserDefaults.standard.object(forKey: "isPinnedOnTop") != nil {
+            isPinnedOnTop = UserDefaults.standard.bool(forKey: "isPinnedOnTop")
+        }
+        setupNotifications()
+        setupMainMenu()
+        setupMenuBar()
+        setupFloatingPanel()
+        registerGlobalHotKeys()
+        startReplyCompletionMonitor()
+        if !CommandLine.arguments.contains("--background") {
+            showPanel()
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showPanel()
+        return true
+    }
+
+    private func setupNotifications() {
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    private func setupMainMenu() {
+        let mainMenu = NSMenu()
+
+        let appMenuItem = NSMenuItem()
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "退出 Gemini Cooperation", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: "编辑")
+        editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
+        let redoItem = NSMenuItem(title: "重做", action: Selector(("redo:")), keyEquivalent: "Z")
+        redoItem.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(redoItem)
+        editMenu.addItem(NSMenuItem.separator())
+        editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+
+        let windowMenuItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "窗口")
+        windowMenu.addItem(withTitle: "隐藏浮窗", action: #selector(togglePanel), keyEquivalent: "w")
+        windowMenuItem.submenu = windowMenu
+        mainMenu.addItem(windowMenuItem)
+
+        NSApp.mainMenu = mainMenu
+    }
+
+    private func setupMenuBar() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let button = statusItem.button {
+            if let img = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Gemini Cooperation") {
+                img.isTemplate = true
+                button.image = img
+            } else {
+                button.title = "✦"
+            }
+            button.target = self
+            button.action = #selector(statusItemClicked(_:))
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        }
+
+        pinMenuItem = NSMenuItem(title: "窗口始终置顶", action: #selector(togglePinOnTop), keyEquivalent: "")
+        pinMenuItem.target = self
+        pinMenuItem.state = isPinnedOnTop ? .on : .off
+
+        notifyMenuItem = NSMenuItem(title: "回复完成时系统通知", action: #selector(toggleReplyNotify), keyEquivalent: "")
+        notifyMenuItem.target = self
+        notifyMenuItem.state = replyNotifyEnabled ? .on : .off
+    }
+
+    private func buildContextMenu() -> NSMenu {
+        let menu = NSMenu()
+        let toggleItem = NSMenuItem(title: "显示 / 隐藏浮窗 (⌘⇧G)", action: #selector(togglePanel), keyEquivalent: "")
+        toggleItem.target = self
+        menu.addItem(toggleItem)
+
+        let quoteItem = NSMenuItem(title: "引用选中文本追问 (⌘⇧R)", action: #selector(quoteSelectionToCooperation), keyEquivalent: "")
+        quoteItem.target = self
+        menu.addItem(quoteItem)
+
+        let errItem = NSMenuItem(title: "报错一键送修 (⌘⇧E)", action: #selector(captureErrorToCooperation), keyEquivalent: "")
+        errItem.target = self
+        menu.addItem(errItem)
+
+        let shotItem = NSMenuItem(title: "区域截图提问 (⌘⇧S)", action: #selector(captureRegionScreenshotToCooperation), keyEquivalent: "")
+        shotItem.target = self
+        menu.addItem(shotItem)
+
+        menu.addItem(NSMenuItem.separator())
+        menu.addItem(pinMenuItem)
+        menu.addItem(notifyMenuItem)
+
+        let reloadItem = NSMenuItem(title: "刷新页面", action: #selector(reloadWebView), keyEquivalent: "r")
+        reloadItem.target = self
+        menu.addItem(reloadItem)
+
+        let openBrowserItem = NSMenuItem(title: "在默认浏览器打开", action: #selector(openInBrowser), keyEquivalent: "")
+        openBrowserItem.target = self
+        menu.addItem(openBrowserItem)
+
+        let axItem = NSMenuItem(title: "辅助功能权限设置...", action: #selector(openAccessibilitySettings), keyEquivalent: "")
+        axItem.target = self
+        menu.addItem(axItem)
+
+        menu.addItem(NSMenuItem.separator())
+
+        let quitItem = NSMenuItem(title: "退出 Gemini Cooperation", action: #selector(quitApp), keyEquivalent: "q")
+        quitItem.target = self
+        menu.addItem(quitItem)
+        return menu
+    }
+
+    private func computeDefaultPanelFrame() -> NSRect {
+        let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let minW: CGFloat = 640
+        let minH: CGFloat = 560
+        let maxW: CGFloat = max(minW, screenFrame.width - 32)
+        let maxH: CGFloat = max(minH, screenFrame.height - 32)
+
+        var targetW: CGFloat = min(920, max(680, round(screenFrame.width * 0.62)))
+        var targetH: CGFloat = min(820, max(640, round(screenFrame.height * 0.82)))
+
+        if AXIsProcessTrusted(),
+           let geminiApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.GeminiMacOS").first {
+            let appEl = AXUIElementCreateApplication(geminiApp.processIdentifier)
+            let (focused, all) = getGeminiWindows(appEl)
+            if let win = focused ?? all.first, let gFrame = axFrame(win),
+               gFrame.width >= 500, gFrame.height >= 450 {
+                // Slightly smaller (~94%) than Gemini.app's window, while guaranteeing single-row header width
+                targetW = round(gFrame.width * 0.94)
+                targetH = round(gFrame.height * 0.94)
+            }
+        }
+
+        let panelWidth = min(maxW, max(minW, targetW))
+        let panelHeight = min(maxH, max(minH, targetH))
+        let originX = screenFrame.maxX - panelWidth - 16
+        let originY = screenFrame.maxY - panelHeight - 16
+        return NSRect(x: originX, y: originY, width: panelWidth, height: panelHeight)
+    }
+
+    private func applyWindowTheme(_ theme: String, style: String = "song") {
+        guard let panel else { return }
+        let isSong = style != "ink"
+        if theme == "dark" {
+            panel.backgroundColor = isSong
+                ? NSColor(srgbRed: 0.082, green: 0.098, blue: 0.102, alpha: 1.0) // 玄瓷茶夜 #15191A
+                : NSColor(srgbRed: 0.039, green: 0.039, blue: 0.039, alpha: 1.0) // 玄墨朱砂 #0A0A0A
+            panel.appearance = NSAppearance(named: .darkAqua)
+        } else {
+            panel.backgroundColor = isSong
+                ? NSColor(srgbRed: 0.953, green: 0.961, blue: 0.957, alpha: 1.0) // 天青月白 #F3F5F4
+                : NSColor(srgbRed: 0.957, green: 0.937, blue: 0.886, alpha: 1.0) // 烟波素宣 #F4EFE2
+            panel.appearance = NSAppearance(named: .aqua)
+        }
+    }
+
+    private func setupFloatingPanel() {
+        let initialFrame = computeDefaultPanelFrame()
+
+        let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
+        panel = FloatingPanel(
+            contentRect: initialFrame,
+            styleMask: style,
+            backing: .buffered,
+            defer: false
+        )
+        panel.minSize = NSSize(width: 580, height: 480)
+        panel.title = ""
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
+        panel.titlebarAppearsTransparent = true
+        let initialTheme = UserDefaults.standard.string(forKey: "cooperationWindowTheme") ?? "light"
+        let initialStyle = UserDefaults.standard.string(forKey: "cooperationWindowStyle") ?? "song"
+        applyWindowTheme(initialTheme, style: initialStyle)
+        applyWindowPinBehavior()
+
+        let config = WKWebViewConfiguration()
+        config.preferences.setValue(true, forKey: "developerExtrasEnabled")
+        config.userContentController.add(self, name: "pasteToGemini")
+        config.userContentController.add(self, name: "checkGeminiBusy")
+        config.userContentController.add(self, name: "pickFolder")
+        config.userContentController.add(self, name: "openAccessibilitySettings")
+        config.userContentController.add(self, name: "switchGeminiConversation")
+        config.userContentController.add(self, name: "deleteGeminiConversation")
+        config.userContentController.add(self, name: "syncGeminiAppQuota")
+        config.userContentController.add(self, name: "openGeminiAccountSwitcher")
+        config.userContentController.add(self, name: "notifyLowQuota")
+        config.userContentController.add(self, name: "registerCooperationToken")
+        config.userContentController.add(self, name: "setWindowTheme")
+        webView = DragInterceptWebView(frame: panel.contentView!.bounds, configuration: config)
+        webView.autoresizingMask = [.width, .height]
+        webView.uiDelegate = self
+        webView.navigationDelegate = self
+        webView.setValue(false, forKey: "drawsBackground")
+        webView.registerForDraggedTypes([.fileURL])
+        webView.onNonImageFilesDropped = { [weak self] paths in
+            guard let self else { return }
+            if let data = try? JSONSerialization.data(withJSONObject: paths),
+               let jsonStr = String(data: data, encoding: .utf8) {
+                let js = "window.__injectDroppedPaths && window.__injectDroppedPaths(\(jsonStr));"
+                DispatchQueue.main.async {
+                    self.webView?.evaluateJavaScript(js, completionHandler: nil)
+                }
+            }
+        }
+
+        panel.contentView?.addSubview(webView)
+        webView.load(URLRequest(url: cooperationURL))
+    }
+
+    // Register global hotkeys:
+    // 1) Command + Shift + G -> Toggle Cooperation floating panel
+    // 2) Command + Shift + R -> Quote current selection into Cooperation input
+    private func registerGlobalHotKeys() {
+        var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        let selfPtr = Unmanaged.passUnretained(self).toOpaque()
+        InstallEventHandler(
+            GetApplicationEventTarget(),
+            { _, event, userData -> OSStatus in
+                guard let userData, let event else { return noErr }
+                var hkID = EventHotKeyID()
+                let status = GetEventParameter(
+                    event,
+                    EventParamName(kEventParamDirectObject),
+                    EventParamType(typeEventHotKeyID),
+                    nil,
+                    MemoryLayout<EventHotKeyID>.size,
+                    nil,
+                    &hkID
+                )
+                let delegate = Unmanaged<AppDelegate>.fromOpaque(userData).takeUnretainedValue()
+                let id = (status == noErr) ? hkID.id : 1
+                DispatchQueue.main.async {
+                    if id == 2 {
+                        delegate.quoteSelectionToCooperation()
+                    } else if id == 3 {
+                        delegate.captureErrorToCooperation()
+                    } else if id == 4 {
+                        delegate.captureRegionScreenshotToCooperation()
+                    } else {
+                        delegate.togglePanel()
+                    }
+                }
+                return noErr
+            },
+            1,
+            &eventType,
+            selfPtr,
+            nil
+        )
+
+        let modifiers = UInt32(cmdKey | shiftKey)
+        let toggleID = EventHotKeyID(signature: OSType(0x47434D50), id: 1) // 'GCMP'
+        RegisterEventHotKey(UInt32(kVK_ANSI_G), modifiers, toggleID, GetApplicationEventTarget(), 0, &hotKeyToggleRef)
+
+        let quoteID = EventHotKeyID(signature: OSType(0x47434D50), id: 2)
+        RegisterEventHotKey(UInt32(kVK_ANSI_R), modifiers, quoteID, GetApplicationEventTarget(), 0, &hotKeyQuoteRef)
+
+        let errorID = EventHotKeyID(signature: OSType(0x47434D50), id: 3)
+        RegisterEventHotKey(UInt32(kVK_ANSI_E), modifiers, errorID, GetApplicationEventTarget(), 0, &hotKeyErrorRef)
+
+        let shotID = EventHotKeyID(signature: OSType(0x47434D50), id: 4)
+        RegisterEventHotKey(UInt32(kVK_ANSI_S), modifiers, shotID, GetApplicationEventTarget(), 0, &hotKeyShotRef)
+    }
+
+    @objc private func captureErrorToCooperation() {
+        let pb = NSPasteboard.general
+        let savedClipboard = snapshotPasteboard(pb)
+        let trusted = AXIsProcessTrusted()
+
+        if trusted {
+            postKeyPress(keyCode: CGKeyCode(kVK_ANSI_C), flags: .maskCommand)
+        }
+
+        let delay: TimeInterval = trusted ? 0.18 : 0.02
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            let rawText = pb.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            // Restore original clipboard cleanly after grabbing selection
+            if trusted && !savedClipboard.isEmpty {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                    self.restorePasteboard(pb, snapshot: savedClipboard)
+                }
+            }
+            self.showPanel()
+            guard !rawText.isEmpty else { return }
+            if let data = try? JSONSerialization.data(withJSONObject: ["text": rawText]),
+               let jsonStr = String(data: data, encoding: .utf8) {
+                let js = "window.__injectErrorToQueue && window.__injectErrorToQueue(\(jsonStr).text);"
+                self.webView?.evaluateJavaScript(js, completionHandler: nil)
+            }
+        }
+    }
+
+    @objc private func captureRegionScreenshotToCooperation() {
+        let tmpFile = NSTemporaryDirectory() + "gemini-cooperation-shot-\(Int(Date().timeIntervalSince1970)).png"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            proc.arguments = ["-i", "-x", tmpFile]
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+            } catch {
+                return
+            }
+            guard proc.terminationStatus == 0,
+                  let imgData = try? Data(contentsOf: URL(fileURLWithPath: tmpFile)),
+                  !imgData.isEmpty else {
+                try? FileManager.default.removeItem(atPath: tmpFile)
+                return
+            }
+            try? FileManager.default.removeItem(atPath: tmpFile)
+            let b64 = imgData.base64EncodedString()
+            let fileName = "region-\(Int(Date().timeIntervalSince1970) % 100000).png"
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.showPanel()
+                if let data = try? JSONSerialization.data(withJSONObject: ["b64": b64, "name": fileName]),
+                   let jsonStr = String(data: data, encoding: .utf8) {
+                    let js = "window.__injectScreenshotBase64 && window.__injectScreenshotBase64(\(jsonStr).b64, \(jsonStr).name);"
+                    self.webView?.evaluateJavaScript(js, completionHandler: nil)
+                }
+            }
+        }
+    }
+
+    @objc private func quoteSelectionToCooperation() {
+        let pb = NSPasteboard.general
+        let prevChangeCount = pb.changeCount
+        let trusted = AXIsProcessTrusted()
+
+        if trusted {
+            postKeyPress(keyCode: CGKeyCode(kVK_ANSI_C), flags: .maskCommand)
+        }
+
+        let delay: TimeInterval = trusted ? 0.16 : 0.02
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            let rawText = pb.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let copiedFresh = pb.changeCount != prevChangeCount
+            self.logPaste("quoteSelection trusted=\(trusted) copiedFresh=\(copiedFresh) len=\(rawText.count)")
+            guard !rawText.isEmpty else {
+                self.showPanel()
+                return
+            }
+            let quotedLines = rawText
+                .components(separatedBy: .newlines)
+                .map { "> \($0)" }
+                .joined(separator: "\n") + "\n\n"
+
+            self.showPanel()
+            if let data = try? JSONSerialization.data(withJSONObject: ["text": quotedLines]),
+               let jsonStr = String(data: data, encoding: .utf8) {
+                let js = "window.__injectQuoteToQueue && window.__injectQuoteToQueue(\(jsonStr).text);"
+                self.webView?.evaluateJavaScript(js, completionHandler: nil)
+            }
+        }
+    }
+
+    @objc private func toggleReplyNotify() {
+        replyNotifyEnabled.toggle()
+        UserDefaults.standard.set(replyNotifyEnabled, forKey: "replyNotifyEnabled")
+        notifyMenuItem.state = replyNotifyEnabled ? .on : .off
+    }
+
+    private func startReplyCompletionMonitor() {
+        monitorTimer?.invalidate()
+        // Pre-warm sidebar AX button cache once shortly after launch so first click is ~2ms
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.0) { [weak self] in
+            guard let self, AXIsProcessTrusted(),
+                  let geminiApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.GeminiMacOS").first else { return }
+            let appEl = AXUIElementCreateApplication(geminiApp.processIdentifier)
+            let (focused, all) = self.getGeminiWindows(appEl)
+            if let win = focused ?? all.first {
+                _ = self.collectVisibleSidebarConversationButtons(win)
+            }
+        }
+        monitorTimer = Timer.scheduledTimer(withTimeInterval: 4.0, repeats: true) { [weak self] _ in
+            self?.pollGeminiReplyCompletion()
+        }
+        quotaPassiveTimer?.invalidate()
+        quotaPassiveTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.monitorQueue.async {
+                self.maybePassiveReadGeminiQuota()
+            }
+        }
+    }
+
+    private func pollGeminiReplyCompletion() {
+        guard replyNotifyEnabled, !isPollingBusy else { return }
+        sidebarCacheLock.lock()
+        let userBusy = activeUserActionCount > 0
+        sidebarCacheLock.unlock()
+        if userBusy { return }
+        // No need to poll for reply-complete desktop notification while Gemini.app is already frontmost
+        if !wasGeminiBusy && NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.google.GeminiMacOS" {
+            return
+        }
+        isPollingBusy = true
+        monitorQueue.async { [weak self] in
+            guard let self else { return }
+            defer { self.isPollingBusy = false }
+            let fast = self.fastFocusedWindowBusyCheck()
+            let running = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.GeminiMacOS").first != nil
+            let busy = fast.busy
+            let title = fast.sessionTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            if !running {
+                self.wasGeminiBusy = false
+                self.consecutiveIdleChecks = 0
+                return
+            }
+
+            if busy {
+                self.wasGeminiBusy = true
+                self.consecutiveIdleChecks = 0
+                if !title.isEmpty {
+                    self.lastBusySessionTitle = title
+                }
+                return
+            }
+
+            if self.wasGeminiBusy {
+                self.consecutiveIdleChecks += 1
+                if self.consecutiveIdleChecks >= 1 {
+                    let finishedTitle = self.lastBusySessionTitle.isEmpty ? "当前会话" : self.lastBusySessionTitle
+                    self.wasGeminiBusy = false
+                    self.consecutiveIdleChecks = 0
+                    self.pendingQuotaRefreshAfterReply = true
+                    DispatchQueue.main.async {
+                        let frontId = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
+                        if frontId != "com.google.GeminiMacOS" {
+                            self.postReplyCompleteNotification(sessionTitle: finishedTitle)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func activateGeminiApp() {
+        let geminiBundleId = "com.google.GeminiMacOS"
+        if let geminiApp = NSRunningApplication.runningApplications(withBundleIdentifier: geminiBundleId).first {
+            if #available(macOS 14.0, *) {
+                NSApp.yieldActivation(to: geminiApp)
+                geminiApp.activate()
+            } else {
+                geminiApp.activate(options: [.activateIgnoringOtherApps])
+            }
+        } else {
+            let openCfg = NSWorkspace.OpenConfiguration()
+            openCfg.activates = true
+            NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: "/Applications/Gemini.app"), configuration: openCfg, completionHandler: nil)
+        }
+    }
+
+    private func postReplyCompleteNotification(sessionTitle: String) {
+        let center = UNUserNotificationCenter.current()
+        center.getNotificationSettings { [weak self] settings in
+            let canUseUN = settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
+            if canUseUN {
+                let content = UNMutableNotificationContent()
+                content.title = "Gemini 回复已完成"
+                content.body = "会话「\(sessionTitle)」已生成完毕，点击返回查看"
+                content.sound = .default
+                let req = UNNotificationRequest(identifier: "gemini_reply_\(UUID().uuidString)", content: content, trigger: nil)
+                center.add(req, withCompletionHandler: nil)
+            } else {
+                // Fallback to AppleScript desktop notification if UNUserNotificationCenter permission isn't granted
+                let escapedTitle = sessionTitle
+                    .replacingOccurrences(of: "\\", with: "\\\\")
+                    .replacingOccurrences(of: "\"", with: "\\\"")
+                let script = "display notification \"会话「\(escapedTitle)」已生成完毕\" with title \"Gemini 回复已完成\" sound name \"Glass\""
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+                proc.arguments = ["-e", script]
+                try? proc.run()
+            }
+            self?.logPaste("replyCompleteNotify session=\(sessionTitle) unAuthorized=\(canUseUN)")
+        }
+    }
+
+    private func postLowQuotaNotification(title: String, body: String) {
+        let safeTitle = title.isEmpty ? "额度预警" : title
+        let safeBody = body.isEmpty ? "检测到有模型额度低于预警阈值，请及时切换池或账号。" : body
+        let center = UNUserNotificationCenter.current()
+        center.getNotificationSettings { [weak self] settings in
+            let canUseUN = settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
+            if canUseUN {
+                let content = UNMutableNotificationContent()
+                content.title = safeTitle
+                content.body = safeBody
+                content.sound = .default
+                let req = UNNotificationRequest(identifier: "quota_alert_\(UUID().uuidString)", content: content, trigger: nil)
+                center.add(req, withCompletionHandler: nil)
+            } else {
+                let escT = safeTitle.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+                let escB = safeBody.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+                let script = "display notification \"\(escB)\" with title \"\(escT)\" sound name \"Glass\""
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+                proc.arguments = ["-e", script]
+                try? proc.run()
+            }
+            self?.logPaste("lowQuotaNotify title=\(safeTitle) unAuthorized=\(canUseUN)")
+        }
+    }
+
+    // MARK: - UNUserNotificationCenterDelegate
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        if #available(macOS 11.0, *) {
+            completionHandler([.banner, .sound])
+        } else {
+            completionHandler([.alert, .sound])
+        }
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
+        let id = response.notification.request.identifier
+        DispatchQueue.main.async { [weak self] in
+            if id.hasPrefix("quota_alert_") {
+                self?.showPanel()
+            } else {
+                self?.activateGeminiApp()
+            }
+        }
+        completionHandler()
+    }
+
+    @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
+        if let event = NSApp.currentEvent, event.type == .rightMouseUp {
+            statusItem.menu = buildContextMenu()
+            statusItem.button?.performClick(nil)
+            statusItem.menu = nil
+        } else {
+            togglePanel()
+        }
+    }
+
+    @objc private func togglePanel() {
+        if panel.isVisible && panel.isKeyWindow {
+            panel.orderOut(nil)
+        } else if panel.isVisible {
+            NSApp.activate(ignoringOtherApps: true)
+            panel.makeKeyAndOrderFront(nil)
+        } else {
+            showPanel()
+        }
+    }
+
+    private func showPanel() {
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+    }
+
+    private func applyWindowPinBehavior() {
+        panel.isFloatingPanel = isPinnedOnTop
+        panel.level = isPinnedOnTop ? .floating : .normal
+        panel.collectionBehavior = isPinnedOnTop
+            ? [.canJoinAllSpaces, .fullScreenAuxiliary]
+            : [.moveToActiveSpace]
+        pinMenuItem?.state = isPinnedOnTop ? .on : .off
+    }
+
+    @objc private func togglePinOnTop() {
+        isPinnedOnTop.toggle()
+        UserDefaults.standard.set(isPinnedOnTop, forKey: "isPinnedOnTop")
+        applyWindowPinBehavior()
+    }
+
+    @objc private func reloadWebView() {
+        didFallbackToMainPort = false
+        cooperationURL = makeCooperationURL()
+        webView.load(URLRequest(url: cooperationURL))
+    }
+
+    @objc private func openInBrowser() {
+        NSWorkspace.shared.open(cooperationURL)
+    }
+
+    @objc private func openAccessibilitySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    @objc private func quitApp() {
+        NSApp.terminate(nil)
+    }
+
+    // MARK: - Native Bridge: Paste & Busy Detection (WKScriptMessageHandler)
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "openAccessibilitySettings" {
+            DispatchQueue.main.async { [weak self] in
+                self?.openAccessibilitySettings()
+            }
+            return
+        }
+
+        if message.name == "checkGeminiBusy" {
+            let body = message.body as? [String: Any] ?? [:]
+            let reqId = body["reqId"] as? String ?? ""
+            let includeSidebar = body["includeSidebar"] as? Bool ?? false
+            let fullScroll = body["fullScroll"] as? Bool ?? false
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                guard let self else { return }
+                let result = self.detectGeminiGenerating(includeSidebar: includeSidebar, fullScroll: fullScroll)
+                self.sendNativeBridgeResult(callbackName: "__onNativeBusyResult", reqId: reqId, payload: result)
+                self.maybePassiveReadGeminiQuota()
+            }
+            return
+        }
+
+        if message.name == "switchGeminiConversation" {
+            let body = message.body as? [String: Any] ?? [:]
+            let reqId = body["reqId"] as? String ?? ""
+            let targetKey = (body["targetSessionKey"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let targetTitle = (body["targetSessionTitle"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let targetConvId = (body["targetConvId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let createNewChat = body["createNewChat"] as? Bool ?? false
+            sidebarCacheLock.lock(); activeUserActionCount += 1; sidebarCacheLock.unlock()
+            DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+                guard let self else { return }
+                self.switchToGeminiConversation(
+                    targetKey: targetKey,
+                    targetTitle: targetTitle,
+                    targetConvId: targetConvId,
+                    createNewChat: createNewChat,
+                    verifyAfterSwitch: false
+                ) { outcome in
+                    self.sidebarCacheLock.lock(); self.activeUserActionCount = max(0, self.activeUserActionCount - 1); self.sidebarCacheLock.unlock()
+                    self.sendNativeBridgeResult(callbackName: "__onNativeSwitchResult", reqId: reqId, payload: outcome)
+                }
+            }
+            return
+        }
+
+        if message.name == "deleteGeminiConversation" {
+            let body = message.body as? [String: Any] ?? [:]
+            let reqId = body["reqId"] as? String ?? ""
+            let targetKey = (body["targetSessionKey"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let targetTitle = (body["targetSessionTitle"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let targetConvId = (body["targetConvId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            sidebarCacheLock.lock(); activeUserActionCount += 1; sidebarCacheLock.unlock()
+            DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+                guard let self else { return }
+                self.deleteRemoteGeminiConversation(
+                    targetConvId: targetConvId,
+                    targetTitle: targetTitle,
+                    targetKey: targetKey
+                ) { outcome in
+                    self.sidebarCacheLock.lock(); self.activeUserActionCount = max(0, self.activeUserActionCount - 1); self.sidebarCacheLock.unlock()
+                    self.sendNativeBridgeResult(callbackName: "__onNativeDeleteConvResult", reqId: reqId, payload: outcome)
+                }
+            }
+            return
+        }
+
+        if message.name == "notifyLowQuota" {
+            let body = message.body as? [String: Any] ?? [:]
+            let title = (body["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let msgBody = (body["body"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            postLowQuotaNotification(title: title, body: msgBody)
+            return
+        }
+
+        if message.name == "openGeminiAccountSwitcher" {
+            let body = message.body as? [String: Any] ?? [:]
+            let reqId = body["reqId"] as? String ?? ""
+            sidebarCacheLock.lock(); activeUserActionCount += 1; sidebarCacheLock.unlock()
+            DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+                guard let self else { return }
+                self.openGeminiOfficialAccountSwitcher { outcome in
+                    self.sidebarCacheLock.lock(); self.activeUserActionCount = max(0, self.activeUserActionCount - 1); self.sidebarCacheLock.unlock()
+                    self.sendNativeBridgeResult(callbackName: "__onNativeAccountSwitchResult", reqId: reqId, payload: outcome)
+                }
+            }
+            return
+        }
+
+        if message.name == "registerCooperationToken" {
+            let body = message.body as? [String: Any] ?? [:]
+            let tok = (body["token"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !tok.isEmpty {
+                cooperationToken = tok
+            }
+            return
+        }
+
+        if message.name == "setWindowTheme" {
+            let body = message.body as? [String: Any] ?? [:]
+            let theme = (body["theme"] as? String ?? "light") == "dark" ? "dark" : "light"
+            let style = (body["style"] as? String ?? "song") == "ink" ? "ink" : "song"
+            UserDefaults.standard.set(theme, forKey: "cooperationWindowTheme")
+            UserDefaults.standard.set(style, forKey: "cooperationWindowStyle")
+            DispatchQueue.main.async { [weak self] in
+                self?.applyWindowTheme(theme, style: style)
+            }
+            return
+        }
+
+        if message.name == "syncGeminiAppQuota" {
+            let body = message.body as? [String: Any] ?? [:]
+            let reqId = body["reqId"] as? String ?? ""
+            let silentOnly = body["silentOnly"] as? Bool ?? true
+            sidebarCacheLock.lock(); activeUserActionCount += 1; sidebarCacheLock.unlock()
+            DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+                guard let self else { return }
+                self.syncGeminiAppOfficialQuota(silentOnly: silentOnly) { outcome in
+                    self.sidebarCacheLock.lock(); self.activeUserActionCount = max(0, self.activeUserActionCount - 1); self.sidebarCacheLock.unlock()
+                    self.sendNativeBridgeResult(callbackName: "__onNativeGeminiQuotaResult", reqId: reqId, payload: outcome)
+                }
+            }
+            return
+        }
+
+        if message.name == "pickFolder" {
+            let body = message.body as? [String: Any] ?? [:]
+            let reqId = body["reqId"] as? String ?? ""
+            let promptText = (body["prompt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let initialPath = (body["initialPath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                let openPanel = NSOpenPanel()
+                openPanel.title = (promptText?.isEmpty == false) ? promptText! : "选择项目工作区文件夹"
+                openPanel.prompt = "选择"
+                openPanel.canChooseFiles = false
+                openPanel.canChooseDirectories = true
+                openPanel.allowsMultipleSelection = false
+                openPanel.canCreateDirectories = true
+
+                if !initialPath.isEmpty {
+                    let expanded = (initialPath as NSString).expandingTildeInPath
+                    var isDir: ObjCBool = false
+                    if FileManager.default.fileExists(atPath: expanded, isDirectory: &isDir), isDir.boolValue {
+                        openPanel.directoryURL = URL(fileURLWithPath: expanded)
+                    } else {
+                        let parent = (expanded as NSString).deletingLastPathComponent
+                        if FileManager.default.fileExists(atPath: parent, isDirectory: &isDir), isDir.boolValue {
+                            openPanel.directoryURL = URL(fileURLWithPath: parent)
+                        }
+                    }
+                }
+
+                NSApp.activate(ignoringOtherApps: true)
+                let handleResponse: (NSApplication.ModalResponse) -> Void = { [weak self] resp in
+                    let picked = (resp == .OK) ? (openPanel.url?.path ?? "") : ""
+                    self?.sendNativeBridgeResult(
+                        callbackName: "__onNativePickFolderResult",
+                        reqId: reqId,
+                        payload: [
+                            "ok": true,
+                            "cancelled": resp != .OK || picked.isEmpty,
+                            "path": picked,
+                        ]
+                    )
+                }
+
+                if let win = self.panel, win.isVisible {
+                    openPanel.beginSheetModal(for: win, completionHandler: handleResponse)
+                } else {
+                    openPanel.begin(completionHandler: handleResponse)
+                }
+            }
+            return
+        }
+
+        guard message.name == "pasteToGemini",
+              let body = message.body as? [String: Any] else {
+            return
+        }
+        let reqId = body["reqId"] as? String ?? ""
+        let autoSend = body["autoSend"] as? Bool ?? true
+        let imageBase64 = body["imageBase64"] as? String
+        let imagesBase64Arr = body["imagesBase64"] as? [String] ?? []
+        let text = body["text"] as? String ?? ""
+        let targetSessionKey = (body["targetSessionKey"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetSessionTitle = (body["targetSessionTitle"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetConvId = (body["targetConvId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let createNewChat = body["createNewChat"] as? Bool ?? false
+        let checkBusyAfterSwitch = body["checkBusyAfterSwitch"] as? Bool ?? true
+
+        var decodedImages: [NSImage] = []
+        if !imagesBase64Arr.isEmpty {
+            for b64 in imagesBase64Arr.prefix(10) {
+                if !b64.isEmpty, let data = Data(base64Encoded: b64), let img = NSImage(data: data) {
+                    decodedImages.append(img)
+                }
+            }
+        } else if let b64 = imageBase64, !b64.isEmpty,
+                  let imgData = Data(base64Encoded: b64),
+                  let nsImg = NSImage(data: imgData) {
+            decodedImages.append(nsImg)
+        }
+        let hasImages = !decodedImages.isEmpty
+        let hasText = !text.isEmpty
+
+        if !hasImages && !hasText {
+            sendNativePasteResult(reqId: reqId, payload: [
+                "ok": false,
+                "copied": false,
+                "pasted": false,
+                "error": "empty payload",
+            ])
+            return
+        }
+
+        // Snapshot user's current clipboard so we can restore it seamlessly after pasting
+        let pb = NSPasteboard.general
+        let savedClipboard = snapshotPasteboard(pb)
+
+        // Check Accessibility permission for Gemini Cooperation.app itself
+        let trusted = AXIsProcessTrusted()
+        logPaste("reqId=\(reqId) trusted=\(trusted) autoSend=\(autoSend) imgCount=\(decodedImages.count) textLen=\(text.count) targetKey=\(targetSessionKey) convId=\(targetConvId) newChat=\(createNewChat)")
+        if !trusted {
+            pb.clearContents()
+            if let firstImg = decodedImages.first { pb.writeObjects([firstImg]) }
+            if hasText { pb.setString(text, forType: .string) }
+            let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+            AXIsProcessTrustedWithOptions(opts)
+            sendNativePasteResult(reqId: reqId, payload: [
+                "ok": true,
+                "copied": true,
+                "pasted": false,
+                "auto_sent": false,
+                "needs_accessibility": true,
+                "hint": "已复制到剪贴板。请在「系统设置 → 隐私与安全性 → 辅助功能」中重新勾选 Gemini Cooperation 后重试。",
+            ])
+            return
+        }
+
+        let hasExplicitTarget = !createNewChat && (
+            (!targetSessionKey.isEmpty && targetSessionKey != "sess_default") ||
+            !targetConvId.isEmpty ||
+            (!targetSessionTitle.isEmpty && !isGenericSessionTitle(targetSessionTitle))
+        )
+
+        let pasteStartTs = CFAbsoluteTimeGetCurrent()
+        let proceedWithPaste: (_ actualKey: String, _ actualTitle: String) -> Void = { [weak self] actualKey, actualTitle in
+            guard let self else { return }
+            let geminiBundleId = "com.google.GeminiMacOS"
+            self.activateGeminiApp()
+            self.waitForFrontmost(bundleId: geminiBundleId, attemptsLeft: 40) { [weak self] becameFront in
+                guard let self else { return }
+                let frontId = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "nil"
+                if !becameFront {
+                    self.logPaste("afterWait becameFront=false frontmost=\(frontId)")
+                    pb.clearContents()
+                    if let firstImg = decodedImages.first { pb.writeObjects([firstImg]) }
+                    if hasText { pb.setString(text, forType: .string) }
+                    self.sendNativePasteResult(reqId: reqId, payload: [
+                        "ok": true,
+                        "copied": true,
+                        "pasted": false,
+                        "auto_sent": false,
+                        "hint": "已复制到剪贴板，但未能自动切到 Gemini.app（当前前台：\(frontId)）",
+                    ])
+                    return
+                }
+
+                // Final hard guard right before pasting: NEVER paste on top of unsent composer text or active generation!
+                if checkBusyAfterSwitch {
+                    let preCheck = self.fastFocusedWindowBusyCheck()
+                    if preCheck.busy || preCheck.composerHasText {
+                        self.logPaste("reqId=\(reqId) aborted pre-paste busy=\(preCheck.busy) composerHasText=\(preCheck.composerHasText) label=\(preCheck.matchedLabel)")
+                        self.sendNativePasteResult(reqId: reqId, payload: [
+                            "ok": true,
+                            "copied": false,
+                            "pasted": false,
+                            "auto_sent": false,
+                            "target_busy": true,
+                            "composer_has_text": preCheck.composerHasText,
+                            "matched_label": preCheck.matchedLabel,
+                            "session_key": actualKey,
+                            "session_title": actualTitle,
+                            "hint": preCheck.composerHasText ? "Gemini 输入框仍有未发送内容，已暂停下一条防止消息拼接" : "Gemini 正在回复中，已保留在队列等待",
+                        ])
+                        return
+                    }
+                }
+
+                let focusedFast = self.focusGeminiComposerIfNeeded()
+
+                let finishSend: (_ sendBtnFallback: AXUIElement?, _ waitedUploadMs: Int) -> Void = { sendBtnFallback, waitedUploadMs in
+                    let reportOutcome: (_ sentOk: Bool, _ composerStillHasText: Bool) -> Void = { sentOk, composerStillHasText in
+                        let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - pasteStartTs) * 1000)
+                        if sentOk {
+                            self.logPaste("sent ok autoSend=\(autoSend) focusedFast=\(focusedFast) imgs=\(decodedImages.count) textLen=\(text.count) waitedUploadMs=\(waitedUploadMs) elapsedMs=\(elapsedMs)")
+                            self.sendNativePasteResult(reqId: reqId, payload: [
+                                "ok": true,
+                                "copied": true,
+                                "pasted": true,
+                                "auto_sent": autoSend,
+                                "elapsed_ms": elapsedMs,
+                                "waited_upload_ms": waitedUploadMs,
+                                "image_count": decodedImages.count,
+                                "session_key": actualKey,
+                                "session_title": actualTitle,
+                            ])
+                        } else {
+                            self.logPaste("sent NOT_SUBMITTED composerStillHasText=\(composerStillHasText) textLen=\(text.count) elapsedMs=\(elapsedMs)")
+                            self.sendNativePasteResult(reqId: reqId, payload: [
+                                "ok": true,
+                                "copied": true,
+                                "pasted": false,
+                                "auto_sent": false,
+                                "target_busy": true,
+                                "composer_has_text": composerStillHasText,
+                                "elapsed_ms": elapsedMs,
+                                "session_key": actualKey,
+                                "session_title": actualTitle,
+                                "hint": "消息暂留在 Gemini 输入框未发出（可能正在回复中），已阻止下一条拼接",
+                            ])
+                        }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                            self.restorePasteboard(pb, snapshot: savedClipboard)
+                        }
+                    }
+
+                    if autoSend {
+                        if !decodedImages.isEmpty {
+                            _ = self.focusGeminiComposerIfNeeded()
+                        }
+                        self.postKeyPress(keyCode: CGKeyCode(kVK_Return), flags: [])
+                        // Guaranteed fallback + post-send verification:
+                        // Check at 180ms if Return didn't submit; verify at 340ms that composer actually cleared!
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+                            guard let self else { return }
+                            let st1 = self.fastFocusedWindowBusyCheck()
+                            if st1.busy && !st1.composerHasText {
+                                reportOutcome(true, false)
+                                return
+                            }
+                            if !st1.busy && !st1.composerHasText {
+                                reportOutcome(true, false)
+                                return
+                            }
+                            // Composer still has text: try AXPress Send button once if enabled & not busy
+                            if !st1.busy {
+                                var targetBtn: AXUIElement? = nil
+                                if let btn = sendBtnFallback,
+                                   self.axBoolAttr(btn, kAXEnabledAttribute as String, defaultValue: false) {
+                                    targetBtn = btn
+                                } else {
+                                    let readiness = self.inspectComposerUploadReadiness()
+                                    if readiness.sendEnabled, let liveBtn = readiness.sendButton {
+                                        targetBtn = liveBtn
+                                    }
+                                }
+                                if let btn = targetBtn {
+                                    _ = AXUIElementPerformAction(btn, kAXPressAction as CFString)
+                                    self.logPaste("autoSend fallback AXPress sendBtn imgs=\(decodedImages.count)")
+                                }
+                            }
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
+                                guard let self else { return }
+                                let st2 = self.fastFocusedWindowBusyCheck()
+                                if st2.composerHasText {
+                                    reportOutcome(false, true)
+                                } else {
+                                    reportOutcome(true, false)
+                                }
+                            }
+                        }
+                    } else {
+                        reportOutcome(true, false)
+                    }
+                }
+
+                let triggerAfterPaste: () -> Void = {
+                    if decodedImages.isEmpty || !autoSend {
+                        let returnDelay: TimeInterval = hasText ? 0.14 : 0.04
+                        DispatchQueue.main.asyncAfter(deadline: .now() + returnDelay) {
+                            finishSend(nil, 0)
+                        }
+                        return
+                    }
+                    let maxWait = min(25.0, 10.0 + Double(decodedImages.count) * 4.0)
+                    self.waitForImagesReadyThenSend(maxWaitSeconds: maxWait) { sendBtn, waitedMs in
+                        DispatchQueue.main.async {
+                            finishSend(sendBtn, waitedMs)
+                        }
+                    }
+                }
+
+                let focusSettleDelay: TimeInterval = focusedFast ? 0.015 : 0.035
+                DispatchQueue.main.asyncAfter(deadline: .now() + focusSettleDelay) {
+                    self.pasteImagesSequentially(pb: pb, images: decodedImages, index: 0) {
+                        if hasText {
+                            pb.clearContents()
+                            pb.setString(text, forType: .string)
+                            self.postKeyPress(keyCode: CGKeyCode(kVK_ANSI_V), flags: .maskCommand)
+                            triggerAfterPaste()
+                        } else {
+                            triggerAfterPaste()
+                        }
+                    }
+                }
+            }
+        }
+
+        // Case 1: Explicit new chat, or follow-current when Gemini has no open conversation window
+        let shouldCreateNew: Bool = {
+            if createNewChat { return true }
+            if hasExplicitTarget { return false }
+            guard let geminiApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.GeminiMacOS").first else {
+                return true
+            }
+            let appEl = AXUIElementCreateApplication(geminiApp.processIdentifier)
+            let (_, wins) = getGeminiWindows(appEl)
+            return wins.isEmpty
+        }()
+
+        if shouldCreateNew {
+            DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+                guard let self else { return }
+                self.switchToGeminiConversation(targetKey: "", targetTitle: "", targetConvId: "", createNewChat: true) { outcome in
+                    let ok = outcome["switched"] as? Bool ?? false
+                    if !ok {
+                        self.sendNativePasteResult(reqId: reqId, payload: [
+                            "ok": true,
+                            "copied": false,
+                            "pasted": false,
+                            "auto_sent": false,
+                            "hint": outcome["hint"] as? String ?? "未能新建 Gemini 会话，请先打开 Gemini.app",
+                        ])
+                        return
+                    }
+                    let newKey = outcome["session_key"] as? String ?? "sess_default"
+                    let newTitle = outcome["session_title"] as? String ?? "新会话"
+                    DispatchQueue.main.async {
+                        proceedWithPaste(newKey, newTitle)
+                    }
+                }
+            }
+            return
+        }
+
+        // Case 2: Explicit target conversation — ultra-fast cached switch, verify, fast busy-check, then paste
+        if hasExplicitTarget {
+            DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+                guard let self else { return }
+                self.switchToGeminiConversation(
+                    targetKey: targetSessionKey,
+                    targetTitle: targetSessionTitle,
+                    targetConvId: targetConvId,
+                    createNewChat: false,
+                    verifyAfterSwitch: true
+                ) { outcome in
+                    let switched = outcome["switched"] as? Bool ?? false
+                    let actualKey = outcome["session_key"] as? String ?? targetSessionKey
+                    let actualTitle = outcome["session_title"] as? String ?? targetSessionTitle
+                    if !switched {
+                        self.logPaste("reqId=\(reqId) switch failed targetKey=\(targetSessionKey) title=\(targetSessionTitle)")
+                        self.sendNativePasteResult(reqId: reqId, payload: [
+                            "ok": true,
+                            "copied": false,
+                            "pasted": false,
+                            "auto_sent": false,
+                            "session_mismatch": true,
+                            "session_key": actualKey,
+                            "session_title": actualTitle,
+                            "hint": outcome["hint"] as? String ?? "未能切到目标会话「\(targetSessionTitle)」，已保留在队列中防止跨会话误发",
+                        ])
+                        return
+                    }
+                    if checkBusyAfterSwitch {
+                        let status = self.fastFocusedWindowBusyCheck()
+                        if status.busy || status.composerHasText {
+                            self.logPaste("reqId=\(reqId) target busy after switch key=\(actualKey) title=\(actualTitle) busy=\(status.busy) hasText=\(status.composerHasText) label=\(status.matchedLabel)")
+                            self.sendNativePasteResult(reqId: reqId, payload: [
+                                "ok": true,
+                                "copied": false,
+                                "pasted": false,
+                                "auto_sent": false,
+                                "target_busy": true,
+                                "composer_has_text": status.composerHasText,
+                                "matched_label": status.matchedLabel,
+                                "session_key": status.sessionKey.isEmpty ? actualKey : status.sessionKey,
+                                "session_title": status.sessionTitle.isEmpty ? actualTitle : status.sessionTitle,
+                                "hint": status.composerHasText ? "目标会话输入框仍有未发送文本，已阻止拼接发送" : "目标会话正在回复中，已加入该会话队列等待自动发送",
+                            ])
+                            return
+                        }
+                    }
+                    DispatchQueue.main.async {
+                        proceedWithPaste(actualKey, actualTitle)
+                    }
+                }
+            }
+            return
+        }
+
+        // Case 3: Follow currently active Gemini window — fast busy check on userInteractive queue
+        DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+            guard let self else { return }
+            let liveInfo = self.fastFocusedWindowBusyCheck()
+            if checkBusyAfterSwitch && (liveInfo.busy || liveInfo.composerHasText) {
+                self.logPaste("reqId=\(reqId) focused busy=\(liveInfo.busy) hasText=\(liveInfo.composerHasText) label=\(liveInfo.matchedLabel) key=\(liveInfo.sessionKey) title=\(liveInfo.sessionTitle)")
+                self.sendNativePasteResult(reqId: reqId, payload: [
+                    "ok": true,
+                    "copied": false,
+                    "pasted": false,
+                    "auto_sent": false,
+                    "target_busy": true,
+                    "composer_has_text": liveInfo.composerHasText,
+                    "matched_label": liveInfo.matchedLabel,
+                    "session_key": liveInfo.sessionKey.isEmpty ? "sess_default" : liveInfo.sessionKey,
+                    "session_title": liveInfo.sessionTitle.isEmpty ? "默认会话" : liveInfo.sessionTitle,
+                    "hint": liveInfo.composerHasText ? "当前输入框仍有未发送文本，已阻止拼接发送" : "当前会话正在回复中，已加入队列等待自动发送",
+                ])
+                return
+            }
+            DispatchQueue.main.async {
+                proceedWithPaste(
+                    liveInfo.sessionKey.isEmpty ? "sess_default" : liveInfo.sessionKey,
+                    liveInfo.sessionTitle.isEmpty ? "默认会话" : liveInfo.sessionTitle
+                )
+            }
+        }
+    }
+
+    private func pasteImagesSequentially(pb: NSPasteboard, images: [NSImage], index: Int, completion: @escaping () -> Void) {
+        if index >= images.count {
+            completion()
+            return
+        }
+        pb.clearContents()
+        pb.writeObjects([images[index]])
+        postKeyPress(keyCode: CGKeyCode(kVK_ANSI_V), flags: .maskCommand)
+        logPaste("posted image \(index + 1)/\(images.count) Cmd+V")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            self?.pasteImagesSequentially(pb: pb, images: images, index: index + 1, completion: completion)
+        }
+    }
+
+    private struct ComposerSnapshot {
+        var busy: Bool = false
+        var matchedLabel: String = ""
+        var composerElement: AXUIElement? = nil
+        var composerHasText: Bool = false
+        var hasUploading: Bool = false
+        var sendEnabled: Bool = false
+        var sendButton: AXUIElement? = nil
+    }
+
+    /// Forward-order DFS targeting Gemini.app's composer region (nodes ~20-35, depth <= 8),
+    /// immune to long 1000+ node chat histories that sit later in the AX tree!
+    private func inspectComposerInWindow(_ win: AXUIElement) -> ComposerSnapshot {
+        var snap = ComposerSnapshot()
+        var stack: [(AXUIElement, Int)] = [(win, 0)]
+        var visited = 0
+        var modelSelectorFrame: CGRect? = nil
+        var composerButtons: [(el: AXUIElement, frame: CGRect, labels: [String], id: String, enabled: Bool)] = []
+
+        while !stack.isEmpty && visited < 150 {
+            let (el, depth) = stack.removeLast()
+            visited += 1
+            let role = axStringAttr(el, kAXRoleAttribute as String)
+            if role == (kAXOutlineRole as String) { continue }
+
+            if role == (kAXButtonRole as String) || role == "AXCheckBox" {
+                let enabled = axBoolAttr(el, kAXEnabledAttribute as String, defaultValue: true)
+                let id = axStringAttr(el, kAXIdentifierAttribute as String)
+                let t = axStringAttr(el, kAXTitleAttribute as String)
+                let d = axStringAttr(el, kAXDescriptionAttribute as String)
+                let h = axStringAttr(el, kAXHelpAttribute as String)
+                let labels = [t, d, h, id]
+
+                if enabled {
+                    for label in labels where isStopGenerationLabel(label) {
+                        snap.busy = true
+                        snap.matchedLabel = label
+                    }
+                    let idLow = id.lowercased()
+                    if idLow.contains("stop") || idLow == "cancel_button" {
+                        snap.busy = true
+                        snap.matchedLabel = id
+                    }
+                }
+
+                let joined = labels.joined(separator: " ").lowercased()
+                if id == "tab_stop_model_selector" || joined.contains("选择模型") || joined.contains("model") {
+                    if let f = axFrame(el) {
+                        modelSelectorFrame = f
+                    }
+                } else if !snap.busy && (joined.contains("send") || joined.contains("submit") || joined.contains("发送") || joined.contains("提交")) {
+                    if enabled {
+                        snap.sendEnabled = true
+                        snap.sendButton = el
+                    } else if snap.sendButton == nil {
+                        snap.sendButton = el
+                    }
+                }
+
+                if depth <= 7, let f = axFrame(el), f.width > 12 && f.height > 12 {
+                    composerButtons.append((el, f, labels, id, enabled))
+                }
+            } else if role == (kAXTextAreaRole as String) || role == (kAXTextFieldRole as String) {
+                let enabled = axBoolAttr(el, kAXEnabledAttribute as String, defaultValue: true)
+                let d = axStringAttr(el, kAXDescriptionAttribute as String).lowercased()
+                let h = axStringAttr(el, kAXHelpAttribute as String).lowercased()
+                let isRealComposer = d.contains("gemini") || d.contains("问问") || d.contains("ask")
+                    || h.contains("输入给") || h.contains("prompt") || (depth <= 6 && snap.composerElement == nil)
+                if enabled && isRealComposer {
+                    snap.composerElement = el
+                    let rawVal = axStringAttr(el, kAXValueAttribute as String)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !rawVal.isEmpty {
+                        snap.composerHasText = true
+                    }
+                    sidebarCacheLock.lock()
+                    cachedComposerElement = el
+                    sidebarCacheLock.unlock()
+                }
+            } else if role == (kAXProgressIndicatorRole as String) || role == "AXBusyIndicator" {
+                if isVisibleProgressIndicator(el) {
+                    snap.hasUploading = true
+                    snap.busy = true
+                    if snap.matchedLabel.isEmpty {
+                        snap.matchedLabel = "AXProgressIndicator"
+                    }
+                }
+            }
+
+            // Forward-order DFS: push children in reverse so index 0..N are popped first!
+            // Cap depth at 8 so we never wander into 1000-node chat history bubbles (depth 9-12).
+            if depth < 8 && role != (kAXStaticTextRole as String) {
+                var chRef: CFTypeRef?
+                if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &chRef) == .success,
+                   let children = chRef as? [AXUIElement] {
+                    for child in children.reversed() {
+                        stack.append((child, depth + 1))
+                    }
+                }
+            }
+        }
+
+        // Positional fallback for Gemini.app's square Stop (□) button immediately to the right of `tab_stop_model_selector`:
+        // When idle & empty that slot is `mic_button`; when idle & non-empty it's Send; when generating it becomes □ Stop!
+        if !snap.busy, let mf = modelSelectorFrame {
+            for btn in composerButtons {
+                let sameRow = abs(btn.frame.midY - mf.midY) < 28
+                let toRight = btn.frame.minX >= mf.maxX - 4 && btn.frame.minX <= mf.maxX + 120
+                if sameRow && toRight && btn.enabled {
+                    let joined = btn.labels.joined(separator: " ").lowercased()
+                    let isMic = btn.id == "mic_button" || joined.contains("mic") || joined.contains("麦克风") || joined.contains("语音")
+                    let isSend = joined.contains("send") || joined.contains("submit") || joined.contains("发送") || joined.contains("提交")
+                    if !isMic && !isSend {
+                        snap.busy = true
+                        snap.matchedLabel = btn.labels.first(where: { !$0.isEmpty }) ?? "composer_stop_slot"
+                        break
+                    }
+                }
+            }
+        }
+
+        return snap
+    }
+
+    private func inspectComposerUploadReadiness() -> (hasUploading: Bool, sendEnabled: Bool, sendButton: AXUIElement?) {
+        guard AXIsProcessTrusted(),
+              let geminiApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.GeminiMacOS").first else {
+            return (false, true, nil)
+        }
+        let appEl = AXUIElementCreateApplication(geminiApp.processIdentifier)
+        let (focused, all) = getGeminiWindows(appEl)
+        guard let win = focused ?? all.first else { return (false, true, nil) }
+        let snap = inspectComposerInWindow(win)
+        return (snap.hasUploading, snap.sendEnabled, snap.sendButton)
+    }
+
+    private func waitForImagesReadyThenSend(maxWaitSeconds: TimeInterval, completion: @escaping (_ sendButton: AXUIElement?, _ waitedMs: Int) -> Void) {
+        let startTs = CFAbsoluteTimeGetCurrent()
+        DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+            guard let self else {
+                completion(nil, 0)
+                return
+            }
+            // Initial grace period so Gemini.app registers the pasted image(s) and starts upload spinner
+            Thread.sleep(forTimeInterval: 0.55)
+
+            var sawUploadingOrDisabled = false
+            var consecutiveReady = 0
+            var lastSendBtn: AXUIElement? = nil
+
+            while true {
+                let elapsed = CFAbsoluteTimeGetCurrent() - startTs
+                let state = self.inspectComposerUploadReadiness()
+                if state.sendButton != nil {
+                    lastSendBtn = state.sendButton
+                }
+                if state.hasUploading || (state.sendButton != nil && !state.sendEnabled) {
+                    sawUploadingOrDisabled = true
+                    consecutiveReady = 0
+                } else if state.sendEnabled {
+                    consecutiveReady += 1
+                    // Require 2 consecutive ready checks (~250ms apart) so we never fire between multi-image uploads
+                    let requiredTicks = sawUploadingOrDisabled ? 2 : 3
+                    if consecutiveReady >= requiredTicks {
+                        let waitedMs = Int((CFAbsoluteTimeGetCurrent() - startTs) * 1000)
+                        self.logPaste("imageUploadReady sawBusy=\(sawUploadingOrDisabled) waitedMs=\(waitedMs)")
+                        completion(state.sendButton ?? lastSendBtn, waitedMs)
+                        return
+                    }
+                } else if !state.hasUploading && state.sendButton == nil && elapsed >= 1.8 {
+                    // Fallback if Gemini's Send button has no localized label in AX tree: wait until no progress indicator
+                    consecutiveReady += 1
+                    if consecutiveReady >= 2 {
+                        let waitedMs = Int((CFAbsoluteTimeGetCurrent() - startTs) * 1000)
+                        self.logPaste("imageUploadReady fallbackNoSendLabel waitedMs=\(waitedMs)")
+                        completion(nil, waitedMs)
+                        return
+                    }
+                }
+
+                if elapsed >= maxWaitSeconds {
+                    let waitedMs = Int(elapsed * 1000)
+                    self.logPaste("imageUploadWaitTimeout waitedMs=\(waitedMs)")
+                    completion(lastSendBtn, waitedMs)
+                    return
+                }
+                Thread.sleep(forTimeInterval: 0.25)
+            }
+        }
+    }
+
+    /// Ultra-fast (~1-3ms) forward-order busy & composer-text check strictly on Gemini's composer region.
+    private func fastFocusedWindowBusyCheck() -> (busy: Bool, composerHasText: Bool, sessionKey: String, sessionTitle: String, matchedLabel: String) {
+        guard AXIsProcessTrusted(),
+              let geminiApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.GeminiMacOS").first else {
+            return (false, false, "", "", "")
+        }
+        let appEl = AXUIElementCreateApplication(geminiApp.processIdentifier)
+        let (focused, all) = getGeminiWindows(appEl)
+        guard let win = focused ?? all.first else { return (false, false, "", "", "") }
+
+        let rawTitle = axStringAttr(win, kAXTitleAttribute as String)
+        let sessionTitle = cleanGeminiWindowTitle(rawTitle)
+        let sessionKey = makeSessionKey(from: sessionTitle)
+        let snap = inspectComposerInWindow(win)
+        return (snap.busy, snap.composerHasText, sessionKey, sessionTitle, snap.matchedLabel)
+    }
+
+    private func isVisibleProgressIndicator(_ el: AXUIElement) -> Bool {
+        guard axBoolAttr(el, kAXEnabledAttribute as String, defaultValue: true) else { return false }
+        var sizeRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(el, kAXSizeAttribute as CFString, &sizeRef) == .success,
+           let raw = sizeRef,
+           CFGetTypeID(raw) == AXValueGetTypeID() {
+            var sz = CGSize.zero
+            if AXValueGetValue(raw as! AXValue, .cgSize, &sz) {
+                if sz.width <= 1 || sz.height <= 1 {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    private func isGenericSessionTitle(_ title: String) -> Bool {
+        let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return clean.isEmpty || ["默认会话", "当前会话", "Gemini", "Google Gemini", "新会话", "新对话", "New chat"].contains(clean)
+    }
+
+    private func titlesMatch(_ a: String, _ b: String) -> Bool {
+        let ca = a.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let cb = b.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if ca.isEmpty || cb.isEmpty { return false }
+        return ca == cb || ca.contains(cb) || cb.contains(ca)
+    }
+
+    private func currentFocusedGeminiTitleAndKey() -> (key: String, title: String) {
+        guard AXIsProcessTrusted(),
+              let geminiApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.GeminiMacOS").first else {
+            return ("", "")
+        }
+        let appEl = AXUIElementCreateApplication(geminiApp.processIdentifier)
+        let (focused, all) = getGeminiWindows(appEl)
+        guard let win = focused ?? all.first else { return ("", "") }
+        let title = cleanGeminiWindowTitle(axStringAttr(win, kAXTitleAttribute as String))
+        return (makeSessionKey(from: title), title)
+    }
+
+    private func switchToGeminiConversation(
+        targetKey: String,
+        targetTitle: String,
+        targetConvId: String,
+        createNewChat: Bool,
+        verifyAfterSwitch: Bool = true,
+        completion: @escaping ([String: Any]) -> Void
+    ) {
+        let t0 = CFAbsoluteTimeGetCurrent()
+        guard AXIsProcessTrusted() else {
+            completion(["switched": false, "needs_accessibility": true, "hint": "需要辅助功能权限才能切换会话"])
+            return
+        }
+
+        if createNewChat {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.activateGeminiApp()
+                self.waitForFrontmost(bundleId: "com.google.GeminiMacOS", attemptsLeft: 30) { ok in
+                    if !ok {
+                        completion(["switched": false, "hint": "未能唤醒 Gemini.app 新建会话"])
+                        return
+                    }
+                    self.postKeyPress(keyCode: CGKeyCode(kVK_ANSI_N), flags: .maskCommand)
+                    self.logPaste("posted Cmd+N for new Gemini chat")
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                        let cur = self.currentFocusedGeminiTitleAndKey()
+                        completion([
+                            "switched": true,
+                            "created_new": true,
+                            "session_key": cur.key.isEmpty ? "sess_default" : cur.key,
+                            "session_title": cur.title.isEmpty ? "新会话" : cur.title,
+                        ])
+                    }
+                }
+            }
+            return
+        }
+
+        let finishAfterPress: (_ method: String) -> Void = { [weak self] method in
+            guard let self else { return }
+            DispatchQueue.main.async {
+                self.activateGeminiApp()
+            }
+            if !verifyAfterSwitch {
+                let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - t0) * 1000)
+                self.logPaste("instantSwitch ok method=\(method) convId=\(targetConvId) elapsedMs=\(elapsedMs)")
+                completion([
+                    "switched": true,
+                    "method": method,
+                    "elapsed_ms": elapsedMs,
+                    "session_key": targetKey,
+                    "session_title": targetTitle,
+                ])
+                return
+            }
+            // Fast polling (every 25ms, max 400ms) until window title reflects target conversation
+            self.waitForWindowMatch(targetKey: targetKey, targetTitle: targetTitle, targetConvId: targetConvId, attemptsLeft: 16) { matched, curKey, curTitle in
+                let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - t0) * 1000)
+                self.logPaste("verifiedSwitch matched=\(matched) method=\(method) title=\(curTitle) elapsedMs=\(elapsedMs)")
+                completion([
+                    "switched": matched,
+                    "method": method,
+                    "elapsed_ms": elapsedMs,
+                    "session_key": curKey.isEmpty ? targetKey : curKey,
+                    "session_title": curTitle.isEmpty ? targetTitle : curTitle,
+                    "hint": matched ? "" : "点击侧边栏后当前窗口仍为「\(curTitle)」，已中止以防跨会话发送",
+                ])
+            }
+        }
+
+        // Strategy 0 (ULTRA-FAST ~3-8ms): Direct cached AXButton press — no activation wait, no tree walk!
+        if tryPressCachedSidebarButton(targetConvId: targetConvId, targetKey: targetKey) {
+            finishAfterPress("ax_cache")
+            return
+        }
+
+        // Strategy 1 (~5ms): Already open in a Gemini window -> raise it directly
+        if (!targetKey.isEmpty && raiseGeminiWindow(matchingSessionKey: targetKey)) ||
+           (!targetTitle.isEmpty && raiseGeminiWindow(matchingTitle: targetTitle)) {
+            finishAfterPress("window_raise")
+            return
+        }
+
+        // Strategy 2 (~8-15ms): Direct AXOutline rows scan (never touches chat history) -> AXPress immediately
+        if selectGeminiSidebarConversation(targetConvId: targetConvId, targetTitle: targetTitle, targetKey: targetKey) {
+            finishAfterPress("ax_outline")
+            return
+        }
+
+        // Strategy 3: Gemini.app may be hidden/minimized (0 AX windows) -> activate first, then retry AXOutline
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.activateGeminiApp()
+            self.waitForFrontmost(bundleId: "com.google.GeminiMacOS", attemptsLeft: 16) { ok in
+                if !ok {
+                    completion(["switched": false, "hint": "未能唤醒 Gemini.app 窗口"])
+                    return
+                }
+                DispatchQueue.global(qos: .userInteractive).async {
+                    if self.selectGeminiSidebarConversation(targetConvId: targetConvId, targetTitle: targetTitle, targetKey: targetKey) {
+                        finishAfterPress("ax_outline_after_wake")
+                    } else {
+                        let cur = self.currentFocusedGeminiTitleAndKey()
+                        completion([
+                            "switched": false,
+                            "session_key": cur.key,
+                            "session_title": cur.title,
+                            "hint": "未在 Gemini 侧边栏中找到目标会话「\(targetTitle.isEmpty ? targetConvId : targetTitle)」",
+                        ])
+                    }
+                }
+            }
+        }
+    }
+
+    private func waitForWindowMatch(
+        targetKey: String,
+        targetTitle: String,
+        targetConvId: String,
+        attemptsLeft: Int,
+        completion: @escaping (Bool, String, String) -> Void
+    ) {
+        let cur = currentFocusedGeminiTitleAndKey()
+        let matched = (!targetKey.isEmpty && cur.key == targetKey) ||
+                      (!targetTitle.isEmpty && titlesMatch(cur.title, targetTitle)) ||
+                      (!targetConvId.isEmpty && !isGenericSessionTitle(cur.title))
+        if matched || attemptsLeft <= 0 {
+            completion(matched, cur.key, cur.title)
+            return
+        }
+        DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + 0.025) { [weak self] in
+            self?.waitForWindowMatch(targetKey: targetKey, targetTitle: targetTitle, targetConvId: targetConvId, attemptsLeft: attemptsLeft - 1, completion: completion)
+        }
+    }
+
+    private func tryPressCachedSidebarButton(targetConvId: String, targetKey: String) -> Bool {
+        sidebarCacheLock.lock()
+        let cachedBtn: AXUIElement? =
+            (!targetConvId.isEmpty ? cachedSidebarButtonsById[targetConvId] : nil) ??
+            (!targetKey.isEmpty ? cachedSidebarButtonsByKey[targetKey] : nil)
+        sidebarCacheLock.unlock()
+
+        guard let btn = cachedBtn else { return false }
+        // Tight 80ms timeout prevents stale handles from ever stalling for 1000ms+; fresh handles finish in ~1-2ms!
+        AXUIElementSetMessagingTimeout(btn, 0.08)
+        let err = AXUIElementPerformAction(btn, kAXPressAction as CFString)
+        if err == .success { return true }
+        // Evict stale handle immediately so next lookup refreshes cleanly
+        sidebarCacheLock.lock()
+        if !targetConvId.isEmpty { cachedSidebarButtonsById.removeValue(forKey: targetConvId) }
+        if !targetKey.isEmpty { cachedSidebarButtonsByKey.removeValue(forKey: targetKey) }
+        sidebarCacheLock.unlock()
+        return false
+    }
+
+    private func findSidebarButtonForConversation(targetConvId: String, targetTitle: String, targetKey: String) -> AXUIElement? {
+        sidebarCacheLock.lock()
+        let cached = (!targetConvId.isEmpty ? cachedSidebarButtonsById[targetConvId] : nil) ??
+                     (!targetKey.isEmpty ? cachedSidebarButtonsByKey[targetKey] : nil)
+        sidebarCacheLock.unlock()
+        if let btn = cached, axStringAttr(btn, "AXIdentifier").hasPrefix("sidebar.conversation.") {
+            return btn
+        }
+        guard let geminiApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.GeminiMacOS").first else {
+            return nil
+        }
+        let appEl = AXUIElementCreateApplication(geminiApp.processIdentifier)
+        let (focused, all) = getGeminiWindows(appEl)
+        guard let win = focused ?? all.first else { return nil }
+
+        let lookup = { () -> AXUIElement? in
+            let buttons = self.collectVisibleSidebarConversationButtons(win)
+            if !targetConvId.isEmpty, let hit = buttons.first(where: { $0.convId == targetConvId }) {
+                return hit.el
+            }
+            if let hit = buttons.first(where: {
+                (!targetKey.isEmpty && self.makeSessionKey(from: $0.title) == targetKey) ||
+                (!targetTitle.isEmpty && self.titlesMatch($0.title, targetTitle))
+            }) {
+                return hit.el
+            }
+            return nil
+        }
+
+        if let hit = lookup() { return hit }
+        if collectVisibleSidebarConversationButtons(win).isEmpty, let toggleBtn = findSidebarToggleButton(win) {
+            AXUIElementPerformAction(toggleBtn, kAXPressAction as CFString)
+            Thread.sleep(forTimeInterval: 0.22)
+            if let hit = lookup() { return hit }
+        }
+        if let scrollArea = findSidebarScrollArea(win) {
+            for frac in [0.0, 0.35, 0.70, 1.0] {
+                if setSidebarScrollFraction(scrollArea, fraction: frac) {
+                    Thread.sleep(forTimeInterval: 0.08)
+                    if let hit = lookup() { return hit }
+                }
+            }
+        }
+        return nil
+    }
+
+    private func pressDeleteMenuItem(_ appEl: AXUIElement) -> Bool {
+        let (_, wins) = getGeminiWindows(appEl)
+        var roots: [AXUIElement] = [appEl]
+        roots.append(contentsOf: wins)
+        for root in roots {
+            var stack: [(AXUIElement, Int)] = [(root, 0)]
+            var visited = 0
+            while !stack.isEmpty && visited < 400 {
+                let (el, depth) = stack.removeLast()
+                visited += 1
+                let role = axStringAttr(el, kAXRoleAttribute as String)
+                if role == (kAXMenuItemRole as String) {
+                    let t = axStringAttr(el, kAXTitleAttribute as String)
+                    let d = axStringAttr(el, kAXDescriptionAttribute as String)
+                    let label = (t.isEmpty ? d : t).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    if label == "删除" || label == "delete" || label.contains("删除对话") || label.contains("delete chat") {
+                        return AXUIElementPerformAction(el, kAXPressAction as CFString) == .success
+                    }
+                }
+                if depth < 10 && role != (kAXStaticTextRole as String) && role != (kAXOutlineRole as String) {
+                    var chRef: CFTypeRef?
+                    if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &chRef) == .success,
+                       let ch = chRef as? [AXUIElement] {
+                        for c in ch { stack.append((c, depth + 1)) }
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    private func pressConfirmDeleteButton(_ appEl: AXUIElement) -> Bool {
+        let (focused, all) = getGeminiWindows(appEl)
+        var roots: [AXUIElement] = []
+        if let f = focused {
+            var sheetsRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(f, "AXSheets" as CFString, &sheetsRef) == .success,
+               let sheets = sheetsRef as? [AXUIElement] {
+                roots.append(contentsOf: sheets)
+            }
+            roots.append(f)
+        }
+        for w in all where focused == nil || !CFEqual(w, focused!) {
+            var sheetsRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(w, "AXSheets" as CFString, &sheetsRef) == .success,
+               let sheets = sheetsRef as? [AXUIElement] {
+                roots.append(contentsOf: sheets)
+            }
+            roots.append(w)
+        }
+        roots.append(appEl)
+
+        for root in roots {
+            var stack: [(AXUIElement, Int)] = [(root, 0)]
+            var visited = 0
+            while !stack.isEmpty && visited < 400 {
+                let (el, depth) = stack.removeLast()
+                visited += 1
+                let role = axStringAttr(el, kAXRoleAttribute as String)
+                if role == (kAXButtonRole as String) {
+                    let axId = axStringAttr(el, "AXIdentifier")
+                    if axId.hasPrefix("sidebar.conversation.") { continue }
+                    let t = axStringAttr(el, kAXTitleAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    let d = axStringAttr(el, kAXDescriptionAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    let label = t.isEmpty ? d : t
+                    if !label.isEmpty &&
+                       !label.contains("取消") && !label.contains("cancel") &&
+                       (label == "删除" || label == "delete" || label.contains("删除") || label.contains("delete")) {
+                        if AXUIElementPerformAction(el, kAXPressAction as CFString) == .success {
+                            return true
+                        }
+                    }
+                }
+                if depth < 14 && role != (kAXStaticTextRole as String) && role != (kAXOutlineRole as String) {
+                    var chRef: CFTypeRef?
+                    if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &chRef) == .success,
+                       let ch = chRef as? [AXUIElement] {
+                        for c in ch { stack.append((c, depth + 1)) }
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    private func detectGeminiDeleteErrorBanner(_ appEl: AXUIElement) -> String {
+        let (focused, all) = getGeminiWindows(appEl)
+        guard let win = focused ?? all.first else { return "" }
+        var stack: [(AXUIElement, Int)] = [(win, 0)]
+        var visited = 0
+        while !stack.isEmpty && visited < 260 {
+            let (el, depth) = stack.removeLast()
+            visited += 1
+            let role = axStringAttr(el, kAXRoleAttribute as String)
+            if role == (kAXStaticTextRole as String) || role == (kAXGroupRole as String) {
+                for raw in [axStringAttr(el, kAXValueAttribute as String), axStringAttr(el, kAXTitleAttribute as String), axStringAttr(el, kAXDescriptionAttribute as String)] {
+                    let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let low = s.lowercased()
+                    if low.contains("无法删除") || low.contains("couldn't delete") || low.contains("unable to delete") || low.contains("failed to delete") {
+                        return s
+                    }
+                }
+            }
+            if depth < 14 && role != (kAXStaticTextRole as String) && role != (kAXOutlineRole as String) {
+                var chRef: CFTypeRef?
+                if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &chRef) == .success,
+                   let ch = chRef as? [AXUIElement] {
+                    for c in ch { stack.append((c, depth + 1)) }
+                }
+            }
+        }
+        return ""
+    }
+
+    private func deleteRemoteGeminiConversation(
+        targetConvId: String,
+        targetTitle: String,
+        targetKey: String,
+        completion: @escaping ([String: Any]) -> Void
+    ) {
+        guard AXIsProcessTrusted() else {
+            completion(["ok": false, "deleted_remote": false, "hint": "需要辅助功能权限才能删除 Gemini 远程会话"])
+            return
+        }
+        guard let geminiApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.GeminiMacOS").first else {
+            completion(["ok": false, "deleted_remote": false, "hint": "Gemini.app 未运行，请先打开 Gemini.app"])
+            return
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let restoreCooperationFocus = self.panel?.isVisible ?? false
+            let prevFrontApp = NSWorkspace.shared.frontmostApplication
+            let finishAndRestore: ([String: Any]) -> Void = { payload in
+                DispatchQueue.main.async { [weak self] in
+                    if restoreCooperationFocus {
+                        self?.showPanel()
+                    } else if let prev = prevFrontApp,
+                              prev.bundleIdentifier != "com.google.GeminiMacOS",
+                              prev.bundleIdentifier != Bundle.main.bundleIdentifier {
+                        prev.activate(options: [])
+                    }
+                }
+                completion(payload)
+            }
+
+            self.activateGeminiApp()
+            self.waitForFrontmost(bundleId: "com.google.GeminiMacOS", attemptsLeft: 30) { becameFront in
+                if !becameFront {
+                    finishAndRestore(["ok": false, "deleted_remote": false, "hint": "未能唤醒 Gemini.app"])
+                    return
+                }
+                DispatchQueue.global(qos: .userInteractive).async {
+                    guard let btn = self.findSidebarButtonForConversation(targetConvId: targetConvId, targetTitle: targetTitle, targetKey: targetKey) else {
+                        self.logPaste("deleteRemote notFound convId=\(targetConvId) title=\(targetTitle)")
+                        finishAndRestore(["ok": false, "deleted_remote": false, "hint": "未在 Gemini 侧边栏找到该会话"])
+                        return
+                    }
+                    let menuErr = AXUIElementPerformAction(btn, kAXShowMenuAction as CFString)
+                    guard menuErr == .success else {
+                        self.logPaste("deleteRemote showMenuFailed convId=\(targetConvId) err=\(menuErr.rawValue)")
+                        finishAndRestore(["ok": false, "deleted_remote": false, "hint": "无法打开 Gemini 会话右键菜单"])
+                        return
+                    }
+                    Thread.sleep(forTimeInterval: 0.14)
+                    let appEl = AXUIElementCreateApplication(geminiApp.processIdentifier)
+                    guard self.pressDeleteMenuItem(appEl) else {
+                        self.postKeyPress(keyCode: CGKeyCode(kVK_Escape), flags: [])
+                        self.logPaste("deleteRemote menuItemNotFound convId=\(targetConvId)")
+                        finishAndRestore(["ok": false, "deleted_remote": false, "hint": "未在菜单中找到「删除」选项"])
+                        return
+                    }
+
+                    // Wait briefly for confirmation sheet/alert and click confirm
+                    var confirmed = false
+                    for _ in 0..<8 {
+                        Thread.sleep(forTimeInterval: 0.08)
+                        if self.pressConfirmDeleteButton(appEl) {
+                            confirmed = true
+                            break
+                        }
+                    }
+
+                    // Verify removal from Gemini sidebar & check for Gemini error banner ("无法删除对话。请重试。")
+                    var verifiedRemoved = false
+                    var geminiErrBanner = ""
+                    for _ in 0..<6 {
+                        Thread.sleep(forTimeInterval: 0.12)
+                        geminiErrBanner = self.detectGeminiDeleteErrorBanner(appEl)
+                        if !geminiErrBanner.isEmpty { break }
+                        let (focused, all) = self.getGeminiWindows(appEl)
+                        if let win = focused ?? all.first {
+                            let curButtons = self.collectVisibleSidebarConversationButtons(win)
+                            let stillPresent = curButtons.contains { b in
+                                (!targetConvId.isEmpty && b.convId == targetConvId) ||
+                                (!targetTitle.isEmpty && self.titlesMatch(b.title, targetTitle))
+                            }
+                            if !stillPresent {
+                                verifiedRemoved = true
+                                break
+                            }
+                        }
+                    }
+
+                    self.sidebarCacheLock.lock()
+                    if !targetConvId.isEmpty { self.cachedSidebarButtonsById.removeValue(forKey: targetConvId) }
+                    if !targetKey.isEmpty { self.cachedSidebarButtonsByKey.removeValue(forKey: targetKey) }
+                    self.sidebarCacheLock.unlock()
+
+                    self.logPaste("deleteRemote convId=\(targetConvId) title=\(targetTitle) confirmed=\(confirmed) verifiedRemoved=\(verifiedRemoved) errBanner=\(geminiErrBanner)")
+
+                    if !geminiErrBanner.isEmpty || !verifiedRemoved {
+                        let reason = !geminiErrBanner.isEmpty
+                            ? "Gemini 提示「\(geminiErrBanner)」（可能存在未确认的工具授权或云端异常）"
+                            : "该会话仍留在 Gemini 侧边栏中，未能确认删除成功"
+                        finishAndRestore([
+                            "ok": false,
+                            "deleted_remote": false,
+                            "confirmed_dialog": confirmed,
+                            "verified_removed": verifiedRemoved,
+                            "gemini_error": geminiErrBanner,
+                            "hint": reason,
+                        ])
+                        return
+                    }
+
+                    finishAndRestore([
+                        "ok": true,
+                        "deleted_remote": true,
+                        "confirmed_dialog": confirmed,
+                        "verified_removed": true,
+                    ])
+                }
+            }
+        }
+    }
+
+    // MARK: - Sync Gemini.app Official Dual-Window Usage (Settings -> 用量 / Usage)
+    private func axChildren(_ el: AXUIElement) -> [AXUIElement] {
+        var chRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &chRef) == .success,
+           let arr = chRef as? [AXUIElement] {
+            return arr
+        }
+        return []
+    }
+
+    private var lastPassiveQuotaCheckTime: TimeInterval = 0
+    private var lastPassiveQuotaRefreshClickTime: TimeInterval = 0
+    private var pendingQuotaRefreshAfterReply: Bool = false
+
+    private func isGeminiSettingsWindow(_ win: AXUIElement) -> Bool {
+        let title = axStringAttr(win, kAXTitleAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = title.lowercased()
+        let knownTitles: Set<String> = [
+            "设置", "偏好设置", "用量限额", "用量", "常规", "外观", "快捷键",
+            "个性化智能服务", "gemini 的声音", "speak to window", "任务", "浏览器",
+            "扩展程序", "权限", "关于", "调试",
+            "settings", "preferences", "usage limits", "usage", "general",
+            "appearance", "shortcuts", "extensions", "permissions", "about", "debug",
+        ]
+        if knownTitles.contains(lower) || lower.contains("设置") || lower.contains("setting") || lower.contains("偏好") || lower.contains("用量") || lower.contains("usage") {
+            // Confirm it's not a chat window whose title happens to contain a keyword
+            var quickStack: [(AXUIElement, Int)] = [(win, 0)]
+            var quickVisited = 0
+            while !quickStack.isEmpty && quickVisited < 80 {
+                let (el, depth) = quickStack.removeLast()
+                quickVisited += 1
+                let axId = axStringAttr(el, "AXIdentifier")
+                if axId == "settings_search_field" || axId == "smart_model_selection_toggle" {
+                    return true
+                }
+                if axId.hasPrefix("sidebar.conversation.") {
+                    return false
+                }
+                if depth < 6 {
+                    for k in axChildren(el).reversed() { quickStack.append((k, depth + 1)) }
+                }
+            }
+            return true
+        }
+        // Fallback: walk deeper for settings_search_field / 搜索设置 / usage markers
+        var stack: [(AXUIElement, Int)] = [(win, 0)]
+        var visited = 0
+        var hasSidebarConv = false
+        var hasSettingsMarker = false
+        while !stack.isEmpty && visited < 160 {
+            let (el, depth) = stack.removeLast()
+            visited += 1
+            let axId = axStringAttr(el, "AXIdentifier")
+            if axId.hasPrefix("sidebar.conversation.") {
+                hasSidebarConv = true
+                break
+            }
+            if axId == "settings_search_field" || axId == "smart_model_selection_toggle" {
+                hasSettingsMarker = true
+                break
+            }
+            let txt = [
+                axStringAttr(el, kAXTitleAttribute as String),
+                axStringAttr(el, kAXDescriptionAttribute as String),
+                axStringAttr(el, kAXValueAttribute as String),
+            ].joined(separator: " ")
+            if txt.contains("搜索设置") || txt.contains("Search Settings") || txt.contains("当前用量") || txt.contains("每周限额") || txt.contains("Current usage") || txt.contains("Weekly limit") || txt == "用量限额" || txt == "Usage limits" {
+                hasSettingsMarker = true
+                break
+            }
+            if depth < 8 {
+                let kids = axChildren(el)
+                for k in kids.reversed() { stack.append((k, depth + 1)) }
+            }
+        }
+        return !hasSidebarConv && hasSettingsMarker
+    }
+
+    private func findGeminiSettingsWindow(_ appEl: AXUIElement) -> AXUIElement? {
+        let (focused, all) = getGeminiWindows(appEl)
+        if let f = focused, isGeminiSettingsWindow(f) { return f }
+        for w in all {
+            if isGeminiSettingsWindow(w) { return w }
+        }
+        return nil
+    }
+
+    @discardableResult
+    private func openGeminiSettingsViaMenuBar(_ appEl: AXUIElement) -> Bool {
+        var mbRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appEl, kAXMenuBarAttribute as CFString, &mbRef) == .success,
+              let mb = mbRef else {
+            return false
+        }
+        let menuBar = mb as! AXUIElement
+        let barItems = axChildren(menuBar)
+        // Skip barItem[0] which is ALWAYS the macOS Apple () menu ("系统设置…")!
+        // Only inspect the app's own menu (index 1, titled "Gemini").
+        let appMenus = barItems.dropFirst().filter { item in
+            let mt = axStringAttr(item, kAXTitleAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return mt != "apple" && mt != ""
+        }
+        for item in appMenus.prefix(2) {
+            for sub in axChildren(item) {
+                for menuItem in axChildren(sub) {
+                    let t = axStringAttr(menuItem, kAXTitleAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let lower = t.lowercased()
+                    if t.contains("系统") || lower.contains("system") { continue }
+                    if t.hasPrefix("设置") || t.contains("偏好") || lower.hasPrefix("settings") || lower.hasPrefix("preferences") {
+                        if AXUIElementPerformAction(menuItem, kAXPressAction as CFString) == .success {
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    private func clickScreenPoint(_ point: CGPoint) {
+        let src = CGEventSource(stateID: .hidSystemState)
+        if let move = CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left),
+           let down = CGEvent(mouseEventSource: src, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
+           let up = CGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) {
+            move.post(tap: .cghidEventTap)
+            Thread.sleep(forTimeInterval: 0.02)
+            down.post(tap: .cghidEventTap)
+            Thread.sleep(forTimeInterval: 0.03)
+            up.post(tap: .cghidEventTap)
+        }
+    }
+
+    @discardableResult
+    private func clickUsageTabInSettings(_ win: AXUIElement) -> Bool {
+        var stack: [(AXUIElement, Int)] = [(win, 0)]
+        var visited = 0
+        var matchedEl: AXUIElement? = nil
+        while !stack.isEmpty && visited < 300 {
+            let (el, depth) = stack.removeLast()
+            visited += 1
+            let title = axStringAttr(el, kAXTitleAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
+            let desc = axStringAttr(el, kAXDescriptionAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
+            let val = axStringAttr(el, kAXValueAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
+            let labels = [title, desc, val].filter { !$0.isEmpty }
+            let isUsage = labels.contains { s in
+                let lower = s.lowercased()
+                return s == "用量限额" || s == "用量" || lower == "usage limits" || lower == "usage"
+            }
+            if isUsage {
+                matchedEl = el
+                // Prefer selecting parent AXRow (SwiftUI Outline sidebar rows respond cleanly to AXSelected)
+                var parentRef: CFTypeRef?
+                var cur = el
+                for _ in 0..<4 {
+                    if AXUIElementCopyAttributeValue(cur, kAXParentAttribute as CFString, &parentRef) == .success,
+                       let p = parentRef {
+                        let parentEl = p as! AXUIElement
+                        let pRole = axStringAttr(parentEl, kAXRoleAttribute as String)
+                        if pRole == "AXRow" {
+                            if AXUIElementSetAttributeValue(parentEl, kAXSelectedAttribute as CFString, kCFBooleanTrue) == .success {
+                                return true
+                            }
+                        }
+                        if AXUIElementPerformAction(parentEl, kAXPressAction as CFString) == .success {
+                            return true
+                        }
+                        cur = parentEl
+                    } else {
+                        break
+                    }
+                }
+                if AXUIElementPerformAction(el, kAXPressAction as CFString) == .success {
+                    return true
+                }
+                break
+            }
+            if depth < 12 {
+                let kids = axChildren(el)
+                for k in kids.reversed() { stack.append((k, depth + 1)) }
+            }
+        }
+        // Fallback: click matched sidebar item frame center directly
+        if let el = matchedEl, let f = axFrame(el), f.width > 4, f.height > 4 {
+            clickScreenPoint(CGPoint(x: f.midX, y: f.midY))
+            return true
+        }
+        return false
+    }
+
+    private func collectSettingsUsageTokens(_ win: AXUIElement) -> [String] {
+        var tokens: [String] = []
+        var stack: [(AXUIElement, Int)] = [(win, 0)]
+        var visited = 0
+        while !stack.isEmpty && visited < 480 {
+            let (el, depth) = stack.removeLast()
+            visited += 1
+            let role = axStringAttr(el, kAXRoleAttribute as String)
+            if role == (kAXStaticTextRole as String) || role == "AXHeading" || role == (kAXGroupRole as String) || role == (kAXButtonRole as String) || role == "AXLink" || role == "AXUnknown" {
+                let candidates = [
+                    axStringAttr(el, kAXValueAttribute as String),
+                    axStringAttr(el, kAXTitleAttribute as String),
+                    axStringAttr(el, kAXDescriptionAttribute as String),
+                ]
+                for raw in candidates {
+                    let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !s.isEmpty && s.count <= 240 {
+                        if tokens.last != s {
+                            tokens.append(s)
+                        }
+                    }
+                }
+            }
+            if depth < 16 {
+                let kids = axChildren(el)
+                for k in kids.reversed() { stack.append((k, depth + 1)) }
+            }
+        }
+        return tokens
+    }
+
+    private func extractFirstRegexGroup(_ text: String, pattern: String) -> String? {
+        guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+        let ns = text as NSString
+        guard let m = re.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)), m.numberOfRanges >= 2 else {
+            return nil
+        }
+        let r = m.range(at: 1)
+        if r.location == NSNotFound { return nil }
+        return ns.substring(with: r).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func normalizeResetTimeString(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.isEmpty { return "" }
+        // Fix glued date+time like "12月 1618:58" -> "12月 16 18:58"
+        if let re = try? NSRegularExpression(pattern: "(月\\s*\\d{1,2})(\\d{2}:\\d{2})") {
+            let ns = s as NSString
+            s = re.stringByReplacingMatches(in: s, range: NSRange(location: 0, length: ns.length), withTemplate: "$1 $2")
+        }
+        return s
+    }
+
+    private func parseUsageSection(_ sectionLines: [String]) -> (Double?, String) {
+        let joined = sectionLines.joined(separator: "\n")
+        var pct: Double? = nil
+        if let m = extractFirstRegexGroup(joined, pattern: "(?:已使用|used)\\s*(\\d+(?:\\.\\d+)?)\\s*%") ??
+                   extractFirstRegexGroup(joined, pattern: "(\\d+(?:\\.\\d+)?)\\s*%\\s*(?:used|已使用)?") {
+            if let v = Double(m), v >= 0 && v <= 100 {
+                pct = v
+            }
+        }
+        var resetStr = ""
+        for (idx, line) in sectionLines.enumerated() {
+            if let m = extractFirstRegexGroup(line, pattern: "重置时间[：:]\\s*(.+)$") ??
+                       extractFirstRegexGroup(line, pattern: "Resets?(?:\\s+(?:at|on|in))?[：:]?\\s*(.+)$") {
+                resetStr = m
+                // If line had only date part and next line is HH:MM, append it
+                if idx + 1 < sectionLines.count {
+                    let next = sectionLines[idx + 1].trimmingCharacters(in: .whitespacesAndNewlines)
+                    if next.range(of: "^\\d{1,2}:\\d{2}$", options: .regularExpression) != nil && !resetStr.contains(":") {
+                        resetStr += " " + next
+                    }
+                }
+                break
+            } else if line == "重置时间：" || line == "重置时间:" || line == "重置时间" || line.lowercased() == "resets:" || line.lowercased() == "resets" {
+                if idx + 1 < sectionLines.count {
+                    resetStr = sectionLines[idx + 1]
+                    if idx + 2 < sectionLines.count {
+                        let next2 = sectionLines[idx + 2].trimmingCharacters(in: .whitespacesAndNewlines)
+                        if next2.range(of: "^\\d{1,2}:\\d{2}$", options: .regularExpression) != nil && !resetStr.contains(":") {
+                            resetStr += " " + next2
+                        }
+                    }
+                    break
+                }
+            }
+        }
+        return (pct, normalizeResetTimeString(resetStr))
+    }
+
+    private func parseGeminiUsageQuota(tokens: [String]) -> (Double?, String, Double?, String) {
+        let curIdx = tokens.firstIndex { s in
+            let l = s.lowercased()
+            return s.contains("当前用量") || l.contains("current usage") || l.contains("session usage")
+        }
+        let wkIdx = tokens.firstIndex { s in
+            let l = s.lowercased()
+            return s.contains("每周限额") || s.contains("每周用量") || l.contains("weekly limit") || l.contains("weekly usage")
+        }
+
+        var curPct: Double? = nil
+        var curReset = ""
+        var wkPct: Double? = nil
+        var wkReset = ""
+
+        if let c = curIdx {
+            let end = (wkIdx != nil && wkIdx! > c) ? wkIdx! : min(tokens.count, c + 12)
+            let slice = Array(tokens[c..<end])
+            (curPct, curReset) = parseUsageSection(slice)
+        }
+        if let w = wkIdx {
+            let end = (curIdx != nil && curIdx! > w) ? curIdx! : min(tokens.count, w + 12)
+            let slice = Array(tokens[w..<end])
+            (wkPct, wkReset) = parseUsageSection(slice)
+        }
+        return (curPct, curReset, wkPct, wkReset)
+    }
+
+    private func closeGeminiSettingsWindow(_ win: AXUIElement) {
+        var closeBtnRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(win, kAXCloseButtonAttribute as CFString, &closeBtnRef) == .success,
+           let closeBtn = closeBtnRef {
+            if AXUIElementPerformAction(closeBtn as! AXUIElement, kAXPressAction as CFString) == .success {
+                return
+            }
+        }
+    }
+
+    private func parseGeminiUsageExtras(tokens: [String]) -> (Int?, String) {
+        var credits: Int? = nil
+        var updatedLabel = ""
+        for s in tokens {
+            if credits == nil {
+                if let m = extractFirstRegexGroup(s, pattern: "剩余点数[：:]\\s*(\\d+)") ??
+                           extractFirstRegexGroup(s, pattern: "(?:remaining\\s+credits|credits\\s+remaining)[：:]?\\s*(\\d+)") {
+                    credits = Int(m)
+                }
+            }
+            if updatedLabel.isEmpty {
+                if s.hasPrefix("更新时间") || s.lowercased().hasPrefix("updated") {
+                    updatedLabel = s
+                }
+            }
+        }
+        return (credits, updatedLabel)
+    }
+
+    private func buildGeminiQuotaPayload(tokens: [String]) -> [String: Any]? {
+        let (curPct, curReset, wkPct, wkReset) = parseGeminiUsageQuota(tokens: tokens)
+        if curPct == nil && wkPct == nil { return nil }
+        let (credits, updatedLabel) = parseGeminiUsageExtras(tokens: tokens)
+        var payload: [String: Any] = [
+            "ok": true,
+            "current_reset": curReset,
+            "weekly_reset": wkReset,
+            "updated_label": updatedLabel,
+        ]
+        if let c = curPct { payload["current_used_pct"] = c }
+        if let w = wkPct { payload["weekly_used_pct"] = w }
+        if let cr = credits { payload["ai_credits_remaining"] = cr }
+        return payload
+    }
+
+    /// Silently clicks the Refresh / 刷新 button inside Gemini.app's Settings -> Usage window via AXPress (zero focus steal).
+    private func clickRefreshButtonInSettings(_ win: AXUIElement) -> Bool {
+        func axFrame(_ el: AXUIElement) -> CGRect {
+            var pRef: CFTypeRef?
+            var sRef: CFTypeRef?
+            var pt = CGPoint.zero
+            var sz = CGSize.zero
+            if AXUIElementCopyAttributeValue(el, kAXPositionAttribute as CFString, &pRef) == .success,
+               let pv = pRef, CFGetTypeID(pv) == AXValueGetTypeID() {
+                AXValueGetValue(pv as! AXValue, .cgPoint, &pt)
+            }
+            if AXUIElementCopyAttributeValue(el, kAXSizeAttribute as CFString, &sRef) == .success,
+               let sv = sRef, CFGetTypeID(sv) == AXValueGetTypeID() {
+                AXValueGetValue(sv as! AXValue, .cgSize, &sz)
+            }
+            return CGRect(origin: pt, size: sz)
+        }
+
+        var stack: [(AXUIElement, Int, Bool)] = [(win, 0, false)]
+        var visited = 0
+        var toolbarFrame = CGRect.zero
+        var rightmostToolbarBtn: (el: AXUIElement, maxX: CGFloat)? = nil
+
+        while !stack.isEmpty && visited < 440 {
+            let (el, depth, inToolbar) = stack.removeLast()
+            visited += 1
+            let role = axStringAttr(el, kAXRoleAttribute as String)
+            if role == "AXOutline" {
+                continue
+            }
+            var nowInToolbar = inToolbar
+            if role == "AXToolbar" {
+                nowInToolbar = true
+                toolbarFrame = axFrame(el)
+            }
+            if role == (kAXButtonRole as String) {
+                let enabled = axBoolAttr(el, kAXEnabledAttribute as String, defaultValue: true)
+                if enabled {
+                    let labels = [
+                        axStringAttr(el, kAXTitleAttribute as String),
+                        axStringAttr(el, kAXDescriptionAttribute as String),
+                        axStringAttr(el, kAXHelpAttribute as String),
+                        axStringAttr(el, kAXIdentifierAttribute as String),
+                    ]
+                    let isRefresh = labels.contains { raw in
+                        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        if s.isEmpty || s.count > 32 { return false }
+                        return s == "刷新" || s == "refresh" || s == "reload" || s == "重新加载"
+                            || s.contains("刷新用量") || s.contains("refresh usage") || s.contains("reload")
+                    }
+                    if isRefresh {
+                        if AXUIElementPerformAction(el, kAXPressAction as CFString) == .success {
+                            return true
+                        }
+                    }
+                    // Gemini.app's Settings -> Usage refresh button sits at the far right of AXToolbar
+                    // with empty title/description/help/id (unlike the left "隐藏边栏" / sidebar toggle button).
+                    if nowInToolbar {
+                        let isSidebarOrWindowControl = labels.contains { raw in
+                            let s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                            return s.contains("边栏") || s.contains("sidebar") || s.contains("隐藏") || s.contains("hide")
+                                || s.contains("关闭") || s.contains("close") || s.contains("缩放") || s.contains("zoom")
+                        }
+                        if !isSidebarOrWindowControl {
+                            let f = axFrame(el)
+                            let minRightX = toolbarFrame.width > 100 ? (toolbarFrame.minX + toolbarFrame.width * 0.55) : 0
+                            if f.minX >= minRightX {
+                                var actRef: CFArray?
+                                if AXUIElementCopyActionNames(el, &actRef) == .success,
+                                   let acts = actRef as? [String],
+                                   acts.contains(kAXPressAction as String) {
+                                    if rightmostToolbarBtn == nil || f.maxX > rightmostToolbarBtn!.maxX {
+                                        rightmostToolbarBtn = (el, f.maxX)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if depth < 16 {
+                let kids = axChildren(el)
+                for k in kids.reversed() { stack.append((k, depth + 1, nowInToolbar)) }
+            }
+        }
+        if let toolbarBtn = rightmostToolbarBtn?.el {
+            if AXUIElementPerformAction(toolbarBtn, kAXPressAction as CFString) == .success {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func isFreshUpdatedLabel(_ label: String) -> Bool {
+        let l = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return l.contains("刚刚") || l.contains("just now") || l.contains("seconds ago") || l.contains("秒前")
+    }
+
+    private func settingsWindowHasProgressIndicator(_ win: AXUIElement) -> Bool {
+        var stack: [(AXUIElement, Int)] = [(win, 0)]
+        var visited = 0
+        while !stack.isEmpty && visited < 260 {
+            let (el, depth) = stack.removeLast()
+            visited += 1
+            let role = axStringAttr(el, kAXRoleAttribute as String)
+            if role == (kAXProgressIndicatorRole as String) || role == "AXBusyIndicator" {
+                if isVisibleProgressIndicator(el) { return true }
+            }
+            if depth < 14 && role != (kAXStaticTextRole as String) && role != (kAXOutlineRole as String) {
+                for k in axChildren(el).reversed() { stack.append((k, depth + 1)) }
+            }
+        }
+        return false
+    }
+
+    /// Clicks Refresh inside Settings -> Usage via AXPress and polls until live data actually updates (up to maxWaitSeconds).
+    private func refreshAndReadSettingsUsage(_ sWin: AXUIElement, maxWaitSeconds: TimeInterval = 6.0) -> (payload: [String: Any]?, refreshed: Bool) {
+        let beforeTokens = collectSettingsUsageTokens(sWin)
+        let beforePayload = buildGeminiQuotaPayload(tokens: beforeTokens)
+        let beforeCur = beforePayload?["current_used_pct"] as? Double
+        let beforeWk = beforePayload?["weekly_used_pct"] as? Double
+        let beforeLabel = beforePayload?["updated_label"] as? String ?? ""
+
+        var pressed = clickRefreshButtonInSettings(sWin)
+        if !pressed {
+            Thread.sleep(forTimeInterval: 0.35)
+            pressed = clickRefreshButtonInSettings(sWin)
+        }
+        if !pressed {
+            return (beforePayload, false)
+        }
+
+        let startTs = CFAbsoluteTimeGetCurrent()
+        var sawSpinner = false
+        var retriedPress = false
+        var latestPayload = beforePayload
+
+        Thread.sleep(forTimeInterval: 0.40)
+        while true {
+            let elapsed = CFAbsoluteTimeGetCurrent() - startTs
+            let hasSpinner = settingsWindowHasProgressIndicator(sWin)
+            if hasSpinner {
+                sawSpinner = true
+            }
+            let tokens = collectSettingsUsageTokens(sWin)
+            if let p = buildGeminiQuotaPayload(tokens: tokens) {
+                latestPayload = p
+                let cur = p["current_used_pct"] as? Double
+                let wk = p["weekly_used_pct"] as? Double
+                let lbl = p["updated_label"] as? String ?? ""
+                let numbersChanged = (cur != beforeCur) || (wk != beforeWk)
+                let labelBecameFresh = isFreshUpdatedLabel(lbl) && !isFreshUpdatedLabel(beforeLabel)
+                if !hasSpinner && (numbersChanged || labelBecameFresh || (sawSpinner && elapsed >= 0.8)) {
+                    return (p, true)
+                }
+                if !hasSpinner && isFreshUpdatedLabel(lbl) && elapsed >= 1.5 {
+                    return (p, true)
+                }
+                // If SwiftUI toolbar wasn't ready on 1st press and label is still stale after 1.8s, retry press once
+                if !retriedPress && !hasSpinner && !sawSpinner && !isFreshUpdatedLabel(lbl) && elapsed >= 1.8 {
+                    retriedPress = true
+                    _ = clickRefreshButtonInSettings(sWin)
+                }
+            }
+            if elapsed >= maxWaitSeconds {
+                return (latestPayload, true)
+            }
+            Thread.sleep(forTimeInterval: 0.20)
+        }
+    }
+
+    private func postPassiveQuotaDirectlyToServer(_ payload: [String: Any]) {
+        guard !cooperationToken.isEmpty else { return }
+        guard let url = URL(string: "http://127.0.0.1:3848/api/cooperation/quota/gemini-app") else { return }
+        var body: [String: Any] = [
+            "current_reset": payload["current_reset"] ?? "",
+            "weekly_reset": payload["weekly_reset"] ?? "",
+            "updated_label": payload["updated_label"] ?? "",
+            "source": "gemini_app_passive_ax",
+        ]
+        if let c = payload["current_used_pct"] { body["current_used_pct"] = c }
+        if let w = payload["weekly_used_pct"] { body["weekly_used_pct"] = w }
+        if let cr = payload["ai_credits_remaining"] { body["ai_credits_remaining"] = cr }
+        guard let jsonData = try? JSONSerialization.data(withJSONObject: body) else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(cooperationToken, forHTTPHeaderField: "X-Cooperation-Token")
+        req.httpBody = jsonData
+        req.timeoutInterval = 4.0
+        URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
+    }
+
+    private func minimizeOrCloseGeminiSettingsWindow(_ win: AXUIElement) {
+        // Minimize so Channel B stays alive 100% silently in background (zero popups forever!).
+        // Fall back to close only if macOS refuses to minimize the Settings window.
+        if AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanTrue) == .success {
+            return
+        }
+        var minBtnRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(win, kAXMinimizeButtonAttribute as CFString, &minBtnRef) == .success,
+           let minBtn = minBtnRef,
+           AXUIElementPerformAction(minBtn as! AXUIElement, kAXPressAction as CFString) == .success {
+            return
+        }
+        closeGeminiSettingsWindow(win)
+    }
+
+    /// Passive zero-flash background read (every 5s): if Gemini.app already has its Usage window open (or minimized),
+    /// silently triggers its Refresh button via AXPress every 15s (or right after a reply completes) without activating!
+    private func maybePassiveReadGeminiQuota() {
+        let now = Date().timeIntervalSince1970
+        if now - lastPassiveQuotaCheckTime < 4.5 { return }
+        lastPassiveQuotaCheckTime = now
+        sidebarCacheLock.lock()
+        let userBusy = activeUserActionCount > 0
+        sidebarCacheLock.unlock()
+        if userBusy { return }
+        guard AXIsProcessTrusted(),
+              let geminiApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.GeminiMacOS").first else {
+            return
+        }
+        let appEl = AXUIElementCreateApplication(geminiApp.processIdentifier)
+        guard let sWin = findGeminiSettingsWindow(appEl) else { return }
+
+        var payload: [String: Any]? = nil
+        let shouldAutoRefresh = pendingQuotaRefreshAfterReply || (now - lastPassiveQuotaRefreshClickTime >= 15.0)
+        if shouldAutoRefresh {
+            lastPassiveQuotaRefreshClickTime = now
+            pendingQuotaRefreshAfterReply = false
+            let res = refreshAndReadSettingsUsage(sWin, maxWaitSeconds: 4.5)
+            payload = res.payload
+            if res.refreshed {
+                self.logPaste("passiveQuotaAutoRefresh ok cur=\(payload?["current_used_pct"] ?? "nil") wk=\(payload?["weekly_used_pct"] ?? "nil") label=\(payload?["updated_label"] ?? "")")
+            }
+        } else {
+            let tokens = collectSettingsUsageTokens(sWin)
+            payload = buildGeminiQuotaPayload(tokens: tokens)
+        }
+
+        guard let finalPayload = payload else { return }
+        // Push directly over loopback HTTP so Channel B updates 24/7 even when the menubar popover is closed!
+        postPassiveQuotaDirectlyToServer(finalPayload)
+        if let data = try? JSONSerialization.data(withJSONObject: finalPayload),
+           let jsonStr = String(data: data, encoding: .utf8) {
+            DispatchQueue.main.async { [weak self] in
+                self?.webView?.evaluateJavaScript("window.__onPassiveGeminiQuotaUpdate && window.__onPassiveGeminiQuotaUpdate(\(jsonStr));", completionHandler: nil)
+            }
+        }
+    }
+
+    private func syncGeminiAppOfficialQuota(silentOnly: Bool = true, completion: @escaping ([String: Any]) -> Void) {
+        guard AXIsProcessTrusted() else {
+            completion(["ok": false, "hint": "需要辅助功能权限才能自动读取 Gemini.app 的用量面板"])
+            return
+        }
+        guard let geminiApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.GeminiMacOS").first else {
+            completion(["ok": false, "hint": "Gemini.app 未运行，请先打开 Gemini.app"])
+            return
+        }
+
+        // Zero-flash silent path: if Gemini.app already has its Usage pane open (even in background / minimized),
+        // silently trigger AXPress Refresh without activating or popping any window!
+        let preAppEl = AXUIElementCreateApplication(geminiApp.processIdentifier)
+        if let existingSettingsWin = findGeminiSettingsWindow(preAppEl) {
+            DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+                guard let self else { return }
+                self.lastPassiveQuotaRefreshClickTime = Date().timeIntervalSince1970
+                let res = self.refreshAndReadSettingsUsage(existingSettingsWin, maxWaitSeconds: 5.0)
+                if let directPayload = res.payload {
+                    self.logPaste("syncGeminiQuota fastPassiveHit refreshed=\(res.refreshed) cur=\(directPayload["current_used_pct"] ?? "nil") wk=\(directPayload["weekly_used_pct"] ?? "nil") label=\(directPayload["updated_label"] ?? "")")
+                    completion(directPayload)
+                    return
+                }
+                completion(["ok": false, "hint": "未能从已打开的 Gemini 设置窗口读取用量"])
+            }
+            return
+        }
+
+        if silentOnly {
+            completion([
+                "ok": false,
+                "silent_skip": true,
+                "hint": "已跳过弹窗：保持 Gemini.app「设置→用量限额」在后台/最小化，或安装 Chrome 扩展 extensions/gemini-web-bridge 即可 100% 无感刷新",
+            ])
+            return
+        }
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let restoreCooperationFocus = self.panel?.isVisible ?? false
+            let prevFrontApp = NSWorkspace.shared.frontmostApplication
+            let finishAndRestore: ([String: Any]) -> Void = { payload in
+                DispatchQueue.main.async { [weak self] in
+                    if restoreCooperationFocus {
+                        self?.showPanel()
+                    } else if let prev = prevFrontApp,
+                              prev.bundleIdentifier != "com.google.GeminiMacOS",
+                              prev.bundleIdentifier != Bundle.main.bundleIdentifier {
+                        prev.activate(options: [])
+                    }
+                }
+                completion(payload)
+            }
+
+            self.activateGeminiApp()
+            self.waitForFrontmost(bundleId: "com.google.GeminiMacOS", attemptsLeft: 25) { becameFront in
+                if !becameFront {
+                    finishAndRestore(["ok": false, "hint": "未能唤醒 Gemini.app"])
+                    return
+                }
+
+                DispatchQueue.global(qos: .userInteractive).async {
+                    let appEl = AXUIElementCreateApplication(geminiApp.processIdentifier)
+                    var settingsWin = self.findGeminiSettingsWindow(appEl)
+                    var openedSettings = false
+
+                    if settingsWin == nil {
+                        openedSettings = true
+                        let openedByMenu = self.openGeminiSettingsViaMenuBar(appEl)
+                        if !openedByMenu {
+                            self.postKeyPress(keyCode: CGKeyCode(kVK_ANSI_Comma), flags: .maskCommand)
+                        }
+                        for _ in 0..<20 {
+                            Thread.sleep(forTimeInterval: 0.08)
+                            if let w = self.findGeminiSettingsWindow(appEl) {
+                                settingsWin = w
+                                break
+                            }
+                        }
+                    }
+
+                    guard let sWin = settingsWin else {
+                        let (_, allWins) = self.getGeminiWindows(appEl)
+                        let titles = allWins.map { self.axStringAttr($0, kAXTitleAttribute as String) }.joined(separator: ", ")
+                        self.logPaste("syncGeminiQuota settingsWindowNotFound wins=[\(titles)]")
+                        finishAndRestore(["ok": false, "hint": "未找到 Gemini.app 设置窗口，请确认 Gemini.app 已登录"])
+                        return
+                    }
+
+                    // Check if already showing Usage content; if not, click "用量限额 / Usage limits" tab
+                    var tokens = self.collectSettingsUsageTokens(sWin)
+                    var payload = self.buildGeminiQuotaPayload(tokens: tokens)
+                    if payload == nil {
+                        _ = self.clickUsageTabInSettings(sWin)
+                    }
+
+                    // Poll up to ~2.4s for usage pane to mount, then trigger live Refresh so 1st click always gets fresh data!
+                    for attempt in 0..<20 {
+                        if let p = payload, p["current_used_pct"] != nil && p["weekly_used_pct"] != nil { break }
+                        if payload != nil && attempt >= 4 { break }
+                        if attempt == 6 && payload == nil {
+                            _ = self.clickUsageTabInSettings(sWin)
+                        }
+                        Thread.sleep(forTimeInterval: 0.12)
+                        tokens = self.collectSettingsUsageTokens(sWin)
+                        payload = self.buildGeminiQuotaPayload(tokens: tokens)
+                    }
+
+                    if payload != nil {
+                        self.lastPassiveQuotaRefreshClickTime = Date().timeIntervalSince1970
+                        // Wait briefly so SwiftUI AXToolbar finishes mounting the Refresh button after tab switch
+                        Thread.sleep(forTimeInterval: 0.30)
+                        let freshRes = self.refreshAndReadSettingsUsage(sWin, maxWaitSeconds: 6.0)
+                        if let fp = freshRes.payload {
+                            payload = fp
+                        }
+                    }
+
+                    if openedSettings {
+                        self.minimizeOrCloseGeminiSettingsWindow(sWin)
+                        Thread.sleep(forTimeInterval: 0.05)
+                    }
+
+                    if let finalPayload = payload {
+                        self.logPaste("syncGeminiQuota ok cur=\(finalPayload["current_used_pct"] ?? "nil") curReset=\(finalPayload["current_reset"] ?? "") wk=\(finalPayload["weekly_used_pct"] ?? "nil") wkReset=\(finalPayload["weekly_reset"] ?? "") credits=\(finalPayload["ai_credits_remaining"] ?? "nil") label=\(finalPayload["updated_label"] ?? "")")
+                        finishAndRestore(finalPayload)
+                        return
+                    }
+
+                    let sample = tokens.prefix(20).joined(separator: " | ")
+                    self.logPaste("syncGeminiQuota parseMiss sample=\(sample)")
+                    finishAndRestore([
+                        "ok": false,
+                        "hint": "已打开 Gemini 设置但未读取到「当前用量 / 每周限额」，请手动切到「设置 → 用量限额」后再试一次",
+                    ])
+                }
+            }
+        }
+    }
+
+    // MARK: - Open Gemini.app Official Account Switcher UI (No credential tampering)
+    private func findGeminiProfileButton(_ win: AXUIElement) -> AXUIElement? {
+        guard let winFrame = axFrame(win) else { return nil }
+        let bottomThreshold = winFrame.maxY - 120
+        let leftThreshold = winFrame.minX + 300
+        var stack: [(AXUIElement, Int)] = [(win, 0)]
+        var visited = 0
+        var fallbackBottomLeftBtn: AXUIElement? = nil
+
+        while !stack.isEmpty && visited < 260 {
+            let (el, depth) = stack.removeLast()
+            visited += 1
+            let role = axStringAttr(el, kAXRoleAttribute as String)
+            if role == (kAXButtonRole as String) || role == "AXPopUpButton" || role == "AXMenuButton" {
+                let axId = axStringAttr(el, "AXIdentifier").lowercased()
+                if axId.hasPrefix("sidebar.conversation.") { continue }
+                let title = axStringAttr(el, kAXTitleAttribute as String)
+                let desc = axStringAttr(el, kAXDescriptionAttribute as String)
+                let combined = "\(axId) \(title) \(desc)".lowercased()
+                let isAccountKeyword =
+                    combined.contains("account") ||
+                    combined.contains("profile") ||
+                    combined.contains("avatar") ||
+                    combined.contains("账号") ||
+                    combined.contains("账户") ||
+                    combined.contains("个人资料") ||
+                    combined.contains("@")
+                if isAccountKeyword {
+                    return el
+                }
+                if let f = axFrame(el),
+                   f.minX < leftThreshold,
+                   f.maxY >= bottomThreshold,
+                   f.width >= 24, f.width <= 260,
+                   f.height >= 24, f.height <= 80 {
+                    if combined.contains("pro") || combined.contains("ultra") || combined.contains("设置") || combined.contains("setting") {
+                        fallbackBottomLeftBtn = el
+                    } else if fallbackBottomLeftBtn == nil {
+                        fallbackBottomLeftBtn = el
+                    }
+                }
+            }
+            if depth < 12 {
+                let kids = axChildren(el)
+                for k in kids.reversed() { stack.append((k, depth + 1)) }
+            }
+        }
+        return fallbackBottomLeftBtn
+    }
+
+    private func openGeminiOfficialAccountSwitcher(completion: @escaping ([String: Any]) -> Void) {
+        guard let geminiApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.GeminiMacOS").first else {
+            completion(["ok": false, "hint": "Gemini.app 未运行，请先打开 Gemini.app"])
+            return
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.activateGeminiApp()
+            self.waitForFrontmost(bundleId: "com.google.GeminiMacOS", attemptsLeft: 25) { becameFront in
+                if !becameFront {
+                    completion(["ok": false, "hint": "未能唤醒 Gemini.app"])
+                    return
+                }
+                guard AXIsProcessTrusted() else {
+                    completion([
+                        "ok": true,
+                        "method": "activated_only",
+                        "hint": "已切到 Gemini.app，请点击左下角头像切换账号，切完后回协作点「刷新 / 同步官方用量」",
+                    ])
+                    return
+                }
+                DispatchQueue.global(qos: .userInteractive).async {
+                    let appEl = AXUIElementCreateApplication(geminiApp.processIdentifier)
+                    let (focused, all) = self.getGeminiWindows(appEl)
+                    if let mainWin = focused ?? all.first,
+                       let profileBtn = self.findGeminiProfileButton(mainWin),
+                       AXUIElementPerformAction(profileBtn, kAXPressAction as CFString) == .success {
+                        self.logPaste("openGeminiAccountSwitcher clicked profile button")
+                        completion([
+                            "ok": true,
+                            "method": "profile_button",
+                            "hint": "已呼出 Gemini.app 账号菜单，切换完成后回协作点「同步官方用量」即可更新",
+                        ])
+                        return
+                    }
+                    // Fallback: open Gemini.app Settings (⌘,) so user can switch/sign-in cleanly
+                    self.postKeyPress(keyCode: CGKeyCode(kVK_ANSI_Comma), flags: .maskCommand)
+                    self.logPaste("openGeminiAccountSwitcher fallback settings")
+                    completion([
+                        "ok": true,
+                        "method": "settings",
+                        "hint": "已打开 Gemini.app 设置窗口，切换账号后回协作点「同步官方用量」即可更新",
+                    ])
+                }
+            }
+        }
+    }
+
+    private func snapshotPasteboard(_ pb: NSPasteboard) -> [[NSPasteboard.PasteboardType: Data]] {
+        guard let items = pb.pasteboardItems, !items.isEmpty else { return [] }
+        var result: [[NSPasteboard.PasteboardType: Data]] = []
+        for item in items {
+            var dict: [NSPasteboard.PasteboardType: Data] = [:]
+            for type in item.types {
+                if let data = item.data(forType: type), data.count <= 15 * 1024 * 1024 {
+                    dict[type] = data
+                }
+            }
+            if !dict.isEmpty { result.append(dict) }
+        }
+        return result
+    }
+
+    private func restorePasteboard(_ pb: NSPasteboard, snapshot: [[NSPasteboard.PasteboardType: Data]]) {
+        guard !snapshot.isEmpty else { return }
+        pb.clearContents()
+        var restored: [NSPasteboardItem] = []
+        for dict in snapshot {
+            let item = NSPasteboardItem()
+            for (type, data) in dict {
+                item.setData(data, forType: type)
+            }
+            restored.append(item)
+        }
+        pb.writeObjects(restored)
+    }
+
+    @discardableResult
+    private func focusGeminiComposerIfNeeded() -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        guard let geminiApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.GeminiMacOS").first else { return false }
+        let appEl = AXUIElementCreateApplication(geminiApp.processIdentifier)
+
+        // Fast path 1 (~1ms): The chat composer AXTextArea is already focused
+        var focusedRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(appEl, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
+           let focused = focusedRef {
+            let role = axStringAttr(focused as! AXUIElement, kAXRoleAttribute as String)
+            if role == (kAXTextAreaRole as String) {
+                return true
+            }
+        }
+
+        // Fast path 2 (~2ms): Focus cached composer AXTextArea directly without tree walk
+        sidebarCacheLock.lock()
+        let cachedEl = cachedComposerElement
+        sidebarCacheLock.unlock()
+        if let el = cachedEl {
+            let role = axStringAttr(el, kAXRoleAttribute as String)
+            if role == (kAXTextAreaRole as String),
+               axBoolAttr(el, kAXEnabledAttribute as String, defaultValue: true),
+               AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success {
+                return true
+            }
+        }
+
+        // Fallback: reverse DFS on focused window trailing region (skip AXOutline), preferring AXTextArea over AXTextField
+        var winRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appEl, kAXFocusedWindowAttribute as CFString, &winRef) == .success,
+              let win = winRef else { return false }
+        var stack: [(AXUIElement, Int)] = [(win as! AXUIElement, 0)]
+        var visited = 0
+        var fallbackField: AXUIElement? = nil
+        while !stack.isEmpty && visited < 350 {
+            let (el, depth) = stack.removeLast()
+            visited += 1
+            let role = axStringAttr(el, kAXRoleAttribute as String)
+            if role == (kAXTextAreaRole as String) {
+                let enabled = axBoolAttr(el, kAXEnabledAttribute as String, defaultValue: true)
+                if enabled {
+                    sidebarCacheLock.lock()
+                    cachedComposerElement = el
+                    sidebarCacheLock.unlock()
+                    AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                    return true
+                }
+            } else if role == (kAXTextFieldRole as String) && fallbackField == nil {
+                if axBoolAttr(el, kAXEnabledAttribute as String, defaultValue: true) {
+                    fallbackField = el
+                }
+            }
+            if depth < 16 && role != (kAXStaticTextRole as String) && role != (kAXOutlineRole as String) {
+                var childrenRef: CFTypeRef?
+                if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &childrenRef) == .success,
+                   let children = childrenRef as? [AXUIElement] {
+                    for child in children {
+                        stack.append((child, depth + 1))
+                    }
+                }
+            }
+        }
+        if let el = fallbackField {
+            AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+            return true
+        }
+        return false
+    }
+
+    private func waitForFrontmost(bundleId: String, attemptsLeft: Int, completion: @escaping (Bool) -> Void) {
+        if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundleId {
+            completion(true)
+            return
+        }
+        if attemptsLeft <= 0 {
+            completion(false)
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.015) { [weak self] in
+            self?.waitForFrontmost(bundleId: bundleId, attemptsLeft: attemptsLeft - 1, completion: completion)
+        }
+    }
+
+    private func logPaste(_ msg: String) {
+        let line = "[\(ISO8601DateFormatter().string(from: Date()))] \(msg)\n"
+        let path = "/tmp/gemini-cooperation-paste.log"
+        if let data = line.data(using: .utf8) {
+            if FileManager.default.fileExists(atPath: path),
+               let fh = FileHandle(forWritingAtPath: path) {
+                fh.seekToEndOfFile()
+                fh.write(data)
+                try? fh.close()
+            } else {
+                try? data.write(to: URL(fileURLWithPath: path))
+            }
+        }
+    }
+
+    private func postKeyPress(keyCode: CGKeyCode, flags: CGEventFlags) {
+        guard let src = CGEventSource(stateID: .combinedSessionState) else { return }
+        if let down = CGEvent(keyboardEventSource: src, virtualKey: keyCode, keyDown: true) {
+            down.flags = flags
+            down.post(tap: .cghidEventTap)
+        }
+        if let up = CGEvent(keyboardEventSource: src, virtualKey: keyCode, keyDown: false) {
+            up.flags = flags
+            up.post(tap: .cghidEventTap)
+        }
+    }
+
+    private func sendNativePasteResult(reqId: String, payload: [String: Any]) {
+        sendNativeBridgeResult(callbackName: "__onNativePasteResult", reqId: reqId, payload: payload)
+    }
+
+    private func sendNativeBridgeResult(callbackName: String, reqId: String, payload: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let jsonStr = String(data: data, encoding: .utf8) else {
+            return
+        }
+        let escapedId = reqId.replacingOccurrences(of: "'", with: "\\'")
+        let js = "window.\(callbackName) && window.\(callbackName)('\(escapedId)', \(jsonStr));"
+        DispatchQueue.main.async { [weak self] in
+            self?.webView?.evaluateJavaScript(js, completionHandler: nil)
+        }
+    }
+
+    // MARK: - Accessibility Detection for Gemini.app Generating State
+    private func axStringAttr(_ el: AXUIElement, _ attr: String) -> String {
+        var val: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, attr as CFString, &val) == .success,
+              let s = val as? String else {
+            return ""
+        }
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func axBoolAttr(_ el: AXUIElement, _ attr: String, defaultValue: Bool) -> Bool {
+        var val: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, attr as CFString, &val) == .success,
+              let b = val as? Bool else {
+            return defaultValue
+        }
+        return b
+    }
+
+    private func makeSessionKey(from title: String) -> String {
+        let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if clean.isEmpty { return "sess_default" }
+        var hash: UInt32 = 2166136261
+        for byte in clean.utf8 {
+            hash ^= UInt32(byte)
+            hash = hash &* 16777619
+        }
+        return String(format: "sess_%08x", hash)
+    }
+
+    private func cleanGeminiWindowTitle(_ raw: String) -> String {
+        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        for prefix in ["Gemini - ", "Gemini — ", "Gemini – "] {
+            if t.hasPrefix(prefix) {
+                let rest = String(t.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !rest.isEmpty { return rest }
+            }
+        }
+        return t.isEmpty ? "默认会话" : t
+    }
+
+    private func isStopGenerationLabel(_ raw: String) -> Bool {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        // Real Stop / Answer Now buttons always have short single-line labels;
+        // long or multi-line strings are chat message bubbles exposed as AXButton.
+        if s.isEmpty || s.count > 36 || s.contains("\n") || s.contains("\r") {
+            return false
+        }
+        let exactMatches: Set<String> = ["stop", "停止", "中止", "中断", "立即回答", "answer now"]
+        if exactMatches.contains(s) { return true }
+        let substrings = [
+            "stop generating",
+            "stop response",
+            "stop answering",
+            "stop streaming",
+            "stop reply",
+            "cancel response",
+            "answer now",
+            "skip thinking",
+            "停止生成",
+            "停止回答",
+            "停止响应",
+            "停止回复",
+            "中止生成",
+            "中断生成",
+            "立即回答",
+        ]
+        return substrings.contains { s.contains($0) }
+    }
+
+    private func isComposerBusyFallback(_ win: AXUIElement) -> (busy: Bool, label: String) {
+        // Fallback signal when Gemini hides/renames the Stop button during streaming:
+        // check trailing bottom AXGroup/AXSplitGroup for an active progress indicator or
+        // a composer whose submit/send button is disabled/hidden while a text area exists.
+        var stack: [(AXUIElement, Int)] = [(win, 0)]
+        var visited = 0
+        var hasActiveProgress = false
+
+        while !stack.isEmpty && visited < 450 {
+            let (el, depth) = stack.removeLast()
+            visited += 1
+            let role = axStringAttr(el, kAXRoleAttribute as String)
+
+            if role == (kAXProgressIndicatorRole as String) || role == "AXBusyIndicator" {
+                if isVisibleProgressIndicator(el) {
+                    hasActiveProgress = true
+                }
+            }
+
+            if depth < 14 && role != (kAXStaticTextRole as String) {
+                var childrenRef: CFTypeRef?
+                if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &childrenRef) == .success,
+                   let children = childrenRef as? [AXUIElement] {
+                    for child in children {
+                        stack.append((child, depth + 1))
+                    }
+                }
+            }
+        }
+
+        if hasActiveProgress {
+            return (true, "AXProgressIndicator")
+        }
+        return (false, "")
+    }
+
+    private func getGeminiWindows(_ appEl: AXUIElement) -> (focused: AXUIElement?, all: [AXUIElement]) {
+        var focused: AXUIElement? = nil
+        var focusedWin: CFTypeRef?
+        if AXUIElementCopyAttributeValue(appEl, kAXFocusedWindowAttribute as CFString, &focusedWin) == .success,
+           let w = focusedWin {
+            focused = (w as! AXUIElement)
+        }
+        if focused == nil {
+            var mainWin: CFTypeRef?
+            if AXUIElementCopyAttributeValue(appEl, kAXMainWindowAttribute as CFString, &mainWin) == .success,
+               let w = mainWin {
+                focused = (w as! AXUIElement)
+            }
+        }
+        var all: [AXUIElement] = []
+        var allWins: CFTypeRef?
+        if AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute as CFString, &allWins) == .success,
+           let arr = allWins as? [AXUIElement] {
+            all = arr
+        }
+        if all.isEmpty, let f = focused {
+            all = [f]
+        }
+        return (focused, all)
+    }
+
+    private func raiseGeminiWindow(matchingSessionKey targetKey: String) -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        guard let geminiApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.GeminiMacOS").first else {
+            return false
+        }
+        let appEl = AXUIElementCreateApplication(geminiApp.processIdentifier)
+        let (_, windows) = getGeminiWindows(appEl)
+        for win in windows {
+            let rawTitle = axStringAttr(win, kAXTitleAttribute as String)
+            let title = cleanGeminiWindowTitle(rawTitle)
+            let key = makeSessionKey(from: title)
+            if key == targetKey {
+                AXUIElementPerformAction(win, kAXRaiseAction as CFString)
+                AXUIElementSetAttributeValue(win, kAXMainAttribute as CFString, kCFBooleanTrue)
+                logPaste("raised window for session=\(key) title=\(title)")
+                return true
+            }
+        }
+        return false
+    }
+
+    private func raiseGeminiWindow(matchingTitle targetTitle: String) -> Bool {
+        guard AXIsProcessTrusted(), !targetTitle.isEmpty else { return false }
+        guard let geminiApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.GeminiMacOS").first else {
+            return false
+        }
+        let appEl = AXUIElementCreateApplication(geminiApp.processIdentifier)
+        let (_, windows) = getGeminiWindows(appEl)
+        for win in windows {
+            let rawTitle = axStringAttr(win, kAXTitleAttribute as String)
+            let title = cleanGeminiWindowTitle(rawTitle)
+            if titlesMatch(title, targetTitle) {
+                AXUIElementPerformAction(win, kAXRaiseAction as CFString)
+                AXUIElementSetAttributeValue(win, kAXMainAttribute as CFString, kCFBooleanTrue)
+                logPaste("raised window by title=\(title)")
+                return true
+            }
+        }
+        return false
+    }
+
+    private func axFrame(_ el: AXUIElement) -> CGRect? {
+        var posVal: CFTypeRef?
+        var sizeVal: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, kAXPositionAttribute as CFString, &posVal) == .success,
+              AXUIElementCopyAttributeValue(el, kAXSizeAttribute as CFString, &sizeVal) == .success,
+              let posRef = posVal, let sizeRef = sizeVal else {
+            return nil
+        }
+        var pt = CGPoint.zero
+        var sz = CGSize.zero
+        guard AXValueGetValue(posRef as! AXValue, .cgPoint, &pt),
+              AXValueGetValue(sizeRef as! AXValue, .cgSize, &sz) else {
+            return nil
+        }
+        return CGRect(origin: pt, size: sz)
+    }
+
+    private func isSidebarChromeLabel(_ label: String) -> Bool {
+        let s = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.count < 2 || s.count > 120 || s.contains("\n") || s.contains("\r") { return true }
+        let blocked: Set<String> = [
+            "Gemini", "Google Gemini", "新对话", "新建对话", "发起新对话", "New chat", "New Chat",
+            "搜索", "Search", "设置", "Settings", "帮助", "Help", "Gem", "Gems", "探索 Gem",
+            "Explore Gems", "活动记录", "Activity", "历史记录", "Recent", "最近", "已固定", "Pinned",
+            "展开", "收起", "隐藏边栏", "显示边栏", "菜单", "Menu", "升级", "Upgrade", "我的内容",
+            "My Stuff", "项目", "Projects", "文件", "Files", "关闭", "最小化", "缩放",
+            "今天", "昨天", "过去 7 天", "过去 30 天", "Today", "Yesterday", "Previous 7 Days", "Previous 30 Days",
+            "更多", "More", "分享", "Share", "删除", "Delete", "重命名", "Rename", "固定", "Pin",
+            "2.5 Pro", "2.5 Flash", "Gemini Advanced", "Ultra", "Pro", "Flash",
+        ]
+        if blocked.contains(s) { return true }
+        return false
+    }
+
+    private func extractHeaderConversationTitle(_ win: AXUIElement) -> String {
+        guard let winFrame = axFrame(win), winFrame.width > 200 else { return "" }
+        let headerMaxY = winFrame.minY + 96
+        let minCenterX = winFrame.minX + 160
+        var stack: [(AXUIElement, Int)] = [(win, 0)]
+        var visited = 0
+        while !stack.isEmpty && visited < 400 {
+            let (el, depth) = stack.removeLast()
+            visited += 1
+            let role = axStringAttr(el, kAXRoleAttribute as String)
+            if let f = axFrame(el) {
+                if f.minY > headerMaxY + 40 && depth > 2 { continue }
+                if (role == (kAXStaticTextRole as String) || role == (kAXButtonRole as String) || role == (kAXPopUpButtonRole as String)),
+                   f.minY <= headerMaxY, f.midX >= minCenterX {
+                    for raw in [axStringAttr(el, kAXTitleAttribute as String), axStringAttr(el, kAXValueAttribute as String)] {
+                        let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !isSidebarChromeLabel(clean) && !isGenericSessionTitle(clean) && clean.count <= 90 {
+                            return clean
+                        }
+                    }
+                }
+            }
+            if depth < 12 && role != (kAXStaticTextRole as String) {
+                var childrenRef: CFTypeRef?
+                if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &childrenRef) == .success,
+                   let children = childrenRef as? [AXUIElement] {
+                    for child in children.reversed() {
+                        stack.append((child, depth + 1))
+                    }
+                }
+            }
+        }
+        return ""
+    }
+
+    private func cleanSidebarConversationDescription(_ raw: String) -> (title: String, isPinned: Bool) {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var pinned = false
+        for suffix in ["，已固定", ", 已固定", ", Pinned", "，Pinned"] {
+            if s.hasSuffix(suffix) {
+                s = String(s.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                pinned = true
+            }
+        }
+        for suffix in ["，需要注意", ", 需要注意", ", needs attention", "，needs attention", ", Needs attention"] {
+            if s.hasSuffix(suffix) {
+                s = String(s.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        if (s.hasPrefix("“") && s.hasSuffix("”")) || (s.hasPrefix("\"") && s.hasSuffix("\"")) {
+            s = String(s.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return (s, pinned)
+    }
+
+    private func findSidebarScrollArea(_ win: AXUIElement) -> AXUIElement? {
+        let wf = axFrame(win)
+        let leftCutoffX: CGFloat = (wf?.minX ?? 0) + min(380, (wf?.width ?? 1000) * 0.40)
+        var stack: [(AXUIElement, Int)] = [(win, 0)]
+        var visited = 0
+        while !stack.isEmpty && visited < 600 {
+            let (el, depth) = stack.removeLast()
+            visited += 1
+            let role = axStringAttr(el, kAXRoleAttribute as String)
+            if role == (kAXScrollAreaRole as String), let f = axFrame(el), f.minX < leftCutoffX, f.width < 420, f.height > 150 {
+                return el
+            }
+            if depth < 10 && role != (kAXStaticTextRole as String) {
+                var chRef: CFTypeRef?
+                if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &chRef) == .success,
+                   let children = chRef as? [AXUIElement] {
+                    for child in children.reversed() {
+                        stack.append((child, depth + 1))
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
+    private func findSidebarToggleButton(_ win: AXUIElement) -> AXUIElement? {
+        var stack: [(AXUIElement, Int)] = [(win, 0)]
+        var visited = 0
+        while !stack.isEmpty && visited < 400 {
+            let (el, depth) = stack.removeLast()
+            visited += 1
+            let id = axStringAttr(el, "AXIdentifier")
+            if id == "sidebar_toggle" { return el }
+            let role = axStringAttr(el, kAXRoleAttribute as String)
+            if depth < 10 && role != (kAXStaticTextRole as String) {
+                var chRef: CFTypeRef?
+                if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &chRef) == .success,
+                   let children = chRef as? [AXUIElement] {
+                    for child in children.reversed() {
+                        stack.append((child, depth + 1))
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
+    private func findSidebarOutline(_ win: AXUIElement) -> AXUIElement? {
+        // Check cached outline first (1 cheap IPC call)
+        sidebarCacheLock.lock()
+        let cached = cachedSidebarOutline
+        sidebarCacheLock.unlock()
+        if let ol = cached, axStringAttr(ol, kAXRoleAttribute as String) == (kAXOutlineRole as String) {
+            return ol
+        }
+        // Shallow BFS straight to AXOutline (typically found in <25 nodes, <3ms; never enters chat scroll area!)
+        var queue: [(AXUIElement, Int)] = [(win, 0)]
+        var visited = 0
+        while !queue.isEmpty && visited < 120 {
+            let (el, depth) = queue.removeFirst()
+            visited += 1
+            let role = axStringAttr(el, kAXRoleAttribute as String)
+            if role == (kAXOutlineRole as String) {
+                sidebarCacheLock.lock()
+                cachedSidebarOutline = el
+                sidebarCacheLock.unlock()
+                return el
+            }
+            if depth < 8 && role != (kAXStaticTextRole as String) && role != (kAXTextAreaRole as String) {
+                var chRef: CFTypeRef?
+                if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &chRef) == .success,
+                   let children = chRef as? [AXUIElement] {
+                    for child in children {
+                        queue.append((child, depth + 1))
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
+    private func collectVisibleSidebarConversationButtons(_ win: AXUIElement) -> [(el: AXUIElement, convId: String, title: String, isPinned: Bool)] {
+        let prefix = "sidebar.conversation."
+        guard let outline = findSidebarOutline(win) else { return [] }
+
+        var rows: [AXUIElement] = []
+        var rowsRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(outline, kAXRowsAttribute as CFString, &rowsRef) == .success,
+           let rArr = rowsRef as? [AXUIElement] {
+            rows = rArr
+        } else {
+            var chRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(outline, kAXChildrenAttribute as CFString, &chRef) == .success,
+               let cArr = chRef as? [AXUIElement] {
+                rows = cArr
+            }
+        }
+
+        var out: [(el: AXUIElement, convId: String, title: String, isPinned: Bool)] = []
+        var seen: Set<String> = []
+        var newById: [String: AXUIElement] = [:]
+        var newByKey: [String: AXUIElement] = [:]
+
+        for row in rows {
+            var stack: [AXUIElement] = [row]
+            var visited = 0
+            while !stack.isEmpty && visited < 16 {
+                let el = stack.removeLast()
+                visited += 1
+                let axId = axStringAttr(el, "AXIdentifier")
+                if axId.hasPrefix(prefix) {
+                    let convId = String(axId.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !convId.isEmpty && !seen.contains(convId) {
+                        let rawDesc = axStringAttr(el, kAXDescriptionAttribute as String)
+                        let rawTitle = rawDesc.isEmpty ? axStringAttr(el, kAXTitleAttribute as String) : rawDesc
+                        let cleaned = cleanSidebarConversationDescription(rawTitle)
+                        if !cleaned.title.isEmpty {
+                            seen.insert(convId)
+                            out.append((el, convId, cleaned.title, cleaned.isPinned))
+                            newById[convId] = el
+                            newByKey[makeSessionKey(from: cleaned.title)] = el
+                        }
+                    }
+                    break
+                }
+                let role = axStringAttr(el, kAXRoleAttribute as String)
+                if role != (kAXStaticTextRole as String) {
+                    var chRef: CFTypeRef?
+                    if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &chRef) == .success,
+                       let children = chRef as? [AXUIElement] {
+                        for child in children {
+                            stack.append(child)
+                        }
+                    }
+                }
+            }
+        }
+
+        if !newById.isEmpty {
+            sidebarCacheLock.lock()
+            for (k, v) in newById { cachedSidebarButtonsById[k] = v }
+            for (k, v) in newByKey { cachedSidebarButtonsByKey[k] = v }
+            sidebarCacheLock.unlock()
+        }
+        return out
+    }
+
+    private func setSidebarScrollFraction(_ scrollArea: AXUIElement, fraction: Double) -> Bool {
+        var vsbRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(scrollArea, kAXVerticalScrollBarAttribute as CFString, &vsbRef) == .success,
+              let vsb = vsbRef else {
+            return false
+        }
+        let sbEl = vsb as! AXUIElement
+        var settable: DarwinBoolean = false
+        guard AXUIElementIsAttributeSettable(sbEl, kAXValueAttribute as CFString, &settable) == .success,
+              settable.boolValue else {
+            return false
+        }
+        let clamped = max(0.0, min(1.0, fraction))
+        return AXUIElementSetAttributeValue(sbEl, kAXValueAttribute as CFString, NSNumber(value: clamped)) == .success
+    }
+
+    private func scanGeminiSidebarConversations(_ appEl: AXUIElement, fullScroll: Bool = false) -> [[String: Any]] {
+        let (focused, all) = getGeminiWindows(appEl)
+        guard let win = focused ?? all.first else {
+            logPaste("sidebarScan no_window")
+            return []
+        }
+
+        var ordered: [[String: Any]] = []
+        var seenIds: Set<String> = []
+
+        let mergeVisible = {
+            let batch = self.collectVisibleSidebarConversationButtons(win)
+            var added = 0
+            for item in batch {
+                if seenIds.contains(item.convId) { continue }
+                seenIds.insert(item.convId)
+                ordered.append([
+                    "conv_id": item.convId,
+                    "title": item.title,
+                    "session_key": self.makeSessionKey(from: item.title),
+                    "is_pinned": item.isPinned,
+                ])
+                added += 1
+            }
+            return added
+        }
+
+        _ = mergeVisible()
+
+        if fullScroll, let scrollArea = findSidebarScrollArea(win) {
+            if setSidebarScrollFraction(scrollArea, fraction: 0.35) {
+                for frac in [0.35, 0.70, 1.0] {
+                    _ = setSidebarScrollFraction(scrollArea, fraction: frac)
+                    Thread.sleep(forTimeInterval: 0.12)
+                    _ = mergeVisible()
+                }
+                _ = setSidebarScrollFraction(scrollArea, fraction: 0.0)
+            } else {
+                var pagesScrolled = 0
+                for _ in 0..<5 {
+                    let err = AXUIElementPerformAction(scrollArea, "AXScrollDownByPage" as CFString)
+                    if err != .success { break }
+                    pagesScrolled += 1
+                    Thread.sleep(forTimeInterval: 0.12)
+                    let added = mergeVisible()
+                    if added == 0 { break }
+                }
+                for _ in 0..<pagesScrolled {
+                    AXUIElementPerformAction(scrollArea, "AXScrollUpByPage" as CFString)
+                    Thread.sleep(forTimeInterval: 0.06)
+                }
+            }
+        }
+
+        logPaste("sidebarScan fullScroll=\(fullScroll) found=\(ordered.count)")
+        return ordered
+    }
+
+    private func selectGeminiSidebarConversation(targetConvId: String, targetTitle: String, targetKey: String) -> Bool {
+        guard AXIsProcessTrusted(),
+              let geminiApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.GeminiMacOS").first else {
+            return false
+        }
+        let appEl = AXUIElementCreateApplication(geminiApp.processIdentifier)
+        let (focused, all) = getGeminiWindows(appEl)
+        guard let win = focused ?? all.first else { return false }
+
+        let findAndPress = { () -> Bool in
+            let buttons = self.collectVisibleSidebarConversationButtons(win)
+            // Priority 1: Exact conv_id match (sidebar.conversation.<c_xxxx>)
+            if !targetConvId.isEmpty, let hit = buttons.first(where: { $0.convId == targetConvId }) {
+                if AXUIElementPerformAction(hit.el, kAXPressAction as CFString) == .success {
+                    self.logPaste("AXPress exact sidebar.conversation.\(hit.convId) title=\(hit.title)")
+                    return true
+                }
+            }
+            // Priority 2: Exact session_key or cleaned title match
+            if let hit = buttons.first(where: {
+                (!targetKey.isEmpty && self.makeSessionKey(from: $0.title) == targetKey) ||
+                (!targetTitle.isEmpty && self.titlesMatch($0.title, targetTitle))
+            }) {
+                if AXUIElementPerformAction(hit.el, kAXPressAction as CFString) == .success {
+                    self.logPaste("AXPress matched sidebar title=\(hit.title) id=\(hit.convId)")
+                    return true
+                }
+            }
+            return false
+        }
+
+        // If sidebar is collapsed (no conversation buttons visible), open it once
+        if collectVisibleSidebarConversationButtons(win).isEmpty, let toggleBtn = findSidebarToggleButton(win) {
+            AXUIElementPerformAction(toggleBtn, kAXPressAction as CFString)
+            Thread.sleep(forTimeInterval: 0.22)
+        }
+
+        if findAndPress() { return true }
+
+        // If not in the current viewport, scrub scrollbar / page down to locate and press immediately
+        if let scrollArea = findSidebarScrollArea(win) {
+            for frac in [0.0, 0.35, 0.70, 1.0] {
+                if setSidebarScrollFraction(scrollArea, fraction: frac) {
+                    Thread.sleep(forTimeInterval: 0.08)
+                    if findAndPress() { return true }
+                }
+            }
+            for _ in 0..<4 {
+                if AXUIElementPerformAction(scrollArea, "AXScrollDownByPage" as CFString) != .success { break }
+                Thread.sleep(forTimeInterval: 0.10)
+                if findAndPress() { return true }
+            }
+        }
+        return false
+    }
+
+    private func inspectGeminiWindow(_ win: AXUIElement, isFocused: Bool) -> [String: Any] {
+        let rawWinTitle = axStringAttr(win, kAXTitleAttribute as String)
+        var sessionTitle = cleanGeminiWindowTitle(rawWinTitle)
+        if isGenericSessionTitle(sessionTitle) {
+            let headerTitle = extractHeaderConversationTitle(win)
+            if !headerTitle.isEmpty {
+                sessionTitle = headerTitle
+            }
+        }
+        let sessionKey = makeSessionKey(from: sessionTitle)
+
+        // Forward-order DFS strictly targeting the composer region (nodes ~20-35, ~1-3ms),
+        // immune to 1000+ node chat histories!
+        let snap = inspectComposerInWindow(win)
+        if snap.busy {
+            return [
+                "busy": true,
+                "composer_has_text": snap.composerHasText,
+                "matched_label": snap.matchedLabel,
+                "session_key": sessionKey,
+                "session_title": sessionTitle,
+                "is_focused": isFocused,
+                "reason": "gemini_generating",
+            ]
+        }
+        return [
+            "busy": false,
+            "composer_has_text": snap.composerHasText,
+            "matched_label": "",
+            "session_key": sessionKey,
+            "session_title": sessionTitle,
+            "is_focused": isFocused,
+            "reason": snap.composerHasText ? "composer_has_text" : "idle",
+        ]
+    }
+
+    private func detectGeminiGenerating(includeSidebar: Bool = false, fullScroll: Bool = false) -> [String: Any] {
+        guard AXIsProcessTrusted() else {
+            return [
+                "ok": true,
+                "busy": false,
+                "trusted": false,
+                "running": false,
+                "has_active_window": false,
+                "session_key": "",
+                "session_title": "",
+                "sessions": [],
+                "sidebar_conversations": [],
+                "sidebar_titles": [],
+                "reason": "no_accessibility",
+            ]
+        }
+        let geminiBundleId = "com.google.GeminiMacOS"
+        guard let geminiApp = NSRunningApplication.runningApplications(withBundleIdentifier: geminiBundleId).first else {
+            return [
+                "ok": true,
+                "busy": false,
+                "trusted": true,
+                "running": false,
+                "has_active_window": false,
+                "session_key": "",
+                "session_title": "",
+                "sessions": [],
+                "sidebar_conversations": [],
+                "sidebar_titles": [],
+                "reason": "gemini_not_running",
+            ]
+        }
+
+        let appEl = AXUIElementCreateApplication(geminiApp.processIdentifier)
+        let (focusedWin, allWins) = getGeminiWindows(appEl)
+        if allWins.isEmpty {
+            return [
+                "ok": true,
+                "busy": false,
+                "trusted": true,
+                "running": true,
+                "has_active_window": false,
+                "session_key": "",
+                "session_title": "",
+                "sessions": [],
+                "sidebar_conversations": [],
+                "sidebar_titles": [],
+                "reason": "no_window",
+            ]
+        }
+
+        var sessions: [[String: Any]] = []
+        var primaryInfo: [String: Any]? = nil
+
+        for (idx, win) in allWins.prefix(6).enumerated() {
+            let isFocused = (focusedWin != nil && CFEqual(win, focusedWin!)) || (focusedWin == nil && idx == 0)
+            let info = inspectGeminiWindow(win, isFocused: isFocused)
+            sessions.append(info)
+            if isFocused && primaryInfo == nil {
+                primaryInfo = info
+            }
+        }
+
+        let primary = primaryInfo ?? sessions[0]
+        let sidebarConvs = includeSidebar ? scanGeminiSidebarConversations(appEl, fullScroll: fullScroll) : []
+        let sidebarTitles = sidebarConvs.compactMap { $0["title"] as? String }
+        return [
+            "ok": true,
+            "busy": primary["busy"] as? Bool ?? false,
+            "trusted": true,
+            "running": true,
+            "has_active_window": true,
+            "matched_label": primary["matched_label"] as? String ?? "",
+            "session_key": primary["session_key"] as? String ?? "sess_default",
+            "session_title": primary["session_title"] as? String ?? "默认会话",
+            "sessions": sessions,
+            "sidebar_conversations": sidebarConvs,
+            "sidebar_titles": sidebarTitles,
+            "reason": primary["reason"] as? String ?? "idle",
+        ]
+    }
+
+    // MARK: - WKUIDelegate (confirm / alert / prompt / file picker)
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+        let alert = NSAlert()
+        alert.messageText = "Gemini 协作"
+        alert.informativeText = message
+        alert.addButton(withTitle: "好")
+        alert.runModal()
+        completionHandler()
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+        let alert = NSAlert()
+        alert.messageText = "确认操作"
+        alert.informativeText = message
+        alert.addButton(withTitle: "确定")
+        alert.addButton(withTitle: "取消")
+        completionHandler(alert.runModal() == .alertFirstButtonReturn)
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
+        let alert = NSAlert()
+        alert.messageText = prompt
+        alert.addButton(withTitle: "确定")
+        alert.addButton(withTitle: "取消")
+        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        input.stringValue = defaultText ?? ""
+        alert.accessoryView = input
+        let resp = alert.runModal()
+        completionHandler(resp == .alertFirstButtonReturn ? input.stringValue : nil)
+    }
+
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
+        let openPanel = NSOpenPanel()
+        openPanel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        openPanel.canChooseFiles = true
+        openPanel.canChooseDirectories = parameters.allowsDirectories
+        openPanel.begin { result in
+            completionHandler(result == .OK ? openPanel.urls : nil)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if !didFallbackToMainPort && cooperationURL != fallbackCooperationURL {
+            didFallbackToMainPort = true
+            cooperationURL = fallbackCooperationURL
+            webView.load(URLRequest(url: cooperationURL))
+        }
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if let url = navigationAction.request.url,
+           let host = url.host,
+           host != "127.0.0.1" && host != "localhost" && url.scheme != "about" {
+            NSWorkspace.shared.open(url)
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.allow)
+    }
+}
+
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.run()

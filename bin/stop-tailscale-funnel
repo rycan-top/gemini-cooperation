@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+PID_DIR="${HOME}/.gemini/mac-mcp-run"
+FUNNEL_ONLY=0
+if [[ "${1:-}" == "--funnel-only" ]]; then
+  FUNNEL_ONLY=1
+fi
+
+TAILSCALE_BIN="$(command -v tailscale || echo /Applications/Tailscale.app/Contents/MacOS/Tailscale)"
+if [[ -x "$TAILSCALE_BIN" ]]; then
+  "${TAILSCALE_BIN}" funnel --https=443 off >/dev/null 2>&1 || "${TAILSCALE_BIN}" funnel reset >/dev/null 2>&1 || true
+  echo "Stopped Tailscale Funnel"
+fi
+
+if [[ "${FUNNEL_ONLY}" -eq 0 ]]; then
+  pid_file="${PID_DIR}/mcp.pid"
+  if [[ -f "${pid_file}" ]]; then
+    pid="$(cat "${pid_file}" || true)"
+    if [[ -n "${pid}" ]] && kill -0 "${pid}" 2>/dev/null; then
+      kill "${pid}" 2>/dev/null || true
+      echo "Stopped mcp (PID ${pid})"
+    fi
+    rm -f "${pid_file}"
+  fi
+fi

@@ -1,0 +1,1030 @@
+/* Gemini Cooperation 5-Tab Daily AI Intel Hub (AI 热点 / 官网 / GitHub / 论坛 / 已保留) */
+(function () {
+  const hooks = window.__COOPERATION_HOOKS__;
+  if (!hooks) return;
+
+  const { api, toast, esc, copyText } = hooks;
+
+  let feedData = null;
+  let resetsData = null;
+  let activeTab = "hot";       // "hot" | "official" | "github" | "forum" | "kept"
+  let subFilter = "all";       // tab-specific sub_group filter
+  let langFilter = "all";      // GitHub language micro-filter
+  let onlyUnread = false;
+  let searchQuery = "";
+  let loadingNews = false;
+  let showSourceDrawer = false;
+  let undoState = null;        // { id, prevState, title, timer }
+  let searchDebounce = null;
+  let askingItemId = null;
+  let summarizingNow = false;
+
+  const TABS = [
+    { key: "hot", label: "AI 热点" },
+    { key: "official", label: "官网" },
+    { key: "github", label: "GitHub" },
+    { key: "forum", label: "论坛" },
+    { key: "kept", label: "已保留" },
+  ];
+
+  const SUB_FILTERS = {
+    hot: [
+      ["all", "全部热点"],
+      ["aihot_hot", "多源热榜"],
+      ["aihot_item", "精选快讯"],
+    ],
+    official: [
+      ["all", "全部官网"],
+      ["antigravity,gemini_app,gemini_api,google_blog", "Google / Gemini"],
+      ["openai", "OpenAI / GPT"],
+      ["anthropic", "Anthropic / Claude"],
+      ["deepseek", "DeepSeek"],
+      ["qwen", "Qwen 通义"],
+      ["cn_models", "国产大模型", "Kimi / 智谱 GLM / MiniMax / 豆包 Seed / 腾讯混元 / 百度文心 / 美团 LongCat / 阶跃星辰 / 面壁 MiniCPM / 书生 InternLM / 小米 MiMo"],
+      ["xai", "xAI / Grok"],
+      ["meta", "Meta / Llama"],
+      ["mistral", "Mistral"],
+      ["global_labs", "Cohere / FLUX / AI2", "Cohere / AllenAI (OLMo) / Black Forest Labs (FLUX) / IBM Granite / LiquidAI / NousResearch"],
+      ["hf_blog,ecosystem", "苹果 / AWS / 算力生态", "Apple ML / AWS / NVIDIA / Microsoft / Groq / Perplexity / Hugging Face / Ollama / Cursor / Windsurf"],
+    ],
+    github: [
+      ["all", "全部开源"],
+      ["github_repo", "GitHub 仓库"],
+      ["hf_paper", "HF 每日论文"],
+    ],
+    forum: [
+      ["all", "全部论坛"],
+      ["hackernews", "Hacker News"],
+      ["show_hn", "Show HN"],
+      ["lobsters", "Lobsters"],
+      ["blog", "深度博客"],
+    ],
+  };
+
+  function getLocalDayKey(dateObj = new Date()) {
+    const y = dateObj.getFullYear();
+    const m = String(dateObj.getMonth() + 1).padStart(2, "0");
+    const d = String(dateObj.getDate()).padStart(2, "0");
+    return y + "-" + m + "-" + d;
+  }
+
+  function formatDayHeading(dayKey) {
+    const today = getLocalDayKey(new Date());
+    const yesterday = getLocalDayKey(new Date(Date.now() - 86400_000));
+    if (dayKey === today) return "今天 · " + dayKey;
+    if (dayKey === yesterday) return "昨天 · " + dayKey;
+    return dayKey || "未知日期";
+  }
+
+  function fmtClockTime(isoStr) {
+    if (!isoStr) return "";
+    const ts = Date.parse(isoStr);
+    if (!Number.isFinite(ts)) return "";
+    const d = new Date(ts);
+    return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+  }
+
+  function fmtRelTime(isoStr) {
+    if (!isoStr) return "";
+    const ts = Date.parse(isoStr);
+    if (!Number.isFinite(ts)) return String(isoStr).slice(0, 16);
+    const diffMin = Math.floor((Date.now() - ts) / 60000);
+    if (diffMin < 1) return "刚刚";
+    if (diffMin < 60) return diffMin + " 分钟前";
+    const diffHr = Math.floor(diffMin / 60);
+    if (diffHr < 24) return diffHr + " 小时前";
+    const diffDay = Math.floor(diffHr / 24);
+    if (diffDay < 14) return diffDay + " 天前";
+    const d = new Date(ts);
+    return (d.getMonth() + 1) + "-" + String(d.getDate()).padStart(2, "0");
+  }
+
+  function fmtNum(n) {
+    const num = Number(n || 0);
+    if (!Number.isFinite(num)) return "0";
+    if (num >= 1000) return (num / 1000).toFixed(1) + "k";
+    return String(num);
+  }
+
+  function fillQueueInput(promptText, toastMsg) {
+    const queueTabBtn = document.querySelector('.tab-btn[data-tab="queue"]');
+    if (queueTabBtn) queueTabBtn.click();
+    const input = document.getElementById("queueInput");
+    if (input) {
+      input.value = promptText;
+      input.focus();
+      try {
+        input.setSelectionRange(input.value.length, input.value.length);
+      } catch {}
+    }
+    toast(toastMsg || "已填入队列（↵ 发送给 Gemini 解读）");
+  }
+
+  function askGeminiAboutItem({ title, source, summary, url, extra }) {
+    const lines = [
+      "请帮我快速解读以下 AI 资讯/版本更新，提炼核心变化、对开发者的实际影响与建议：",
+      "",
+      "标题：" + (title || ""),
+      source ? "出处：" + source : "",
+      extra ? "指标：" + extra : "",
+      summary ? "摘要：" + summary : "",
+      url ? "链接：" + url : "",
+    ].filter((l, idx, arr) => l !== "" || (idx > 0 && arr[idx - 1] !== ""));
+
+    fillQueueInput(lines.join("\n").trim(), "已填入队列（↵ 发送给 Gemini 解读）");
+  }
+
+  async function askGeminiByIntelId(itemId, fallbackPayload) {
+    if (!itemId || askingItemId === itemId) return;
+    askingItemId = itemId;
+    renderNewsHub();
+    try {
+      const res = await api("/api/cooperation/news/items/" + itemId + "/ask", {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      if (res?.ok && res.prompt) {
+        applyLocalItemState(itemId, res.item?.user_state || "read", res.tab_counts, res.total_unread);
+        const hint = res.has_readme
+          ? "已附带清洗后的 README 填入队列（↵ 发送解读）"
+          : "已按安全模板填入队列（↵ 发送给 Gemini 解读）";
+        fillQueueInput(res.prompt, hint);
+      } else if (fallbackPayload) {
+        askGeminiAboutItem(fallbackPayload);
+      }
+    } catch {
+      if (fallbackPayload) askGeminiAboutItem(fallbackPayload);
+    } finally {
+      askingItemId = null;
+      renderNewsHub();
+    }
+  }
+
+  function applyLocalItemState(itemId, nextState, serverTabCounts = null, serverTotalUnread = null) {
+    if (!feedData || !Array.isArray(feedData.days)) return;
+    const nextDays = [];
+    for (const day of feedData.days) {
+      const keptItems = [];
+      for (const it of day.items || []) {
+        if (it.id === itemId) {
+          if (nextState === "deleted") continue;
+          if (activeTab === "kept" && nextState !== "kept") continue;
+          if (onlyUnread && nextState !== "unread") continue;
+          keptItems.push({ ...it, user_state: nextState });
+        } else {
+          keptItems.push(it);
+        }
+      }
+      if (keptItems.length > 0) {
+        nextDays.push({
+          ...day,
+          items: keptItems,
+          total: keptItems.length,
+          unread_count: keptItems.filter((x) => x.user_state === "unread").length,
+        });
+      }
+    }
+    feedData.days = nextDays;
+    if (serverTabCounts) feedData.tab_counts = serverTabCounts;
+    if (typeof serverTotalUnread === "number") feedData.total_unread = serverTotalUnread;
+    updateTopTabDot();
+  }
+
+  function showUndoDelete(item, prevState) {
+    if (undoState?.timer) clearTimeout(undoState.timer);
+    undoState = {
+      id: item.id,
+      prevState: prevState || "unread",
+      title: item.title || "该条讯息",
+      timer: setTimeout(() => {
+        undoState = null;
+        renderNewsHub();
+      }, 3600),
+    };
+  }
+
+  async function mutateItemState(item, nextState, { silent = false } = {}) {
+    if (!item || !item.id) return;
+    const prevState = item.user_state || "unread";
+    if (prevState === nextState) return;
+    try {
+      const res = await api("/api/cooperation/news/items/" + item.id + "/state", {
+        method: "POST",
+        body: JSON.stringify({ state: nextState }),
+      });
+      if (!res?.ok) return;
+      applyLocalItemState(item.id, nextState, res.tab_counts, res.total_unread);
+      if (nextState === "deleted") {
+        showUndoDelete(item, prevState);
+      } else if (!silent) {
+        if (nextState === "kept") toast("已保留到「已保留」归档");
+        else if (nextState === "read" && prevState === "kept") toast("已取消保留");
+      }
+      renderNewsHub();
+    } catch (err) {
+      if (!silent) toast("操作失败：" + (err?.message || "网络异常"));
+    }
+  }
+
+  async function undoLastDelete() {
+    if (!undoState) return;
+    const { id, prevState, timer } = undoState;
+    if (timer) clearTimeout(timer);
+    undoState = null;
+    try {
+      await api("/api/cooperation/news/items/" + id + "/state", {
+        method: "POST",
+        body: JSON.stringify({ state: prevState || "unread" }),
+      });
+      toast("已撤销删除");
+      await fetchFeed({ force: false, silent: true });
+    } catch {
+      renderNewsHub();
+    }
+  }
+
+  async function markDayAllRead(dayKey) {
+    if (!dayKey) return;
+    try {
+      const body = activeTab === "kept" ? {} : { tab: activeTab };
+      const res = await api("/api/cooperation/news/days/" + encodeURIComponent(dayKey) + "/mark-read", {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+      if (res?.ok) {
+        toast("已将 " + dayKey + " 标记为已读（" + (res.updated_count || 0) + " 条）");
+        await fetchFeed({ force: false, silent: true });
+      }
+    } catch (err) {
+      toast("批量已读失败：" + (err?.message || "网络异常"));
+    }
+  }
+
+  function updateTopTabDot() {
+    const dot = document.getElementById("newsResetDot");
+    if (!dot) return;
+    const totalUnread = Number(feedData?.total_unread || 0);
+    const events = Array.isArray(resetsData?.recent_events) ? resetsData.recent_events : [];
+    const hasFreshReset = events.some((ev) => {
+      const ts = Date.parse(ev.created_at || "");
+      return Number.isFinite(ts) && Date.now() - ts < 72 * 3600_000;
+    });
+    if (totalUnread > 0) {
+      dot.style.display = "inline-block";
+      dot.classList.add("is-unread-amber");
+      dot.title = totalUnread + " 条未读资讯";
+    } else if (hasFreshReset) {
+      dot.style.display = "inline-block";
+      dot.classList.remove("is-unread-amber");
+      dot.title = "近期有官方额度重置动态";
+    } else {
+      dot.style.display = "none";
+      dot.classList.remove("is-unread-amber");
+    }
+  }
+
+  function buildSourceHealthBadge(sourceStatus) {
+    const entries = Object.entries(sourceStatus || {});
+    if (!entries.length) return "";
+    const okCount = entries.filter(([, v]) => v && v.ok).length;
+    const failed = entries.filter(([, v]) => !v || !v.ok);
+    const tone = failed.length === 0 ? "ok" : (okCount > 0 ? "warn" : "bad");
+    return (
+      '<button type="button" id="btnToggleSourceDrawer" class="news-health-pill ' + tone + '" title="点击展开/收起信源健康状态">' +
+        okCount + "/" + entries.length + " 源在线" + (showSourceDrawer ? " ▴" : " ▾") +
+      "</button>"
+    );
+  }
+
+  function renderFlashSummarizerPanel(summarizer) {
+    const s = summarizer || {};
+    const readyCnt = Number(s.ready_count || 0);
+    const pendingCnt = Number(s.pending_count || 0);
+    const fallbackCnt = Number(s.fallback_count || 0);
+    const running = Boolean(s.running || summarizingNow);
+
+    return (
+      '<div class="news-flash-panel">' +
+        '<div class="news-flash-head">' +
+          '<div class="news-flash-title">' +
+            '<span class="news-flash-badge">免费直译</span>' +
+            "<span>英文标题/摘要自动直译中文（免 Key · 零模型额度）</span>" +
+          "</div>" +
+          '<div class="news-flash-actions">' +
+            '<span class="card-meta">已译 ' + readyCnt + " 条" + (pendingCnt > 0 ? " · 待译 " + pendingCnt + " 条" : "") + "</span>" +
+            '<button type="button" id="btnRunFlashSummarize" class="btn xs"' + (running ? " disabled" : "") + ">" +
+              (running ? "翻译中…" : (pendingCnt > 0 ? "补译 (" + pendingCnt + ")" : (fallbackCnt > 0 ? "重试 (" + fallbackCnt + ")" : "检查补译"))) +
+            "</button>" +
+          "</div>" +
+        "</div>" +
+        (s.last_error ? '<div class="news-flash-err">最近异常：' + esc(s.last_error) + "</div>" : "") +
+      "</div>"
+    );
+  }
+
+  function renderSourceHealthDrawer(sourceStatus, summarizer) {
+    if (!showSourceDrawer) return "";
+    const entries = Object.entries(sourceStatus || {});
+    const rows = entries
+      .map(([key, info]) => {
+        const ok = Boolean(info?.ok);
+        const label = info?.label || key;
+        const meta = ok
+          ? (info?.count !== undefined ? info.count + " 条" : (info?.date || "在线"))
+          : (info?.error || "拉取失败");
+        return (
+          '<div class="news-source-row ' + (ok ? "ok" : "bad") + '">' +
+            '<span class="news-source-dot"></span>' +
+            '<span class="news-source-name">' + esc(label) + "</span>" +
+            '<span class="news-source-meta">' + esc(meta) + "</span>" +
+          "</div>"
+        );
+      })
+      .join("");
+    return (
+      '<div class="news-health-drawer">' +
+        renderFlashSummarizerPanel(summarizer) +
+        '<div class="news-drawer-head">' +
+          "<span>信源实时状态（AIHOT 混合底盘 + 官网/GitHub/论坛直连）</span>" +
+          '<button type="button" id="btnCloseSourceDrawer" class="btn xs">收起</button>' +
+        "</div>" +
+        '<div class="news-source-grid">' + rows + "</div>" +
+      "</div>"
+    );
+  }
+
+  function renderDailyBriefBanner(daily) {
+    if (!daily || (!daily.lead_title && !(daily.sections && daily.sections.length))) return "";
+    const dailyAskPayload = encodeURIComponent(
+      JSON.stringify({
+        title: "AIHOT 每日日报 (" + (daily.date || "最新") + ")：" + (daily.lead_title || ""),
+        source: "AIHOT 每日日报",
+        summary: daily.lead_paragraph || "",
+        url: daily.url || "https://aihot.news",
+      }),
+    );
+    const sectionsHtml = (daily.sections || [])
+      .map((sec) => (
+        '<div class="news-daily-sec">' +
+          '<div class="news-daily-sec-title">' + esc(sec.label) + "</div>" +
+          "<ul>" +
+            (sec.items || []).map((it) => (
+              '<li><a href="' + esc(it.url) + '" target="_blank" rel="noopener">' + esc(it.title) + "</a>" +
+                (it.summary ? '<span class="news-daily-sum"> — ' + esc(it.summary) + "</span>" : "") +
+              "</li>"
+            )).join("") +
+          "</ul>" +
+        "</div>"
+      ))
+      .join("");
+
+    return (
+      '<details class="news-daily-card">' +
+        '<summary class="news-daily-head">' +
+          '<div class="news-daily-lead">' +
+            '<span class="news-badge accent">AI 日报 · ' + esc(daily.date || "今日") + "</span>" +
+            '<strong class="news-daily-title">' + esc(daily.lead_title || "展开查看今日 AI 行业日报") + "</strong>" +
+          "</div>" +
+          '<span class="card-meta">展开 ▾</span>' +
+        "</summary>" +
+        '<div class="news-daily-body">' +
+          (daily.lead_paragraph ? '<p class="news-daily-para">' + esc(daily.lead_paragraph) + "</p>" : "") +
+          sectionsHtml +
+          '<div class="news-card-actions" style="margin-top:8px;">' +
+            '<button class="btn xs news-ask-btn" type="button" data-news-ask-raw="' + dailyAskPayload + '">问 Gemini</button>' +
+            '<a class="btn xs" href="' + esc(daily.url || "https://aihot.news") + '" target="_blank" rel="noopener">完整日报 ↗</a>' +
+          "</div>" +
+        "</div>" +
+      "</details>"
+    );
+  }
+
+  function renderCompactResetStrip(resets) {
+    const events = Array.isArray(resets?.recent_events) ? resets.recent_events : [];
+    if (!events.length) return "";
+    const latest = events[0];
+    return (
+      '<div class="news-reset-inline">' +
+        '<span class="news-badge ok"><span class="ink-dot ok" style="margin-right:5px;"></span>额度重置 · ' + esc(latest.platform_name || latest.platform) + "</span>" +
+        '<a class="news-reset-inline-title" href="' + esc(latest.url || "https://aihot.news") + '" target="_blank" rel="noopener">' + esc(latest.title) + "</a>" +
+        '<span class="news-time">' + esc(fmtRelTime(latest.created_at)) + "</span>" +
+      "</div>"
+    );
+  }
+
+  function renderAntigravityVersionStrip(surfaces) {
+    if (!Array.isArray(surfaces) || !surfaces.length) return "";
+    return (
+      '<div class="news-version-strip">' +
+        surfaces
+          .map((s) => (
+            '<div class="news-ver-cell">' +
+              '<div class="news-ver-lbl">' + esc(s.surface) + "</div>" +
+              '<div class="news-ver-val">' + esc(s.latest_version || "--") + "</div>" +
+              '<div class="news-ver-date">' + esc(s.latest_date || "") + "</div>" +
+            "</div>"
+          ))
+          .join("") +
+      "</div>"
+    );
+  }
+
+  function buildMetricsChips(item) {
+    const m = item.metrics || {};
+    const chips = [];
+    if (item.version) {
+      chips.push('<span class="news-metric-chip accent">' + esc(item.version) + "</span>");
+    }
+    if (m.source_count > 1) {
+      chips.push('<span class="news-metric-chip">' + m.source_count + " 信源</span>");
+    }
+    if (m.signal_count > 0) {
+      chips.push('<span class="news-metric-chip">' + m.signal_count + " 信号</span>");
+    }
+    if (m.stars > 0) {
+      chips.push('<span class="news-metric-chip accent">★ ' + esc(fmtNum(m.stars)) + "</span>");
+    }
+    if (m.forks > 0) {
+      chips.push('<span class="news-metric-chip">Fork ' + esc(fmtNum(m.forks)) + "</span>");
+    }
+    if (m.upvotes > 0) {
+      chips.push('<span class="news-metric-chip ok">▲ ' + esc(m.upvotes) + "</span>");
+    }
+    if (m.likes > 0) {
+      chips.push('<span class="news-metric-chip ok">♥ ' + esc(fmtNum(m.likes)) + "</span>");
+    }
+    if (m.pipeline_tag) {
+      chips.push('<span class="tag-quiet">' + esc(m.pipeline_tag) + "</span>");
+    }
+    if (m.points > 0) {
+      chips.push('<span class="news-metric-chip warn">' + esc(m.points) + " pts</span>");
+    }
+    if (m.comments > 0) {
+      chips.push('<span class="news-metric-chip">' + esc(m.comments) + " 评论</span>");
+    }
+    if (m.category) {
+      chips.push('<span class="tag-quiet">' + esc(m.category) + "</span>");
+    }
+    return chips.join("");
+  }
+
+  function renderIntelCard(item) {
+    const isUnread = item.user_state === "unread";
+    const isKept = item.user_state === "kept";
+    const isAsking = askingItemId === item.id;
+    const clockStr = fmtClockTime(item.published_at);
+    const kindClass = "src-" + (item.source_kind || "media");
+    const isGithubRepo = item.sub_group === "github_repo";
+    const viaTitle = item.origin_channel === "aihot" ? "出处：" + item.source_label + "（经由 AIHOT 聚合）" : "出处：" + item.source_label;
+
+    const hasZhSummary = Boolean(item.one_liner);
+    const displayTitle = (!isGithubRepo && item.title_zh) ? item.title_zh : item.title;
+    const titleTooltip = (!isGithubRepo && item.title_zh && item.title_zh !== item.title) ? ("原标题：" + item.title) : "";
+
+    let bodySummaryHtml = "";
+    if (hasZhSummary) {
+      const origTip = item.summary ? ("原文：" + item.summary) : "";
+      bodySummaryHtml = '<p class="news-summary"' + (origTip ? ' title="' + esc(origTip) + '"' : "") + ">" + esc(item.one_liner) + "</p>";
+    } else if (item.summary) {
+      bodySummaryHtml = '<p class="news-summary">' + esc(item.summary) + "</p>";
+    }
+
+    let secondaryLinkHtml = "";
+    if (item.context_url && item.context_url !== item.url) {
+      const ctxLabel = item.tab_group === "forum"
+        ? "讨论 ↗"
+        : (item.sub_group === "hf_paper" ? "代码 ↗" : "脉络 ↗");
+      secondaryLinkHtml =
+        '<a class="btn xs" href="' + esc(item.context_url) + '" target="_blank" rel="noopener" data-mark-read="' + item.id + '">' + ctxLabel + "</a>";
+    } else {
+      secondaryLinkHtml =
+        '<a class="btn xs" href="' + esc(item.url) + '" target="_blank" rel="noopener" data-mark-read="' + item.id + '">原文 ↗</a>';
+    }
+
+    const cloneBtnHtml = isGithubRepo && item.url
+      ? '<button class="btn xs news-icon-act" type="button" data-copy-clone="' + esc(item.url) + '" title="复制只读克隆命令">Clone</button>'
+      : "";
+
+    const tabTagForKept = activeTab === "kept"
+      ? '<span class="tag-quiet">' + esc({ hot: "AI 热点", official: "官网", github: "GitHub", forum: "论坛" }[item.tab_group] || item.tab_group) + "</span>"
+      : "";
+
+    return (
+      '<article class="news-card' + (isUnread ? " is-unread" : "") + (isKept ? " is-kept" : "") + '" data-item-id="' + item.id + '">' +
+        '<div class="news-card-top">' +
+          '<div class="news-title-wrap">' +
+            (isUnread ? '<span class="news-unread-dot" title="未读"></span>' : "") +
+            (item.rank_num > 0 && item.sub_group === "aihot_hot"
+              ? '<span class="news-rank ' + (item.rank_num <= 3 ? "top" : "") + '">#' + esc(item.rank_num) + "</span>"
+              : "") +
+            '<a class="news-title' + (isGithubRepo ? " news-mono" : "") + '" href="' + esc(item.url) + '" target="_blank" rel="noopener" data-mark-read="' + item.id + '"' + (titleTooltip ? ' title="' + esc(titleTooltip) + '"' : "") + ">" +
+              esc(displayTitle) +
+            "</a>" +
+          "</div>" +
+          (clockStr ? '<span class="news-time" title="' + esc(item.published_at || "") + '">' + esc(clockStr) + "</span>" : "") +
+        "</div>" +
+        bodySummaryHtml +
+        '<div class="news-card-foot">' +
+          '<div class="news-meta-left">' +
+            '<span class="news-source-pill ' + kindClass + '" title="' + esc(viaTitle) + '">' +
+              esc(item.source_label || "AI 资讯") +
+              (item.origin_channel === "aihot" ? '<em class="news-via">via AIHOT</em>' : "") +
+            "</span>" +
+            tabTagForKept +
+            buildMetricsChips(item) +
+          "</div>" +
+          '<div class="news-card-actions">' +
+            '<button class="btn xs news-ask-btn" type="button" data-intel-ask="' + item.id + '"' + (isAsking ? " disabled" : "") + ' title="一键填入队列让 Gemini 解读（GitHub 自动附带 README）">' +
+              (isAsking ? "提取中…" : "问 Gemini") +
+            "</button>" +
+            cloneBtnHtml +
+            secondaryLinkHtml +
+            '<button class="btn xs news-act-keep' + (isKept ? " active" : "") + '" type="button" data-intel-keep="' + item.id + '" title="' + (isKept ? "取消保留" : "保留该条讯息（永久归档）") + '">' +
+              (isKept ? "★ 已保留" : "☆ 保留") +
+            "</button>" +
+            '<button class="btn xs news-act-del" type="button" data-intel-del="' + item.id + '" title="删除此条无用消息（刷新后不再出现）">删除</button>' +
+          "</div>" +
+        "</div>" +
+      "</article>"
+    );
+  }
+
+  function collectGithubLanguages() {
+    const set = new Set();
+    for (const day of feedData?.days || []) {
+      for (const it of day.items || []) {
+        if (it.language) set.add(it.language);
+      }
+    }
+    return [...set].slice(0, 8);
+  }
+
+  function renderSubFilters() {
+    const list = SUB_FILTERS[activeTab];
+    let html = "";
+    if (list && list.length) {
+      html +=
+        '<div class="pills news-filter-pills">' +
+          list
+            .map(([key, label, tip]) => (
+              '<button type="button" class="pill ' + (subFilter === key ? "active" : "") + '" data-sub-filter="' + key + '"' + (tip ? ' title="' + esc(tip) + '"' : "") + ">" + esc(label) + "</button>"
+            ))
+            .join("") +
+        "</div>";
+    }
+    if (activeTab === "github" && subFilter !== "hf_paper") {
+      const langs = collectGithubLanguages();
+      if (langs.length > 1) {
+        html +=
+          '<div class="pills news-lang-pills">' +
+            '<button type="button" class="pill ' + (langFilter === "all" ? "active" : "") + '" data-lang-filter="all">全部语言</button>' +
+            langs
+              .map((l) => (
+                '<button type="button" class="pill ' + (langFilter === l ? "active" : "") + '" data-lang-filter="' + esc(l) + '">' + esc(l) + "</button>"
+              ))
+              .join("") +
+          "</div>";
+      }
+    }
+    return html;
+  }
+
+  function renderDayTimeline(days) {
+    if (!Array.isArray(days) || !days.length) {
+      const emptyMsg = activeTab === "kept"
+        ? "暂无已保留的讯息，在任意资讯卡片点击「☆ 保留」即可永久归档"
+        : (onlyUnread ? "当前分类下所有讯息都已读完" : "暂无匹配的资讯内容");
+      return '<div class="empty" style="padding:20px;">' + esc(emptyMsg) + "</div>";
+    }
+
+    return days
+      .map((day) => {
+        const unreadBadge = day.unread_count > 0
+          ? '<span class="news-day-unread">' + day.unread_count + " 条未读</span>"
+          : '<span class="card-meta">全部已读</span>';
+        const markReadBtn = day.unread_count > 0 && activeTab !== "kept"
+          ? '<button type="button" class="btn xs news-day-read-btn" data-mark-day="' + esc(day.day_key) + '">本天已读</button>'
+          : "";
+        return (
+          '<section class="news-day-group">' +
+            '<div class="news-day-header">' +
+              '<div class="news-day-left">' +
+                '<span class="news-day-label">' + esc(formatDayHeading(day.day_key)) + "</span>" +
+                '<span class="card-meta">' + day.total + " 条</span>" +
+                unreadBadge +
+              "</div>" +
+              markReadBtn +
+            "</div>" +
+            '<div class="news-list">' +
+              day.items.map(renderIntelCard).join("") +
+            "</div>" +
+          "</section>"
+        );
+      })
+      .join("");
+  }
+
+  function renderUndoBar() {
+    if (!undoState) return "";
+    return (
+      '<div class="news-undo-bar" role="status">' +
+        '<span>已删除「' + esc(undoState.title.slice(0, 36)) + (undoState.title.length > 36 ? "…" : "") + "」（后续刷新不再出现）</span>" +
+        '<button type="button" id="btnUndoDeleteNews" class="btn xs primary">撤销</button>' +
+      "</div>"
+    );
+  }
+
+  function renderNewsHub() {
+    const root = document.getElementById("newsHubRoot");
+    if (!root) return;
+
+    const tabCounts = feedData?.tab_counts || {};
+    const fetchedTime = feedData?.fetched_at;
+    const fetchedStr = fetchedTime
+      ? new Date(fetchedTime).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+      : "";
+
+    const tabsHtml = TABS.map((t) => {
+      const info = tabCounts[t.key] || { unread: 0, total: 0 };
+      const num = t.key === "kept" ? info.total : info.unread;
+      const isUnreadAmber = t.key !== "kept" && num > 0;
+      const badgeHtml = num > 0
+        ? ' <span class="news-seg-num' + (isUnreadAmber ? " unread" : "") + '">' + num + "</span>"
+        : "";
+      return (
+        '<button type="button" class="news-seg-btn ' + (activeTab === t.key ? "active" : "") + '" data-news-sub="' + t.key + '">' +
+          esc(t.label) + badgeHtml +
+        "</button>"
+      );
+    }).join("");
+
+    const sumInfo = feedData?.summarizer || null;
+    const isEnglishTab = activeTab === "official" || activeTab === "github" || activeTab === "forum";
+    let flashTopPill = "";
+    if (sumInfo) {
+      if (sumInfo.running || summarizingNow) {
+        flashTopPill = '<span class="news-flash-pill running">翻译中…</span>';
+      } else if ((sumInfo.pending_count > 0 || sumInfo.fallback_count > 0) && isEnglishTab) {
+        const cnt = sumInfo.pending_count || sumInfo.fallback_count;
+        flashTopPill = '<button type="button" id="btnQuickRunFlash" class="news-flash-pill ready" title="免费将剩余英文标题与摘要直译为中文（不消耗模型额度）">译文 (' + cnt + ")</button>";
+      }
+    }
+
+    const toolbarHtml =
+      '<div class="news-top-bar">' +
+        '<div class="news-seg-tabs" role="tablist" aria-label="每日资讯分类">' +
+          tabsHtml +
+        "</div>" +
+        '<div class="news-top-right">' +
+          flashTopPill +
+          buildSourceHealthBadge(feedData?.source_status) +
+          (fetchedStr ? '<span class="card-meta">更新于 ' + esc(fetchedStr) + "</span>" : "") +
+          '<button id="btnNewsForceRefresh" class="btn xs primary" type="button"' + (loadingNews ? " disabled" : "") + ">" + (loadingNews ? "刷新中…" : "刷新") + "</button>" +
+        "</div>" +
+      "</div>" +
+      renderSourceHealthDrawer(feedData?.source_status, sumInfo) +
+      '<div class="toolbar news-search-bar">' +
+        '<input id="newsSearchInput" class="grow" type="search" value="' + esc(searchQuery) + '" placeholder="筛选标题、出处、模型、语言（如 Gemini、OpenAI、Swift、MCP）…" />' +
+        (activeTab !== "kept"
+          ? '<button id="btnOnlyUnread" type="button" class="btn xs news-unread-toggle' + (onlyUnread ? " active" : "") + '" title="仅展示未读（黄色标记）讯息">' +
+              '<span class="news-unread-dot"></span>仅看未读' +
+            "</button>"
+          : "") +
+      "</div>" +
+      renderSubFilters();
+
+    let bodyHtml = "";
+    if (!feedData) {
+      bodyHtml = '<div class="empty">' + (loadingNews ? "正在同步 AIHOT 热点、大厂官网、GitHub 飙升项目与开发者论坛…" : "点击右上角「刷新」加载每日资讯") + "</div>";
+    } else {
+      if (activeTab === "hot") {
+        bodyHtml += renderDailyBriefBanner(feedData.daily);
+        bodyHtml += renderCompactResetStrip(feedData.resets || resetsData);
+      } else if (activeTab === "official" && (subFilter === "all" || subFilter.includes("antigravity"))) {
+        bodyHtml += renderAntigravityVersionStrip(feedData.antigravity_surfaces);
+      }
+      bodyHtml += renderDayTimeline(feedData.days);
+    }
+
+    root.innerHTML = toolbarHtml + '<div class="news-content">' + bodyHtml + "</div>" + renderUndoBar();
+
+    // Index current items by ID for fast event binding
+    const itemById = new Map();
+    for (const day of feedData?.days || []) {
+      for (const it of day.items || []) itemById.set(it.id, it);
+    }
+
+    root.querySelectorAll("[data-news-sub]").forEach((btn) => {
+      btn.onclick = () => {
+        const nextTab = btn.dataset.newsSub || "hot";
+        if (nextTab === activeTab) return;
+        activeTab = nextTab;
+        subFilter = "all";
+        langFilter = "all";
+        fetchFeed({ force: false, silent: true });
+      };
+    });
+
+    root.querySelectorAll("[data-sub-filter]").forEach((btn) => {
+      btn.onclick = () => {
+        subFilter = btn.dataset.subFilter || "all";
+        langFilter = "all";
+        fetchFeed({ force: false, silent: true });
+      };
+    });
+
+    root.querySelectorAll("[data-lang-filter]").forEach((btn) => {
+      btn.onclick = () => {
+        langFilter = btn.dataset.langFilter || "all";
+        fetchFeed({ force: false, silent: true });
+      };
+    });
+
+    const toggleUnreadBtn = document.getElementById("btnOnlyUnread");
+    if (toggleUnreadBtn) {
+      toggleUnreadBtn.onclick = () => {
+        onlyUnread = !onlyUnread;
+        fetchFeed({ force: false, silent: true });
+      };
+    }
+
+    const drawerBtn = document.getElementById("btnToggleSourceDrawer");
+    if (drawerBtn) {
+      drawerBtn.onclick = () => {
+        showSourceDrawer = !showSourceDrawer;
+        renderNewsHub();
+      };
+    }
+
+    const closeDrawerBtn = document.getElementById("btnCloseSourceDrawer");
+    if (closeDrawerBtn) {
+      closeDrawerBtn.onclick = () => {
+        showSourceDrawer = false;
+        renderNewsHub();
+      };
+    }
+
+    const quickRunBtn = document.getElementById("btnQuickRunFlash");
+    if (quickRunBtn) {
+      quickRunBtn.onclick = () => {
+        const hasFallbackOnly = !(feedData?.summarizer?.pending_count > 0) && (feedData?.summarizer?.fallback_count > 0);
+        triggerManualSummarize(hasFallbackOnly);
+      };
+    }
+
+    const runFlashBtn = document.getElementById("btnRunFlashSummarize");
+    if (runFlashBtn) {
+      runFlashBtn.onclick = () => {
+        const hasFallbackOnly = !(feedData?.summarizer?.pending_count > 0) && (feedData?.summarizer?.fallback_count > 0);
+        triggerManualSummarize(hasFallbackOnly);
+      };
+    }
+
+    const refreshBtn = document.getElementById("btnNewsForceRefresh");
+    if (refreshBtn) {
+      refreshBtn.onclick = () => refreshNewsTab(true);
+    }
+
+    const searchInput = document.getElementById("newsSearchInput");
+    if (searchInput) {
+      searchInput.oninput = () => {
+        searchQuery = searchInput.value || "";
+        if (searchDebounce) clearTimeout(searchDebounce);
+        searchDebounce = setTimeout(() => {
+          const pos = searchInput.selectionStart;
+          fetchFeed({ force: false, silent: true }).then(() => {
+            const nextInput = document.getElementById("newsSearchInput");
+            if (nextInput) {
+              nextInput.focus();
+              try { nextInput.setSelectionRange(pos, pos); } catch {}
+            }
+          });
+        }, 180);
+      };
+    }
+
+    root.querySelectorAll("[data-intel-ask]").forEach((btn) => {
+      btn.onclick = () => {
+        const id = Number(btn.dataset.intelAsk || 0);
+        const item = itemById.get(id);
+        askGeminiByIntelId(id, item ? {
+          title: item.title,
+          source: item.source_label,
+          summary: item.summary,
+          url: item.url,
+        } : null);
+      };
+    });
+
+    root.querySelectorAll("[data-news-ask-raw]").forEach((btn) => {
+      btn.onclick = () => {
+        try {
+          const payload = JSON.parse(decodeURIComponent(btn.dataset.newsAskRaw || ""));
+          askGeminiAboutItem(payload);
+        } catch {}
+      };
+    });
+
+    root.querySelectorAll("[data-intel-keep]").forEach((btn) => {
+      btn.onclick = () => {
+        const id = Number(btn.dataset.intelKeep || 0);
+        const item = itemById.get(id);
+        if (!item) return;
+        const nextState = item.user_state === "kept" ? "read" : "kept";
+        mutateItemState(item, nextState);
+      };
+    });
+
+    root.querySelectorAll("[data-intel-del]").forEach((btn) => {
+      btn.onclick = () => {
+        const id = Number(btn.dataset.intelDel || 0);
+        const item = itemById.get(id);
+        if (!item) return;
+        mutateItemState(item, "deleted");
+      };
+    });
+
+    root.querySelectorAll("[data-mark-read]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const id = Number(el.dataset.markRead || 0);
+        const item = itemById.get(id);
+        if (item && item.user_state === "unread") {
+          mutateItemState(item, "read", { silent: true });
+        }
+      });
+    });
+
+    root.querySelectorAll("[data-mark-day]").forEach((btn) => {
+      btn.onclick = () => markDayAllRead(btn.dataset.markDay || "");
+    });
+
+    root.querySelectorAll("[data-copy-clone]").forEach((btn) => {
+      btn.onclick = async () => {
+        const repoUrl = btn.dataset.copyClone || "";
+        const cmd = "git clone --depth 1 " + repoUrl;
+        if (typeof copyText === "function") {
+          await copyText(cmd);
+        } else if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(cmd);
+        }
+        toast("已复制只读克隆命令：" + cmd);
+      };
+    });
+
+    const undoBtn = document.getElementById("btnUndoDeleteNews");
+    if (undoBtn) {
+      undoBtn.onclick = () => undoLastDelete();
+    }
+  }
+
+  function renderQuotaResetSlot() {
+    const slot = document.getElementById("quotaResetAlertSlot");
+    updateTopTabDot();
+    if (!slot) return;
+    const events = Array.isArray(resetsData?.recent_events) ? resetsData.recent_events : [];
+
+    if (!events.length) {
+      slot.innerHTML = "";
+      return;
+    }
+
+    const topItems = events.slice(0, 2);
+    const chipsHtml = topItems
+      .map((ev) => (
+        '<a class="quota-reset-item" href="' + esc(ev.url || "https://aihot.news") + '" target="_blank" rel="noopener" title="' + esc(ev.summary || ev.title) + '">' +
+          '<span class="news-badge ok">' + esc(ev.platform_name || ev.platform) + "</span>" +
+          "<span>" + esc(ev.title) + "</span>" +
+          '<span class="news-time">' + esc(fmtRelTime(ev.created_at)) + "</span>" +
+        "</a>"
+      ))
+      .join("");
+
+    slot.innerHTML =
+      '<div class="quota-reset-banner">' +
+        '<div class="quota-reset-left">' +
+          '<span class="quota-reset-tag"><span class="ink-dot ok" style="margin-right:5px;"></span>额度重置播报</span>' +
+          '<div class="quota-reset-items">' + chipsHtml + "</div>" +
+        "</div>" +
+        '<button id="btnQuotaJumpResets" class="btn xs" type="button">查看热点 →</button>' +
+      "</div>";
+
+    const jumpBtn = document.getElementById("btnQuotaJumpResets");
+    if (jumpBtn) {
+      jumpBtn.onclick = () => {
+        activeTab = "hot";
+        const newsTabBtn = document.querySelector('.tab-btn[data-tab="news"]');
+        if (newsTabBtn) newsTabBtn.click();
+        refreshNewsTab(false);
+      };
+    }
+  }
+
+  async function refreshQuotaResetBanner(force = false) {
+    try {
+      const data = await api("/api/cooperation/news/resets" + (force ? "?force=1" : ""));
+      resetsData = data;
+      renderQuotaResetSlot();
+    } catch {
+      // non-fatal
+    }
+  }
+
+  async function fetchFeed({ force = false, silent = false } = {}) {
+    if (loadingNews && force) return;
+    loadingNews = true;
+    if (!silent) renderNewsHub();
+    try {
+      const params = new URLSearchParams();
+      params.set("tab", activeTab);
+      if (onlyUnread) params.set("onlyUnread", "1");
+      if (subFilter && subFilter !== "all") params.set("subGroup", subFilter);
+      if (langFilter && langFilter !== "all") params.set("language", langFilter);
+      if (searchQuery.trim()) params.set("q", searchQuery.trim());
+      if (force) params.set("force", "1");
+
+      const data = await api("/api/cooperation/news/feed?" + params.toString());
+      feedData = data;
+      if (data?.resets) {
+        resetsData = data.resets;
+        renderQuotaResetSlot();
+      } else {
+        updateTopTabDot();
+      }
+      if (force) toast("已刷新 AI 热点、官网、GitHub 与论坛资讯");
+    } catch (err) {
+      if (!silent) toast("刷新资讯失败：" + (err?.message || "网络异常"));
+    } finally {
+      loadingNews = false;
+      renderNewsHub();
+    }
+  }
+
+  async function triggerManualSummarize(includeFallback = false) {
+    if (summarizingNow) return;
+    summarizingNow = true;
+    renderNewsHub();
+    try {
+      const targetTab = (activeTab === "official" || activeTab === "github" || activeTab === "forum") ? activeTab : "";
+      const res = await api("/api/cooperation/news/summarize", {
+        method: "POST",
+        body: JSON.stringify({ tab: targetTab, limit: 48, includeFallback: Boolean(includeFallback) }),
+      });
+      if (res?.reason === "daily_limit_reached") {
+        toast("今日免费直译次数已达上限");
+      } else if (res?.summarized > 0) {
+        toast("已完成 " + res.summarized + " 条英文资讯中文直译");
+      } else if (res?.error) {
+        toast("翻译异常：" + res.error);
+      } else {
+        toast("当前分类已全部完成中文翻译");
+      }
+      await fetchFeed({ force: false, silent: true });
+    } catch (err) {
+      toast("翻译请求失败：" + (err?.message || "网络异常"));
+    } finally {
+      summarizingNow = false;
+      renderNewsHub();
+    }
+  }
+
+  async function refreshNewsTab(force = false) {
+    if (!force && feedData) {
+      renderNewsHub();
+      return;
+    }
+    await fetchFeed({ force, silent: false });
+  }
+
+  // Listen to SSE news_updated events to keep unread badges & list synced across windows
+  const prevSse = window.__onCooperationSseEvent;
+  window.__onCooperationSseEvent = (evtName, payload) => {
+    try {
+      prevSse?.(evtName, payload);
+    } catch {}
+    if (evtName === "news_updated") {
+      if (feedData && payload?.tab_counts) {
+        feedData.tab_counts = payload.tab_counts;
+      }
+      if (feedData && typeof payload?.total_unread === "number") {
+        feedData.total_unread = payload.total_unread;
+      }
+      updateTopTabDot();
+      const newsView = document.getElementById("view-news");
+      if (newsView && newsView.classList.contains("active")) {
+        fetchFeed({ force: false, silent: true });
+      }
+    }
+  };
+
+  window.__COOPERATION_NEWS__ = {
+    refreshNewsTab,
+    refreshQuotaResetBanner,
+    renderQuotaResetSlot,
+    askGeminiAboutItem,
+  };
+
+  // Defer lightweight reset banner fetch slightly after initial Quota boot
+  setTimeout(() => {
+    refreshQuotaResetBanner(false);
+  }, 600);
+})();

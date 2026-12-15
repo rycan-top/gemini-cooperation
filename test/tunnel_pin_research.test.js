@@ -1,0 +1,273 @@
+import assert from "node:assert/strict";
+import fsp from "node:fs/promises";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { getTunnelStatus } from "../src/tunnel.js";
+import {
+  getPinGateStatus,
+  requestPinApproval,
+  resolvePinApproval,
+  updatePinGateConfig,
+} from "../src/pin_gate.js";
+import {
+  completeResearchJob,
+  createResearchJob,
+  getResearchJobStatus,
+  listResearchJobs,
+  pollNextWebBridgeJob,
+  resetWebBridgeStateForTest,
+} from "../src/research_bridge.js";
+import { handleCooperationRequest } from "../src/cooperation/web.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const projectDir = path.resolve(__dirname, "..");
+const binPath = path.join(projectDir, "bin", "mac-mcp-server");
+
+const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), "mac-mcp-ops-test-"));
+process.env.MAC_MCP_DISABLE_NOTIFY = "1";
+process.env.MAC_MCP_PIN_STATE_PATH = path.join(tmpDir, "pin-gate.json");
+process.env.MAC_MCP_RESEARCH_DIR = path.join(tmpDir, "research-jobs");
+process.env.GEMINI_COOPERATION_DB_PATH = path.join(tmpDir, "cooperation.db");
+resetWebBridgeStateForTest();
+
+try {
+  // ===== 1. TUNNEL STATUS =====
+  const tunnelStatus = await getTunnelStatus();
+  assert.equal(tunnelStatus.ok, true);
+  assert.ok(["ngrok", "cloudflare", "tailscale", "off"].includes(tunnelStatus.active_provider));
+  assert.ok(tunnelStatus.providers.ngrok && tunnelStatus.providers.cloudflare && tunnelStatus.providers.tailscale);
+
+  // ===== 2. LOCAL PIN AUTHORIZATION GATE =====
+  updatePinGateConfig({ enabled: true, ttl_minutes: 30, lock_now: true });
+  const initialPin = getPinGateStatus();
+  assert.equal(initialPin.enabled, true);
+  assert.equal(initialPin.unlocked, false);
+
+  // 2a. Start a mutating tool approval, reject wrong PIN, then approve with exact 6-digit PIN
+  const pendingPromise = requestPinApproval({
+    tool: "edit_file",
+    args: { path: "/tmp/demo.js", old_text: "a", new_text: "b" },
+    timeoutMs: 8000,
+  });
+
+  // Wait a tick for pending map registration
+  await new Promise((r) => setTimeout(r, 20));
+  const during = getPinGateStatus();
+  assert.equal(during.pending.length, 1);
+  const req = during.pending[0];
+  assert.match(req.pin, /^\d{6}$/);
+
+  const wrong = resolvePinApproval({ id: req.id, pin: "000000", action: "allow_window" });
+  assert.equal(wrong.ok, false);
+
+  const approved = resolvePinApproval({ id: req.id, pin: req.pin, action: "allow_window" });
+  assert.equal(approved.ok, true);
+  assert.equal(approved.status.unlocked, true);
+
+  const outcome = await pendingPromise;
+  assert.equal(outcome.allowed, true);
+  assert.equal(outcome.reason, "allow_window");
+
+  // 2b. Subsequent call within window passes immediately without prompting
+  const fastPass = await requestPinApproval({ tool: "write_file", args: { path: "/tmp/a.txt" } });
+  assert.equal(fastPass.allowed, true);
+  assert.equal(fastPass.reason, "unlocked_window");
+
+  // 2c. Re-lock and verify deny path
+  updatePinGateConfig({ lock_now: true });
+  const denyPromise = requestPinApproval({ tool: "run_shell", args: { command: "echo hi" }, timeoutMs: 5000 });
+  await new Promise((r) => setTimeout(r, 20));
+  const req2 = getPinGateStatus().pending[0];
+  const denied = resolvePinApproval({ id: req2.id, action: "deny" });
+  assert.equal(denied.ok, true);
+  const denyOutcome = await denyPromise;
+  assert.equal(denyOutcome.allowed, false);
+  assert.equal(denyOutcome.reason, "pin_approval_denied");
+
+  // Disable PIN gate for remaining tests
+  updatePinGateConfig({ enabled: false });
+
+  // ===== 3. DUAL-TARGET REVERSE RESEARCH BRIDGE (GEMINI.APP + GEMINI WEB) =====
+  const sampleRepo = path.join(tmpDir, "repo");
+  await fsp.mkdir(sampleRepo, { recursive: true });
+  const sampleSrc = path.join(sampleRepo, "app.js");
+  const sampleImg = path.join(sampleRepo, "mockup.png");
+  const sampleOut = path.join(sampleRepo, "RESEARCH_NOTE.md");
+  await fsp.writeFile(sampleSrc, "export function hello() { return 'world'; }\n", "utf8");
+  // Minimal 1x1 PNG header bytes
+  await fsp.writeFile(
+    sampleImg,
+    Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"),
+  );
+
+  // 3a. Sensitive path shield enforced on bundled files
+  await assert.rejects(
+    () => createResearchJob({ prompt: "read ssh", files: ["~/.ssh/id_rsa"] }),
+    /sensitive path shield/i,
+  );
+
+  // 3b. Gemini.app mode (auto when Web Bridge offline) + RESEARCH_NOTE.md auto-completion watcher
+  const appJobRes = await createResearchJob({
+    prompt: "Analyze app.js and mockup.png",
+    title: "App Research Test",
+    files: [sampleSrc],
+    images: [sampleImg],
+    target: "auto",
+    workspace_dir: sampleRepo,
+    output_file: sampleOut,
+  });
+  assert.equal(appJobRes.ok, true);
+  assert.equal(appJobRes.job.target, "gemini_app");
+  assert.equal(appJobRes.job.status, "queued_for_app");
+  assert.equal(appJobRes.job.attachment_count, 1);
+
+  // Simulate Gemini.app writing RESEARCH_NOTE.md after job creation
+  await new Promise((r) => setTimeout(r, 30));
+  await fsp.writeFile(
+    sampleOut,
+    `<!-- research_job_id: ${appJobRes.job.id} -->\n\n# Findings\nEverything looks clean.\n`,
+    "utf8",
+  );
+  const watchedStatus = getResearchJobStatus(appJobRes.job.id);
+  assert.equal(watchedStatus.ok, true);
+  assert.equal(watchedStatus.job.status, "completed");
+  assert.equal(watchedStatus.job.result_source, "output_file_watch");
+  assert.ok(watchedStatus.job.result_markdown.includes("Everything looks clean"));
+
+  // 3c. Gemini Web mode (Chrome Extension heartbeat online -> auto routes to gemini_web -> poll claims -> complete writes output)
+  const pollEmpty = pollNextWebBridgeJob({ tab_url: "https://gemini.google.com/app", extension_version: "1.0.0" });
+  assert.equal(pollEmpty.ok, true);
+  assert.equal(pollEmpty.job, null);
+  assert.equal(pollEmpty.web_bridge.online, true);
+
+  const webOut = path.join(sampleRepo, "WEB_RESEARCH.md");
+  const webJobRes = await createResearchJob({
+    prompt: "Deep visual review of mockup.png",
+    files: [sampleSrc],
+    images: [sampleImg],
+    target: "auto",
+    workspace_dir: sampleRepo,
+    output_file: webOut,
+  });
+  assert.equal(webJobRes.job.target, "gemini_web");
+  assert.equal(webJobRes.job.status, "queued_for_web");
+
+  const claimed = pollNextWebBridgeJob({ tab_url: "https://gemini.google.com/app", extension_version: "1.0.0" });
+  assert.equal(claimed.job.id, webJobRes.job.id);
+  assert.equal(claimed.job.attachments.length, 1);
+  assert.ok(claimed.job.full_prompt.includes("export function hello"));
+
+  const done = await completeResearchJob(webJobRes.job.id, {
+    result_markdown: "## Vision Report\nLooks crisp.",
+    source: "gemini_web_bridge",
+  });
+  assert.equal(done.ok, true);
+  assert.equal(done.job.status, "completed");
+  const writtenWebOut = await fsp.readFile(webOut, "utf8");
+  assert.ok(writtenWebOut.includes("Looks crisp."));
+
+  const listed = listResearchJobs({ limit: 10 });
+  assert.ok(listed.jobs.length >= 2);
+
+  // ===== 4. MCP TOOLS EXPOSURE IN dev-coding PROFILE =====
+  const transport = new StdioClientTransport({
+    command: binPath,
+    args: [],
+    env: {
+      ...process.env,
+      MAC_MCP_TOOL_PROFILE: "dev-coding",
+      MAC_MCP_PIN_STATE_PATH: path.join(tmpDir, "pin-stdio.json"),
+      MAC_MCP_RESEARCH_DIR: path.join(tmpDir, "research-stdio"),
+      MAC_MCP_DISABLE_NOTIFY: "1",
+    },
+  });
+  const client = new Client({ name: "ops-test-client", version: "1.0.0" });
+  await client.connect(transport);
+  try {
+    const { tools } = await client.listTools();
+    const names = tools.map((t) => t.name);
+    assert.ok(names.includes("start_gemini_research"), "dev-coding should expose start_gemini_research");
+    assert.ok(names.includes("get_gemini_research_status"), "dev-coding should expose get_gemini_research_status");
+    assert.ok(names.includes("list_gemini_research_jobs"), "dev-coding should expose list_gemini_research_jobs");
+  } finally {
+    await client.close();
+  }
+
+  // ===== 5. COOPERATION HTTP ROUTES & HTML =====
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    const handled = await handleCooperationRequest(req, res, url.pathname, url);
+    if (!handled) {
+      res.writeHead(404);
+      res.end("not found");
+    }
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = server.address().port;
+
+  try {
+    const html = await fetch(`http://127.0.0.1:${port}/cooperation`).then((r) => r.text());
+    assert.ok(html.includes('id="pinApprovalBanner"'));
+    assert.ok(html.includes('id="tunnelSelectorRoot"'));
+    assert.ok(html.includes('id="pinGateSettingsRoot"'));
+    assert.ok(html.includes('id="researchBridgeRoot"'));
+    assert.ok(html.includes('/cooperation/hud/ops.js'));
+
+    const opsJs = await fetch(`http://127.0.0.1:${port}/cooperation/hud/ops.js`);
+    assert.equal(opsJs.status, 200);
+
+    const tunApi = await fetch(`http://127.0.0.1:${port}/api/cooperation/tunnel/status`).then((r) => r.json());
+    assert.equal(tunApi.ok, true);
+
+    const pinApi = await fetch(`http://127.0.0.1:${port}/api/cooperation/pin/status`).then((r) => r.json());
+    assert.equal(pinApi.ok, true);
+
+    const rjApi = await fetch(`http://127.0.0.1:${port}/api/cooperation/research/jobs`).then((r) => r.json());
+    assert.equal(rjApi.ok, true);
+    assert.ok(rjApi.jobs.length >= 2);
+
+    // Verify Quota page removed manual tracking / manual sync buttons & supports /api/cooperation/quota/web-sync
+    assert.ok(!html.includes(">记已用<"), "Quota UI should not render manual 记已用 buttons");
+    assert.ok(!html.includes('id="btnSyncGeminiAppQuota"'), "Quota UI should not render manual Gemini App sync button");
+    assert.ok(!html.includes('id="btnSyncGcpCredits"'), "Quota UI should not render manual GCP sync button");
+    assert.ok(!html.includes('id="btnOpenGcpBudget"'), "Quota UI should not render manual GCP budget button");
+    assert.ok(!html.includes('id="btnQuotaForceRefresh"'), "Quota UI should not render manual refresh button");
+
+    const webSyncRes = await fetch(`http://127.0.0.1:${port}/api/cooperation/quota/web-sync`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: "chrome-extension://demo-bridge-id" },
+      body: JSON.stringify({
+        gemini_app: {
+          daily: { percent: 15, resetLabel: "03:00" },
+          weekly: { percent: 8, resetLabel: "12月18日 12:00" },
+        },
+        entitlements: {
+          google_one_storage: { used: 320, cap: 2048, pct: 84.4, primary: "已用 320 GB / 2 TB" },
+          colab_cu: { remaining: 82.5, cap: 100, pct: 82.5, primary: "剩余 82.5 Compute Units" },
+        },
+      }),
+    });
+    assert.equal(webSyncRes.status, 200);
+    const webSyncJson = await webSyncRes.json();
+    assert.equal(webSyncJson.ok, true);
+    assert.equal(webSyncJson.updated, true);
+
+    const quotaAfterWeb = await fetch(`http://127.0.0.1:${port}/api/cooperation/quota`).then((r) => r.json());
+    assert.equal(quotaAfterWeb.gemini_app.current_used_pct, 15);
+    assert.equal(quotaAfterWeb.gemini_app.weekly_used_pct, 8);
+    const gOne = quotaAfterWeb.entitlements.find((e) => e.key === "google_one_storage");
+    assert.equal(gOne.badge, "🟢 网页自动同步");
+    assert.equal(gOne.trackable, false);
+    assert.equal(gOne.primary, "已用 320 GB / 2 TB");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+
+  console.log("PASS: tunnel_pin_research.test.js (tunnel selector, local PIN gate, Gemini Web & App reverse research bridge)");
+} finally {
+  await fsp.rm(tmpDir, { recursive: true, force: true });
+}

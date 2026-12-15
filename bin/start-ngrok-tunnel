@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PORT="${MAC_MCP_PORT:-3847}"
+NGROK_DOMAIN="${MAC_MCP_NGROK_DOMAIN:-}"
+PID_DIR="${HOME}/.gemini/mac-mcp-run"
+mkdir -p "${PID_DIR}"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --domain)
+      NGROK_DOMAIN="${2:-}"
+      shift 2
+      ;;
+    --port)
+      PORT="${2:-3847}"
+      shift 2
+      ;;
+    *)
+      shift
+      ;;
+  esac
+done
+
+MCP_PID_FILE="${PID_DIR}/mcp.pid"
+NGROK_PID_FILE="${PID_DIR}/ngrok.pid"
+MCP_LOG="${PID_DIR}/mcp.log"
+NGROK_LOG="${PID_DIR}/ngrok.log"
+URL_FILE="${PID_DIR}/public-url.txt"
+
+NGROK_BIN="$(command -v ngrok || echo /opt/homebrew/bin/ngrok)"
+if [[ ! -x "$NGROK_BIN" ]]; then
+  echo "Error: ngrok not found. Install via: brew install ngrok" >&2
+  exit 1
+fi
+
+# Stop any previous ngrok process
+"${SCRIPT_DIR}/stop-ngrok-tunnel" --ngrok-only >/dev/null 2>&1 || true
+
+# Start local OAuth MCP server if not already healthy on PORT
+if ! curl -sf "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1; then
+  nohup "${SCRIPT_DIR}/mac-mcp-server" --oauth --port "${PORT}" </dev/null >"${MCP_LOG}" 2>&1 &
+  MCP_PID=$!
+  echo "${MCP_PID}" > "${MCP_PID_FILE}"
+
+  for _ in $(seq 1 30); do
+    if curl -sf "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1; then
+      break
+    fi
+    sleep 0.25
+  done
+
+  if ! curl -sf "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1; then
+    echo "Error: mac-mcp-server failed to start. Check ${MCP_LOG}" >&2
+    exit 1
+  fi
+fi
+
+# Build ngrok args
+NGROK_ARGS=(http "127.0.0.1:${PORT}" --log=stdout --log-format=term)
+if [[ -n "${NGROK_DOMAIN}" ]]; then
+  NGROK_ARGS+=(--url="${NGROK_DOMAIN}")
+fi
+
+nohup "${NGROK_BIN}" "${NGROK_ARGS[@]}" </dev/null >"${NGROK_LOG}" 2>&1 &
+NGROK_PID=$!
+echo "${NGROK_PID}" > "${NGROK_PID_FILE}"
+
+# Wait for ngrok local API (127.0.0.1:4040) to report the HTTPS tunnel URL
+PUBLIC_URL=""
+for _ in $(seq 1 40); do
+  if ! kill -0 "${NGROK_PID}" 2>/dev/null; then
+    echo "Error: ngrok exited early. Check ${NGROK_LOG}" >&2
+    tail -n 20 "${NGROK_LOG}" >&2 || true
+    exit 1
+  fi
+  NODE_BIN="${MAC_MCP_NODE_BIN:-$(command -v node || true)}"
+  if [[ -z "$NODE_BIN" || ! -x "$NODE_BIN" ]]; then
+    echo "Error: node binary not found for parsing ngrok tunnel URL." >&2
+    exit 1
+  fi
+  PUBLIC_URL="$(curl -sf http://127.0.0.1:4040/api/tunnels 2>/dev/null | "$NODE_BIN" -e '
+    let d = "";
+    process.stdin.on("data", c => d += c);
+    process.stdin.on("end", () => {
+      try {
+        const j = JSON.parse(d);
+        const t = (j.tunnels || []).find(x => typeof x.public_url === "string" && x.public_url.startsWith("https://"));
+        if (t) process.stdout.write(t.public_url);
+      } catch {}
+    });
+  ' || true)"
+  if [[ -n "${PUBLIC_URL}" ]]; then
+    break
+  fi
+  sleep 0.5
+done
+
+if [[ -z "${PUBLIC_URL}" ]]; then
+  echo "Error: Timed out waiting for ngrok HTTPS tunnel. Check ${NGROK_LOG}" >&2
+  tail -n 20 "${NGROK_LOG}" >&2 || true
+  exit 1
+fi
+
+echo "${PUBLIC_URL}/mcp" > "${URL_FILE}"
+echo "NGROK_PID=${NGROK_PID}"
+echo "MCP_URL=${PUBLIC_URL}/mcp"

@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+NODE_BIN="${MAC_MCP_NODE_BIN:-}"
+if [[ -z "${NODE_BIN}" ]]; then
+  for cand in "/Users/${USER}/.nvm/versions/node/v22.23.1/bin/node" "/opt/homebrew/bin/node" "/usr/local/bin/node" "$(command -v node || true)"; do
+    if [[ -n "${cand}" && -x "${cand}" ]]; then
+      NODE_BIN="${cand}"
+      break
+    fi
+  done
+fi
+exec "${NODE_BIN}" "${PROJECT_DIR}/src/tunnel_cli.js" "$@"
