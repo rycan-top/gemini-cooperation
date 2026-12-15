@@ -2,10 +2,10 @@
 
 一个面向 macOS 的 **Gemini 本地桌面协作面板**（可选开启 **Mac MCP Server** 深度协同能力），采用零外部构建依赖的轻量 Web 面板 + 原生 macOS 菜单栏浮窗（`WKWebView`）架构，所有数据保存在本机 `~/.gemini-cooperation/data.db`（SQLite WAL）。
 
-> **美学设计**：内置 **「宋代美学」**（雅·简·静·润：天青 / 月白 / 藕荷 / 茶褐，轻薄罗纱、温润青瓷、月洞框景）与 **「水墨风」**（源自 Prism Ink 纯墨五色 + 烟波素宣 / 玄墨朱砂双态水墨画卷）两套纯净东方主题，顶栏一键实时切换，原生窗口底色同步联动。
+> **美学设计**：内置 **「宋韵工笔」**（暖米白宣纸 / 黑底描金 + 复古金箔 + 矿物质石青 + 四角梅兰竹菊工笔留白）与 **「水墨风」**（纯墨五色 + 烟波素宣 / 玄墨朱砂双态山水画卷）两套纯净东方主题，顶栏一键实时切换，原生窗口底色同步联动。
 
 <p align="center">
-  <img src="docs/assets/preview-song.png" alt="宋代美学 · 天青月白" width="49%" />
+  <img src="docs/assets/preview-song.png" alt="宋韵 · 梅兰竹菊素宣描金" width="49%" />
   <img src="docs/assets/preview-ink.png" alt="水墨风 · 烟波素宣" width="49%" />
 </p>
 

@@ -294,8 +294,8 @@ function renderManifest() {
       short_name: "Gemini Cooperation",
       start_url: "/cooperation",
       display: "standalone",
-      background_color: "#F3F5F4",
-      theme_color: "#F3F5F4",
+      background_color: "#F7F5EA",
+      theme_color: "#F7F5EA",
       description: "Local prompt library, folder tree, prompt queue, FTS5 search, and Mermaid/LaTeX renderer for Gemini",
     },
     null,
@@ -441,98 +441,102 @@ function renderCooperationHtml(token) {
     --feibai-h: linear-gradient(90deg, transparent, rgba(22, 22, 20, 0.26) 16%, rgba(22, 22, 20, 0.78) 50%, rgba(22, 22, 20, 0.22) 84%, transparent);
   }
   :root[data-style="song"] {
-    /* ===== 风格 B：宋代美学 · 玄瓷茶夜（雅·简·静·润：天青 / 月白 / 藕荷 / 茶褐） ===== */
-    --bg: #15191A;
-    --panel: rgba(28, 34, 36, 0.86);
-    --panel-solid: #1C2224;
-    --panel-2: rgba(233, 236, 235, 0.048);
-    --panel-hover: rgba(138, 183, 189, 0.10);
-    --seg-active: #252E30;
-    --border: rgba(195, 174, 186, 0.12);
-    --border-strong: rgba(138, 183, 189, 0.24);
-    --card-glaze: inset 0 1px 0 rgba(233, 236, 235, 0.08), 0 4px 16px rgba(0, 0, 0, 0.24);
-    --text: #E9ECEB;
-    --muted: #9FA9A8;
-    --tertiary: #737F7E;
-    --ink-solid: #8AB7BD;
-    --ink-on: #121718;
-    --seal: #D1868A;
-    --seal-soft: rgba(209, 134, 138, 0.13);
-    --seal-border: rgba(209, 134, 138, 0.36);
-    --accent: #8AB7BD;
-    --accent-soft: rgba(138, 183, 189, 0.13);
-    --accent-border: rgba(138, 183, 189, 0.36);
-    --accent-2: #C3AEBA;
-    --ok: #82B3A3;
-    --ok-soft: rgba(130, 179, 163, 0.13);
-    --ok-border: rgba(130, 179, 163, 0.34);
-    --warn: #C9AC8B;
-    --warn-soft: rgba(201, 172, 139, 0.13);
-    --warn-border: rgba(201, 172, 139, 0.36);
-    --danger: #D1868A;
-    --danger-soft: rgba(209, 134, 138, 0.13);
-    --danger-border: rgba(209, 134, 138, 0.36);
-    --src-official: #8AB7BD;
-    --src-github: #C3AEBA;
-    --src-paper: #82B3A3;
-    --src-forum: #C9AC8B;
-    --src-media: #D1868A;
+    /* ===== 风格 B：宋韵 · 梅兰竹菊黑底描金（玄墨 + 复古描金 + 石青 + 朱砂） ===== */
+    --bg: #1B1C15;
+    --panel: rgba(31, 31, 25, 0.84);
+    --panel-solid: #1F1F19;
+    --panel-2: rgba(212, 176, 98, 0.06);
+    --panel-hover: rgba(212, 176, 98, 0.12);
+    --seg-active: #28271F;
+    --border: rgba(204, 168, 96, 0.16);
+    --border-strong: rgba(212, 176, 98, 0.34);
+    --card-glaze: inset 0 1px 0 rgba(243, 237, 224, 0.06), 0 4px 16px rgba(0, 0, 0, 0.30);
+    --text: #F3EDE0;
+    --muted: #AEA493;
+    --tertiary: #7D7567;
+    --ink-solid: #D4B062;
+    --ink-on: #181712;
+    --seal: #D9635B;
+    --seal-soft: rgba(217, 99, 91, 0.14);
+    --seal-border: rgba(217, 99, 91, 0.42);
+    --accent: #D4B062;
+    --accent-soft: rgba(212, 176, 98, 0.13);
+    --accent-border: rgba(212, 176, 98, 0.38);
+    --accent-2: #7CA4B8;
+    --ok: #D4B062;
+    --ok-soft: rgba(212, 176, 98, 0.12);
+    --ok-border: rgba(212, 176, 98, 0.34);
+    --warn: #C79642;
+    --warn-soft: rgba(199, 150, 66, 0.14);
+    --warn-border: rgba(199, 150, 66, 0.38);
+    --danger: #D9635B;
+    --danger-soft: rgba(217, 99, 91, 0.14);
+    --danger-border: rgba(217, 99, 91, 0.42);
+    --src-official: #7CA4B8;
+    --src-github: #D4B062;
+    --src-paper: #C4B49A;
+    --src-forum: #C79642;
+    --src-media: #D9635B;
     --r-sm: 4px;
     --r-md: 8px;
     --r-lg: 12px;
     --radius: 12px;
-    --header-bg: rgba(21, 25, 26, 0.90);
-    --code-bg: #111516;
-    --preview-sub: rgba(233, 236, 235, 0.86);
-    --shadow: 0 3px 14px rgba(0, 0, 0, 0.24);
-    --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.44);
-    --focus-ring: 0 0 0 2.5px rgba(138, 183, 189, 0.30);
-    --song-frame-op: 0.13;
+    --header-bg: rgba(27, 28, 21, 0.80);
+    --code-bg: #151610;
+    --preview-sub: rgba(243, 237, 224, 0.86);
+    --shadow: 0 3px 14px rgba(0, 0, 0, 0.30);
+    --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.50);
+    --focus-ring: 0 0 0 2.5px rgba(212, 176, 98, 0.32);
+    --song-painting: url("/cooperation/hud/assets/song-bg-dark.jpg");
+    --song-art-op: 0.76;
+    --song-veil: radial-gradient(ellipse 68% 68% at 50% 50%, rgba(27, 28, 21, 0.36), transparent 86%);
   }
   :root[data-style="song"][data-theme="light"] {
-    /* ===== 风格 B：宋代美学 · 天青月白（浅色 · 默认：天青 / 月白 / 藕荷 / 茶褐） ===== */
-    --bg: #F3F5F4;
-    --panel: rgba(251, 252, 251, 0.88);
-    --panel-solid: #FBFCFB;
-    --panel-2: rgba(75, 118, 124, 0.048);
-    --panel-hover: rgba(75, 118, 124, 0.088);
-    --seg-active: #FBFCFB;
-    --border: rgba(133, 102, 68, 0.12);
-    --border-strong: rgba(75, 118, 124, 0.24);
-    --card-glaze: inset 0 1px 0 rgba(255, 255, 255, 0.94), 0 3px 14px rgba(51, 46, 41, 0.032);
-    --text: #332E29;
-    --muted: #665E55;
-    --tertiary: #948B81;
-    --ink-solid: #4B767C;
-    --ink-on: #F8FAF9;
-    --seal: #A05256;
-    --seal-soft: rgba(160, 82, 86, 0.085);
-    --seal-border: rgba(160, 82, 86, 0.32);
-    --accent: #4B767C;
-    --accent-soft: rgba(75, 118, 124, 0.085);
-    --accent-border: rgba(75, 118, 124, 0.32);
-    --accent-2: #7D6574;
-    --ok: #4A7569;
-    --ok-soft: rgba(74, 117, 105, 0.09);
-    --ok-border: rgba(74, 117, 105, 0.30);
-    --warn: #856644;
-    --warn-soft: rgba(133, 102, 68, 0.09);
-    --warn-border: rgba(133, 102, 68, 0.32);
-    --danger: #A05256;
-    --danger-soft: rgba(160, 82, 86, 0.085);
-    --danger-border: rgba(160, 82, 86, 0.32);
-    --src-official: #4B767C;
-    --src-github: #7D6574;
-    --src-paper: #4A7569;
-    --src-forum: #856644;
-    --src-media: #A05256;
-    --header-bg: rgba(243, 245, 244, 0.90);
-    --code-bg: #EAEFED;
-    --preview-sub: rgba(51, 46, 41, 0.86);
-    --shadow: 0 2px 12px rgba(51, 46, 41, 0.038);
-    --shadow-lg: 0 14px 36px rgba(51, 46, 41, 0.10);
-    --focus-ring: 0 0 0 2.5px rgba(75, 118, 124, 0.26);
-    --song-frame-op: 0.11;
+    /* ===== 风格 B：宋韵 · 梅兰竹菊暖米白描金（暖米白 + 复古金箔 + 矿物质石青 + 朱砂） ===== */
+    --bg: #F7F5EA;
+    --panel: rgba(254, 252, 246, 0.84);
+    --panel-solid: #FEFCF6;
+    --panel-2: rgba(154, 116, 43, 0.055);
+    --panel-hover: rgba(154, 116, 43, 0.10);
+    --seg-active: #FEFCF6;
+    --border: rgba(168, 134, 68, 0.22);
+    --border-strong: rgba(154, 116, 43, 0.42);
+    --card-glaze: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 3px 14px rgba(38, 31, 23, 0.036);
+    --text: #261F17;
+    --muted: #63584A;
+    --tertiary: #8F8372;
+    --ink-solid: #2B4F66;
+    --ink-on: #FAF6EE;
+    --seal: #B53A32;
+    --seal-soft: rgba(181, 58, 50, 0.09);
+    --seal-border: rgba(181, 58, 50, 0.36);
+    --accent: #2B4F66;
+    --accent-soft: rgba(43, 79, 102, 0.09);
+    --accent-border: rgba(43, 79, 102, 0.34);
+    --accent-2: #9A742B;
+    --ok: #2B4F66;
+    --ok-soft: rgba(43, 79, 102, 0.09);
+    --ok-border: rgba(43, 79, 102, 0.32);
+    --warn: #9A742B;
+    --warn-soft: rgba(154, 116, 43, 0.10);
+    --warn-border: rgba(154, 116, 43, 0.36);
+    --danger: #B53A32;
+    --danger-soft: rgba(181, 58, 50, 0.09);
+    --danger-border: rgba(181, 58, 50, 0.36);
+    --src-official: #2B4F66;
+    --src-github: #9A742B;
+    --src-paper: #5C5244;
+    --src-forum: #8F6128;
+    --src-media: #B53A32;
+    --header-bg: rgba(247, 245, 234, 0.80);
+    --code-bg: #EFECE0;
+    --preview-sub: rgba(38, 31, 23, 0.86);
+    --shadow: 0 2px 12px rgba(38, 31, 23, 0.04);
+    --shadow-lg: 0 14px 36px rgba(38, 31, 23, 0.11);
+    --focus-ring: 0 0 0 2.5px rgba(43, 79, 102, 0.28);
+    --song-painting: url("/cooperation/hud/assets/song-bg-light.jpg");
+    --song-art-op: 0.78;
+    --song-veil: radial-gradient(ellipse 68% 68% at 50% 50%, rgba(247, 245, 234, 0.36), transparent 86%);
   }
   ::selection { background: var(--accent-soft); color: var(--text); }
   * { box-sizing: border-box; }
@@ -575,38 +579,29 @@ function renderCooperationHtml(token) {
   }
   body.no-mountain::before { opacity: 0; }
   body.no-mountain::after { display: none; }
-  /* ===== 宋代美学背景（雅·简·静·润：轻薄罗纱柔和天光 + 右下月洞框景借景） ===== */
+  /* ===== 宋韵背景（新中式青绿勾金工笔 + 宋式留白：四角梅兰竹菊画卷 + 中央净宣柔雾） ===== */
   :root[data-style="song"] body::before {
-    opacity: 1;
-    background-image:
-      radial-gradient(ellipse 66% 48% at 18% -10%, rgba(255, 255, 255, 0.62), transparent 64%),
-      radial-gradient(ellipse 62% 46% at 86% 2%, color-mix(in srgb, var(--accent) 11%, transparent), transparent 66%),
-      radial-gradient(ellipse 52% 44% at 10% 102%, color-mix(in srgb, var(--accent-2) 10%, transparent), transparent 64%),
-      radial-gradient(ellipse 46% 36% at 88% 96%, color-mix(in srgb, var(--warn) 7%, transparent), transparent 62%);
-    background-size: auto;
+    background-image: var(--song-painting);
+    background-size: cover;
+    background-position: center;
+    background-repeat: no-repeat;
+    opacity: var(--song-art-op);
   }
-  :root[data-style="song"]:not([data-theme="light"]) body::before {
-    background-image:
-      radial-gradient(ellipse 64% 48% at 82% -6%, color-mix(in srgb, var(--accent) 13%, transparent), transparent 66%),
-      radial-gradient(ellipse 52% 44% at 12% 102%, color-mix(in srgb, var(--accent-2) 11%, transparent), transparent 64%),
-      radial-gradient(ellipse 44% 34% at 88% 94%, color-mix(in srgb, var(--warn) 7%, transparent), transparent 60%);
-  }
-  :root[data-style="song"] body.no-mountain::before { opacity: 1; }
   :root[data-style="song"] body::after {
-    inset: auto;
-    right: 18px;
-    bottom: 14px;
-    width: 300px;
-    height: 240px;
-    opacity: var(--song-frame-op);
-    background: var(--accent);
-    -webkit-mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 240'><g fill='none' stroke='white' stroke-linecap='round' stroke-linejoin='round'><circle cx='190' cy='132' r='82' stroke-width='1.15'/><circle cx='190' cy='132' r='76' stroke-width='0.6' opacity='0.55'/><path d='M116 164 C138 144 156 138 176 146 C196 154 212 126 238 122 C252 120 264 130 270 138' stroke-width='1.05' opacity='0.85'/><path d='M126 178 C154 166 184 168 214 160 C236 154 252 158 264 164' stroke-width='0.8' opacity='0.6'/><path d='M138 102 C156 108 170 116 184 114 C196 112 206 104 216 96' stroke-width='0.85' opacity='0.65'/><circle cx='216' cy='96' r='2.2' fill='white' opacity='0.7'/><circle cx='204' cy='106' r='1.6' fill='white' opacity='0.55'/><rect x='22' y='26' width='256' height='196' rx='2' stroke-width='0.55' opacity='0.32'/></g></svg>") no-repeat bottom right / contain;
-            mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 240'><g fill='none' stroke='white' stroke-linecap='round' stroke-linejoin='round'><circle cx='190' cy='132' r='82' stroke-width='1.15'/><circle cx='190' cy='132' r='76' stroke-width='0.6' opacity='0.55'/><path d='M116 164 C138 144 156 138 176 146 C196 154 212 126 238 122 C252 120 264 130 270 138' stroke-width='1.05' opacity='0.85'/><path d='M126 178 C154 166 184 168 214 160 C236 154 252 158 264 164' stroke-width='0.8' opacity='0.6'/><path d='M138 102 C156 108 170 116 184 114 C196 112 206 104 216 96' stroke-width='0.85' opacity='0.65'/><circle cx='216' cy='96' r='2.2' fill='white' opacity='0.7'/><circle cx='204' cy='106' r='1.6' fill='white' opacity='0.55'/><rect x='22' y='26' width='256' height='196' rx='2' stroke-width='0.55' opacity='0.32'/></g></svg>") no-repeat bottom right / contain;
+    inset: 0;
+    width: auto;
+    height: auto;
+    opacity: 1;
+    background: var(--song-veil);
+    -webkit-mask: none;
+            mask: none;
   }
-  /* ===== 宋代美学专属 UI 气质覆写（雅·简·静·润：轻薄罗纱 · 温润青瓷） ===== */
+  :root[data-style="song"] body.no-mountain::before { opacity: 0; }
+  :root[data-style="song"] body.no-mountain::after { display: none; }
+  /* ===== 宋韵专属 UI 气质覆写（暖米白宣纸 · 复古描金 · 矿物质石青） ===== */
   :root[data-style="song"] header {
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
   }
   :root[data-style="song"] .brand {
     font-family: var(--font-title);
@@ -620,7 +615,7 @@ function renderCooperationHtml(token) {
     font-family: var(--font-title);
     font-size: 12px;
     font-weight: 600;
-    box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--ink-on) 42%, transparent);
+    box-shadow: inset 0 0 0 1.5px rgba(212, 176, 98, 0.65);
   }
   :root[data-style="song"] .tab-btn.active {
     color: var(--accent);
@@ -629,7 +624,7 @@ function renderCooperationHtml(token) {
     left: 10px;
     right: 10px;
     height: 2px;
-    background: linear-gradient(90deg, transparent, var(--accent) 22%, var(--accent) 78%, transparent);
+    background: linear-gradient(90deg, transparent, var(--accent-2) 18%, var(--accent) 50%, var(--accent-2) 82%, transparent);
     border-radius: 2px;
   }
   :root[data-style="song"] .card,
@@ -637,8 +632,8 @@ function renderCooperationHtml(token) {
   :root[data-style="song"] .queue-session-group,
   :root[data-style="song"] .preview-box,
   :root[data-style="song"] .section-box {
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
     box-shadow: var(--card-glaze);
   }
   :root[data-style="song"] button.btn:not(.primary):not(.ok):not(.danger),
@@ -662,12 +657,12 @@ function renderCooperationHtml(token) {
     box-shadow: var(--focus-ring);
   }
   :root[data-style="song"] .quota-bar-fill:not(.warn):not(.danger) {
-    background: linear-gradient(90deg, var(--accent), var(--ok));
-    opacity: 0.92;
+    background: linear-gradient(90deg, var(--accent), var(--accent-2));
+    opacity: 0.94;
   }
   :root[data-style="song"] .tag {
     color: var(--accent-2);
-    border-color: color-mix(in srgb, var(--accent-2) 40%, transparent);
+    border-color: color-mix(in srgb, var(--accent-2) 42%, transparent);
     background: color-mix(in srgb, var(--accent-2) 8%, transparent);
   }
   /* 顶栏一键风格切换胶囊（宋韵 / 水墨） */
@@ -2463,7 +2458,7 @@ flowchart LR
     <div class="settings-row">
       <div class="settings-row-info">
         <div class="settings-row-label">美学风格</div>
-        <div class="settings-row-desc">宋代美学（天青·月白·藕荷·茶褐，雅简静润）与水墨风（墨韵五色与双态画卷）自由切换。</div>
+        <div class="settings-row-desc">宋代工笔（暖米白宣纸 · 描金石青 · 四角梅兰竹菊）与水墨风（纯墨五色 · 双态山水画卷）自由切换。</div>
       </div>
       <div class="settings-row-actions">
         <div class="style-seg" role="group" aria-label="美学风格选择">
@@ -2484,7 +2479,7 @@ flowchart LR
     <div class="settings-row">
       <div class="settings-row-info">
         <div class="settings-row-label">背景意境画卷</div>
-        <div class="settings-row-desc" id="ornamentDesc">宋代美学显示月洞框景山水，水墨风显示墨韵山水画卷。</div>
+        <div class="settings-row-desc" id="ornamentDesc">宋韵显示四角梅兰竹菊工笔描金画卷，水墨风显示墨韵山水画卷。</div>
       </div>
       <div class="settings-row-actions">
         <button id="btnToggleMountain" class="btn" type="button">当前：已开启</button>
@@ -2756,13 +2751,13 @@ flowchart LR
     const desc = document.getElementById("themeModeDesc");
     if (desc) {
       desc.textContent = s === "song"
-        ? "在天青月白（浅色）与玄瓷茶夜（深色）之间切换。"
+        ? "在暖米白描金（浅色）与黑底描金（深色）之间切换。"
         : "在烟波素宣（浅色）与玄墨朱砂（深色）之间切换。";
     }
     const btn = document.getElementById("btnToggleTheme");
     if (btn) {
-      const lightName = s === "song" ? "天青月白" : "烟波素宣";
-      const darkName = s === "song" ? "玄瓷茶夜" : "玄墨朱砂";
+      const lightName = s === "song" ? "素宣描金" : "烟波素宣";
+      const darkName = s === "song" ? "玄金暗卷" : "玄墨朱砂";
       btn.innerHTML = t === "light"
         ? (MOON_SVG + '<span style="margin-left:5px;">当前：' + lightName + '（切至' + darkName + '）</span>')
         : (SUN_SVG + '<span style="margin-left:5px;">当前：' + darkName + '（切至' + lightName + '）</span>');

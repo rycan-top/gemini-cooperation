@@ -2796,6 +2796,7 @@
   border-bottom: 1px solid var(--border);
   padding: 2px 2px 5px 10px;
   position: relative;
+  text-shadow: 0 0 10px var(--bg), 0 0 4px var(--bg);
 }
 
 :root[data-style="song"] .quota-section-head::before,

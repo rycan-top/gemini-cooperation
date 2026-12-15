@@ -252,12 +252,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         let isSong = style != "ink"
         if theme == "dark" {
             panel.backgroundColor = isSong
-                ? NSColor(srgbRed: 0.082, green: 0.098, blue: 0.102, alpha: 1.0) // 玄瓷茶夜 #15191A
+                ? NSColor(srgbRed: 0.107, green: 0.112, blue: 0.083, alpha: 1.0) // 宋韵玄金暗卷 #1B1C15
                 : NSColor(srgbRed: 0.039, green: 0.039, blue: 0.039, alpha: 1.0) // 玄墨朱砂 #0A0A0A
             panel.appearance = NSAppearance(named: .darkAqua)
         } else {
             panel.backgroundColor = isSong
-                ? NSColor(srgbRed: 0.953, green: 0.961, blue: 0.957, alpha: 1.0) // 天青月白 #F3F5F4
+                ? NSColor(srgbRed: 0.969, green: 0.961, blue: 0.918, alpha: 1.0) // 宋韵暖米白 #F7F5EA
                 : NSColor(srgbRed: 0.957, green: 0.937, blue: 0.886, alpha: 1.0) // 烟波素宣 #F4EFE2
             panel.appearance = NSAppearance(named: .aqua)
         }
