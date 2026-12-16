@@ -19,6 +19,12 @@ const DEFAULT_EXPORT_DIR = path.join(os.homedir(), "Documents", "GeminiExports")
 
 let cachedDb = null;
 let cachedDbPath = null;
+let fts5Supported = false;
+
+export function isFts5Supported() {
+  getDb();
+  return fts5Supported;
+}
 
 export function getCooperationDbPath() {
   return process.env.GEMINI_COOPERATION_DB_PATH || path.join(DEFAULT_DB_DIR, "data.db");
@@ -157,21 +163,53 @@ export function getDb() {
       updated_at TEXT NOT NULL
     );
 
-    CREATE VIRTUAL TABLE IF NOT EXISTS conv_fts USING fts5(
-      conv_id UNINDEXED,
-      title,
-      summary,
-      tags,
-      body_text,
-      tokenize='unicode61'
-    );
-
     CREATE INDEX IF NOT EXISTS idx_prompts_category ON prompts(category);
     CREATE INDEX IF NOT EXISTS idx_prompts_usage ON prompts(usage_count DESC, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_conversations_folder ON conversations(folder_id);
     CREATE INDEX IF NOT EXISTS idx_conversations_starred ON conversations(is_starred DESC, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_queue_order ON queue_items(status ASC, sort_order ASC, created_at ASC);
   `);
+
+  // Initialize conv_fts with automatic fallback when Node's built-in SQLite lacks FTS5 (e.g. Homebrew Node)
+  fts5Supported = false;
+  const existingFts = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'conv_fts'")
+    .get();
+  if (existingFts && /USING\s+fts5/i.test(String(existingFts.sql || ""))) {
+    try {
+      db.prepare("SELECT conv_id FROM conv_fts LIMIT 1").get();
+      fts5Supported = true;
+    } catch {
+      fts5Supported = false;
+    }
+  } else if (existingFts) {
+    fts5Supported = false;
+  } else {
+    try {
+      db.exec(`
+        CREATE VIRTUAL TABLE IF NOT EXISTS conv_fts USING fts5(
+          conv_id UNINDEXED,
+          title,
+          summary,
+          tags,
+          body_text,
+          tokenize='unicode61'
+        );
+      `);
+      fts5Supported = true;
+    } catch {
+      fts5Supported = false;
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS conv_fts (
+          conv_id TEXT PRIMARY KEY,
+          title TEXT NOT NULL DEFAULT '',
+          summary TEXT NOT NULL DEFAULT '',
+          tags TEXT NOT NULL DEFAULT '',
+          body_text TEXT NOT NULL DEFAULT ''
+        );
+      `);
+    }
+  }
 
   // Safe schema migration for existing DBs missing prompts.is_pinned
   const promptCols = db.prepare("PRAGMA table_info(prompts)").all();
@@ -1839,7 +1877,11 @@ export function clearQueueItems(mode = "sent") {
 
 export function removeConversationFromFts(convId) {
   const db = getDb();
-  db.prepare("DELETE FROM conv_fts WHERE conv_id = ?").run(convId);
+  try {
+    db.prepare("DELETE FROM conv_fts WHERE conv_id = ?").run(convId);
+  } catch {
+    // non-fatal if existing DB has unavailable virtual table module
+  }
 }
 
 export function indexConversationContent(convId, overrideBodyText = null) {
@@ -1859,23 +1901,31 @@ export function indexConversationContent(convId, overrideBodyText = null) {
     }
   }
 
-  db.prepare("DELETE FROM conv_fts WHERE conv_id = ?").run(conv.id);
-  db.prepare(
-    `INSERT INTO conv_fts (conv_id, title, summary, tags, body_text)
-     VALUES (?, ?, ?, ?, ?)`,
-  ).run(conv.id, conv.title, conv.summary, conv.tags.join(" "), bodyText);
-  return true;
+  try {
+    db.prepare("DELETE FROM conv_fts WHERE conv_id = ?").run(conv.id);
+    db.prepare(
+      `INSERT INTO conv_fts (conv_id, title, summary, tags, body_text)
+       VALUES (?, ?, ?, ?, ?)`,
+    ).run(conv.id, conv.title, conv.summary, conv.tags.join(" "), bodyText);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function rebuildSearchIndex() {
   const db = getDb();
-  db.prepare("DELETE FROM conv_fts").run();
+  try {
+    db.prepare("DELETE FROM conv_fts").run();
+  } catch {
+    return { ok: false, indexed: 0, fts5: fts5Supported };
+  }
   const convs = listConversations({ limit: 1000 });
   let indexed = 0;
   for (const c of convs) {
     if (indexConversationContent(c.id)) indexed += 1;
   }
-  return { ok: true, indexed };
+  return { ok: true, indexed, fts5: fts5Supported };
 }
 
 function buildExcerpt(text, query) {
@@ -1896,14 +1946,14 @@ export function searchConversationsFullText(query, limit = 50) {
 
   const hitMap = new Map();
 
-  // 1. Try FTS5 MATCH (fast token search with snippet)
+  // 1. Try FTS5 MATCH (fast token search with snippet, only when FTS5 module is available)
   const ftsTokens = q
     .split(/\s+/)
     .map((t) => t.replace(/"/g, ""))
     .filter(Boolean)
     .map((t) => `"${t}"*`);
 
-  if (ftsTokens.length > 0) {
+  if (fts5Supported && ftsTokens.length > 0) {
     try {
       const ftsQuery = ftsTokens.join(" AND ");
       const rows = db
@@ -1924,21 +1974,39 @@ export function searchConversationsFullText(query, limit = 50) {
     }
   }
 
-  // 2. Substring LIKE fallback on conv_fts (ensures Chinese / CJK partial phrases always match)
+  // 2. Substring LIKE fallback on conv_fts (works on both FTS5 and standard table; ensures Chinese / CJK partial phrases always match)
   if (hitMap.size < cap) {
     const likePattern = `%${q}%`;
-    const rows = db
-      .prepare(
-        `SELECT conv_id, title, summary, body_text
-         FROM conv_fts
-         WHERE title LIKE ? OR summary LIKE ? OR tags LIKE ? OR body_text LIKE ?
-         LIMIT ?`,
-      )
-      .all(likePattern, likePattern, likePattern, likePattern, cap);
-    for (const r of rows) {
-      if (!hitMap.has(r.conv_id)) {
-        const snippet = buildExcerpt(r.body_text || r.summary || r.title, q);
-        hitMap.set(r.conv_id, snippet);
+    try {
+      const rows = db
+        .prepare(
+          `SELECT conv_id, title, summary, body_text
+           FROM conv_fts
+           WHERE title LIKE ? OR summary LIKE ? OR tags LIKE ? OR body_text LIKE ?
+           LIMIT ?`,
+        )
+        .all(likePattern, likePattern, likePattern, likePattern, cap);
+      for (const r of rows) {
+        if (!hitMap.has(r.conv_id)) {
+          const snippet = buildExcerpt(r.body_text || r.summary || r.title, q);
+          hitMap.set(r.conv_id, snippet);
+        }
+      }
+    } catch {
+      // Fallback directly to conversations table if conv_fts virtual table cannot be queried
+      const rows = db
+        .prepare(
+          `SELECT id AS conv_id, title, summary
+           FROM conversations
+           WHERE title LIKE ? OR summary LIKE ? OR tags LIKE ?
+           ORDER BY updated_at DESC
+           LIMIT ?`,
+        )
+        .all(likePattern, likePattern, likePattern, cap);
+      for (const r of rows) {
+        if (!hitMap.has(r.conv_id)) {
+          hitMap.set(r.conv_id, buildExcerpt(r.summary || r.title, q));
+        }
       }
     }
   }

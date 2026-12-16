@@ -5,6 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { getSetting, setSetting } from "./db.js";
 import { readGeminiAppUsageStats } from "./gemini_store.js";
+import { probeAntigravityNativeTelemetry } from "./agy_probe.js";
 import { getWebBridgeStatus } from "../research_bridge.js";
 
 const execFileAsync = promisify(execFile);
@@ -1070,9 +1071,10 @@ function extractLiveAccountInfo(rawData) {
   const titleStr = String(agyGem?.title || "");
   const detailStr = String(agyGem?.detail || "");
   const tierMatch = titleStr.match(/\((Google AI [^)]+)\)/i);
-  const detectedTierName = tierMatch ? tierMatch[1] : "Google AI Pro";
+  const detectedTierName = String(rawData?.account?.tier || (tierMatch ? tierMatch[1] : "") || "Google AI Pro").trim();
+  const directEmail = String(rawData?.account?.email || agyGem?.meta?.email || "").trim().toLowerCase();
   const emailMatch = detailStr.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
-  const liveEmail = emailMatch ? emailMatch[0].toLowerCase() : "";
+  const liveEmail = directEmail || (emailMatch ? emailMatch[0].toLowerCase() : "");
   return {
     liveEmail,
     liveId: normalizeAccountId(liveEmail) || "default",
@@ -1953,6 +1955,9 @@ async function probeFreshRawTelemetry() {
 
   const [fromCli] = await Promise.all([fetchRawFromEmbeddedFleetCli(), dsRefreshPromise]);
   if (fromCli) return fromCli;
+
+  const fromNativeAgy = await probeAntigravityNativeTelemetry().catch(() => null);
+  if (fromNativeAgy) return fromNativeAgy;
 
   await dsRefreshPromise;
   return { rawData: {}, source: "none", fetchedAt: new Date().toISOString() };

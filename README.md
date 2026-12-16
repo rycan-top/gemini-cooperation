@@ -82,9 +82,11 @@ npm run start:cooperation
 
 ### 第一步：必做基础接入（0 配置）
 
-1. 启动服务（`npm run start:cooperation` 或通过 `setup.sh` 注册开机自启）。
+1. 启动服务（`npm run start:cooperation` 或通过 `setup.sh` 注册开机自启）。服务启动时会自动读取仓库根目录的 `.env`（无需手工写进 LaunchAgent plist）。
 2. 打开 `http://127.0.0.1:3848/cooperation`（或启动 `/Applications/Gemini Cooperation.app`）。
-3. 点击右上角 **「宋韵 / 水墨」** 切换你喜欢的风格；点击齿轮图标可切换浅色 / 深色与背景纹饰。
+3. **Antigravity 双周期额度开箱即用**：只要本机已登录并运行 Antigravity（或安装 `agy` CLI），协作面板会通过内置的零依赖环回探针直连本机 Language Server 读取 `5h + 7d` 双周期额度，无需额外安装外部脚本。
+4. **兼容性提示**：内置自动检测 SQLite FTS5 模块——若本机使用 Homebrew Node（未编译 `ENABLE_FTS5`），会自动平滑降级为普通表 + `LIKE` 子串搜索，不会崩溃。
+5. 点击右上角 **「宋韵 / 水墨」** 切换你喜欢的风格；点击齿轮图标可切换浅色 / 深色与背景纹饰。
 
 ### 第二步：可选 — 启用原生 macOS 菜单栏浮窗与快捷键
 

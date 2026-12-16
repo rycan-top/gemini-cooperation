@@ -1,3 +1,4 @@
+import "./env.js";
 import http from "node:http";
 import os from "node:os";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
