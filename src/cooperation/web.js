@@ -5167,16 +5167,16 @@ flowchart LR
 
         if (st.lastSentAt > 0) {
           const elapsed = now - st.lastSentAt;
-          if (!st.seenBusyAfterSend && elapsed < 5000) {
+          if (!st.seenBusyAfterSend && elapsed < 2600) {
             continue;
           }
-          if (elapsed < 2200) {
+          if (elapsed < 850) {
             continue;
           }
         }
         if (openSess) {
           st.consecutiveIdle += 1;
-          if (st.consecutiveIdle < 2 && st.lastSentAt > 0) {
+          if (st.consecutiveIdle < 1 && st.lastSentAt > 0) {
             continue;
           }
         }
@@ -5234,8 +5234,8 @@ flowchart LR
         autoDrainTimer = null;
         return;
       }
-      autoDrainStep();
-    }, 650);
+      if (!isSubmittingQueue) autoDrainStep();
+    }, 350);
     setTimeout(() => {
       if (autoDrainEnabled) autoDrainStep();
     }, 50);
@@ -5252,7 +5252,7 @@ flowchart LR
     return new Promise((resolve) => {
       const reqId = "np_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
       const imgs = Array.isArray(opts.imagesBase64) ? opts.imagesBase64.filter(Boolean) : [];
-      const timeoutMs = imgs.length > 0 ? Math.max(18000, 12000 + imgs.length * 4500) : 4500;
+      const timeoutMs = imgs.length > 0 ? Math.max(18000, 12000 + imgs.length * 4500) : 12000;
       const timer = setTimeout(() => {
         nativePasteWaitersGlobal.delete(reqId);
         resolve({ ok: true, copied: true, pasted: false, hint: "已复制到剪贴板，可直接切到 Gemini 按 ⌘V" });

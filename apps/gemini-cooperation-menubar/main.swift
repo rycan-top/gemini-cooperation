@@ -89,6 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     private var cachedSidebarOutline: AXUIElement? = nil
     private var cachedComposerElement: AXUIElement? = nil
     private var activeUserActionCount: Int = 0
+    private var pasteInFlight: Bool = false
     private var cooperationToken: String = ""
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -948,11 +949,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         )
 
         let pasteStartTs = CFAbsoluteTimeGetCurrent()
-        let proceedWithPaste: (_ actualKey: String, _ actualTitle: String) -> Void = { [weak self] actualKey, actualTitle in
+        sidebarCacheLock.lock()
+        if pasteInFlight {
+            sidebarCacheLock.unlock()
+            logPaste("reqId=\(reqId) skipped pasteInFlight=true")
+            sendNativePasteResult(reqId: reqId, payload: [
+                "ok": true,
+                "copied": false,
+                "pasted": false,
+                "auto_sent": false,
+                "target_busy": true,
+                "hint": "上一条消息正在发送中，已自动排队稍后重试",
+            ])
+            return
+        }
+        pasteInFlight = true
+        activeUserActionCount += 1
+        sidebarCacheLock.unlock()
+
+        var pasteFinished = false
+        let finishPaste: ([String: Any]) -> Void = { [weak self] payload in
+            guard let self else { return }
+            self.sidebarCacheLock.lock()
+            let shouldRelease = !pasteFinished
+            pasteFinished = true
+            if shouldRelease {
+                self.pasteInFlight = false
+                self.activeUserActionCount = max(0, self.activeUserActionCount - 1)
+            }
+            self.sidebarCacheLock.unlock()
+            self.sendNativePasteResult(reqId: reqId, payload: payload)
+        }
+
+        let proceedWithPaste: (_ actualKey: String, _ actualTitle: String, _ alreadyCheckedBusy: Bool) -> Void = { [weak self] actualKey, actualTitle, alreadyCheckedBusy in
             guard let self else { return }
             let geminiBundleId = "com.google.GeminiMacOS"
             self.activateGeminiApp()
-            self.waitForFrontmost(bundleId: geminiBundleId, attemptsLeft: 40) { [weak self] becameFront in
+            self.waitForFrontmost(bundleId: geminiBundleId, attemptsLeft: 45) { [weak self] becameFront in
                 guard let self else { return }
                 let frontId = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "nil"
                 if !becameFront {
@@ -960,7 +993,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                     pb.clearContents()
                     if let firstImg = decodedImages.first { pb.writeObjects([firstImg]) }
                     if hasText { pb.setString(text, forType: .string) }
-                    self.sendNativePasteResult(reqId: reqId, payload: [
+                    finishPaste([
                         "ok": true,
                         "copied": true,
                         "pasted": false,
@@ -970,12 +1003,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                     return
                 }
 
-                // Final hard guard right before pasting: NEVER paste on top of unsent composer text or active generation!
-                if checkBusyAfterSwitch {
+                // Only run pre-paste busy guard if we haven't JUST verified idle right before activation
+                if checkBusyAfterSwitch && !alreadyCheckedBusy {
                     let preCheck = self.fastFocusedWindowBusyCheck()
                     if preCheck.busy || preCheck.composerHasText {
                         self.logPaste("reqId=\(reqId) aborted pre-paste busy=\(preCheck.busy) composerHasText=\(preCheck.composerHasText) label=\(preCheck.matchedLabel)")
-                        self.sendNativePasteResult(reqId: reqId, payload: [
+                        finishPaste([
                             "ok": true,
                             "copied": false,
                             "pasted": false,
@@ -998,7 +1031,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                         let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - pasteStartTs) * 1000)
                         if sentOk {
                             self.logPaste("sent ok autoSend=\(autoSend) focusedFast=\(focusedFast) imgs=\(decodedImages.count) textLen=\(text.count) waitedUploadMs=\(waitedUploadMs) elapsedMs=\(elapsedMs)")
-                            self.sendNativePasteResult(reqId: reqId, payload: [
+                            finishPaste([
                                 "ok": true,
                                 "copied": true,
                                 "pasted": true,
@@ -1011,7 +1044,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                             ])
                         } else {
                             self.logPaste("sent NOT_SUBMITTED composerStillHasText=\(composerStillHasText) textLen=\(text.count) elapsedMs=\(elapsedMs)")
-                            self.sendNativePasteResult(reqId: reqId, payload: [
+                            finishPaste([
                                 "ok": true,
                                 "copied": true,
                                 "pasted": false,
@@ -1024,7 +1057,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                                 "hint": "消息暂留在 Gemini 输入框未发出（可能正在回复中），已阻止下一条拼接",
                             ])
                         }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                             self.restorePasteboard(pb, snapshot: savedClipboard)
                         }
                     }
@@ -1034,16 +1067,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                             _ = self.focusGeminiComposerIfNeeded()
                         }
                         self.postKeyPress(keyCode: CGKeyCode(kVK_Return), flags: [])
-                        // Guaranteed fallback + post-send verification:
-                        // Check at 180ms if Return didn't submit; verify at 340ms that composer actually cleared!
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+                        // Ultra-fast 1-IPC submission check at 85ms: if cached composer is empty, return immediately!
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.085) { [weak self] in
                             guard let self else { return }
-                            let st1 = self.fastFocusedWindowBusyCheck()
-                            if st1.busy && !st1.composerHasText {
-                                reportOutcome(true, false)
-                                return
+                            self.sidebarCacheLock.lock()
+                            let cachedComp = self.cachedComposerElement
+                            self.sidebarCacheLock.unlock()
+                            if let comp = cachedComp {
+                                AXUIElementSetMessagingTimeout(comp, 0.12)
+                                var valRef: CFTypeRef?
+                                if AXUIElementCopyAttributeValue(comp, kAXValueAttribute as CFString, &valRef) == .success,
+                                   let rawVal = valRef as? String,
+                                   rawVal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    reportOutcome(true, false)
+                                    return
+                                }
                             }
-                            if !st1.busy && !st1.composerHasText {
+                            let st1 = self.fastFocusedWindowBusyCheck()
+                            if !st1.composerHasText {
                                 reportOutcome(true, false)
                                 return
                             }
@@ -1064,7 +1105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                                     self.logPaste("autoSend fallback AXPress sendBtn imgs=\(decodedImages.count)")
                                 }
                             }
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self] in
                                 guard let self else { return }
                                 let st2 = self.fastFocusedWindowBusyCheck()
                                 if st2.composerHasText {
@@ -1081,7 +1122,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
 
                 let triggerAfterPaste: () -> Void = {
                     if decodedImages.isEmpty || !autoSend {
-                        let returnDelay: TimeInterval = hasText ? 0.14 : 0.04
+                        let returnDelay: TimeInterval = hasText ? 0.045 : 0.02
                         DispatchQueue.main.asyncAfter(deadline: .now() + returnDelay) {
                             finishSend(nil, 0)
                         }
@@ -1095,7 +1136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                     }
                 }
 
-                let focusSettleDelay: TimeInterval = focusedFast ? 0.015 : 0.035
+                let focusSettleDelay: TimeInterval = focusedFast ? 0.005 : 0.015
                 DispatchQueue.main.asyncAfter(deadline: .now() + focusSettleDelay) {
                     self.pasteImagesSequentially(pb: pb, images: decodedImages, index: 0) {
                         if hasText {
@@ -1129,7 +1170,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                 self.switchToGeminiConversation(targetKey: "", targetTitle: "", targetConvId: "", createNewChat: true) { outcome in
                     let ok = outcome["switched"] as? Bool ?? false
                     if !ok {
-                        self.sendNativePasteResult(reqId: reqId, payload: [
+                        finishPaste([
                             "ok": true,
                             "copied": false,
                             "pasted": false,
@@ -1141,7 +1182,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                     let newKey = outcome["session_key"] as? String ?? "sess_default"
                     let newTitle = outcome["session_title"] as? String ?? "新会话"
                     DispatchQueue.main.async {
-                        proceedWithPaste(newKey, newTitle)
+                        proceedWithPaste(newKey, newTitle, true)
                     }
                 }
             }
@@ -1164,7 +1205,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                     let actualTitle = outcome["session_title"] as? String ?? targetSessionTitle
                     if !switched {
                         self.logPaste("reqId=\(reqId) switch failed targetKey=\(targetSessionKey) title=\(targetSessionTitle)")
-                        self.sendNativePasteResult(reqId: reqId, payload: [
+                        finishPaste([
                             "ok": true,
                             "copied": false,
                             "pasted": false,
@@ -1180,7 +1221,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                         let status = self.fastFocusedWindowBusyCheck()
                         if status.busy || status.composerHasText {
                             self.logPaste("reqId=\(reqId) target busy after switch key=\(actualKey) title=\(actualTitle) busy=\(status.busy) hasText=\(status.composerHasText) label=\(status.matchedLabel)")
-                            self.sendNativePasteResult(reqId: reqId, payload: [
+                            finishPaste([
                                 "ok": true,
                                 "copied": false,
                                 "pasted": false,
@@ -1196,7 +1237,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                         }
                     }
                     DispatchQueue.main.async {
-                        proceedWithPaste(actualKey, actualTitle)
+                        proceedWithPaste(actualKey, actualTitle, checkBusyAfterSwitch)
                     }
                 }
             }
@@ -1209,7 +1250,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             let liveInfo = self.fastFocusedWindowBusyCheck()
             if checkBusyAfterSwitch && (liveInfo.busy || liveInfo.composerHasText) {
                 self.logPaste("reqId=\(reqId) focused busy=\(liveInfo.busy) hasText=\(liveInfo.composerHasText) label=\(liveInfo.matchedLabel) key=\(liveInfo.sessionKey) title=\(liveInfo.sessionTitle)")
-                self.sendNativePasteResult(reqId: reqId, payload: [
+                finishPaste([
                     "ok": true,
                     "copied": false,
                     "pasted": false,
@@ -1226,7 +1267,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             DispatchQueue.main.async {
                 proceedWithPaste(
                     liveInfo.sessionKey.isEmpty ? "sess_default" : liveInfo.sessionKey,
-                    liveInfo.sessionTitle.isEmpty ? "默认会话" : liveInfo.sessionTitle
+                    liveInfo.sessionTitle.isEmpty ? "默认会话" : liveInfo.sessionTitle,
+                    checkBusyAfterSwitch
                 )
             }
         }
@@ -1259,13 +1301,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     /// Forward-order DFS targeting Gemini.app's composer region (nodes ~20-35, depth <= 8),
     /// immune to long 1000+ node chat histories that sit later in the AX tree!
     private func inspectComposerInWindow(_ win: AXUIElement) -> ComposerSnapshot {
+        AXUIElementSetMessagingTimeout(win, 0.2)
         var snap = ComposerSnapshot()
         var stack: [(AXUIElement, Int)] = [(win, 0)]
         var visited = 0
         var modelSelectorFrame: CGRect? = nil
         var composerButtons: [(el: AXUIElement, frame: CGRect, labels: [String], id: String, enabled: Bool)] = []
 
-        while !stack.isEmpty && visited < 150 {
+        while !stack.isEmpty && visited < 110 {
             let (el, depth) = stack.removeLast()
             visited += 1
             let role = axStringAttr(el, kAXRoleAttribute as String)
@@ -1284,8 +1327,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                         snap.busy = true
                         snap.matchedLabel = label
                     }
+                    // CRITICAL: exclude `tab_stop_*` (e.g. `tab_stop_model_selector`), whose name contains "stop"!
                     let idLow = id.lowercased()
-                    if idLow.contains("stop") || idLow == "cancel_button" {
+                    if !idLow.contains("tab_stop") &&
+                       (idLow == "cancel_button" || idLow == "stop_button" || idLow.contains("stop_generat") || idLow.contains("stop_stream") || idLow.contains("stop_response")) {
                         snap.busy = true
                         snap.matchedLabel = id
                     }
@@ -1348,17 +1393,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             }
         }
 
-        // Positional fallback for Gemini.app's square Stop (□) button immediately to the right of `tab_stop_model_selector`:
-        // When idle & empty that slot is `mic_button`; when idle & non-empty it's Send; when generating it becomes □ Stop!
+        // Positional fallback for Gemini.app's compact square Stop (□) button immediately to the right of `tab_stop_model_selector`
         if !snap.busy, let mf = modelSelectorFrame {
             for btn in composerButtons {
                 let sameRow = abs(btn.frame.midY - mf.midY) < 28
                 let toRight = btn.frame.minX >= mf.maxX - 4 && btn.frame.minX <= mf.maxX + 120
-                if sameRow && toRight && btn.enabled {
+                let isCompactIconBtn = btn.frame.width <= 46 && btn.frame.height <= 46
+                if sameRow && toRight && isCompactIconBtn && btn.enabled {
+                    let idLow = btn.id.lowercased()
                     let joined = btn.labels.joined(separator: " ").lowercased()
-                    let isMic = btn.id == "mic_button" || joined.contains("mic") || joined.contains("麦克风") || joined.contains("语音")
-                    let isSend = joined.contains("send") || joined.contains("submit") || joined.contains("发送") || joined.contains("提交")
-                    if !isMic && !isSend {
+                    let isKnownIdleBtn = idLow.contains("tab_stop")
+                        || btn.id == "mic_button"
+                        || joined.contains("mic") || joined.contains("麦克风") || joined.contains("语音")
+                        || joined.contains("send") || joined.contains("submit") || joined.contains("发送") || joined.contains("提交")
+                        || joined.contains("model") || joined.contains("模型")
+                        || joined.contains("tool") || joined.contains("工具")
+                    if !isKnownIdleBtn {
                         snap.busy = true
                         snap.matchedLabel = btn.labels.first(where: { !$0.isEmpty }) ?? "composer_stop_slot"
                         break
@@ -1565,6 +1615,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             }
         }
 
+        // Strategy -1 (INSTANT ~1ms): Already on the target conversation -> zero switch overhead!
+        let curActive = currentFocusedGeminiTitleAndKey()
+        if (!targetKey.isEmpty && curActive.key == targetKey) ||
+           (!targetTitle.isEmpty && titlesMatch(curActive.title, targetTitle)) {
+            let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - t0) * 1000)
+            logPaste("verifiedSwitch matched=true method=already_active title=\(curActive.title) elapsedMs=\(elapsedMs)")
+            completion([
+                "switched": true,
+                "method": "already_active",
+                "elapsed_ms": elapsedMs,
+                "session_key": curActive.key.isEmpty ? targetKey : curActive.key,
+                "session_title": curActive.title.isEmpty ? targetTitle : curActive.title,
+            ])
+            return
+        }
+
         // Strategy 0 (ULTRA-FAST ~3-8ms): Direct cached AXButton press — no activation wait, no tree walk!
         if tryPressCachedSidebarButton(targetConvId: targetConvId, targetKey: targetKey) {
             finishAfterPress("ax_cache")
@@ -1625,7 +1691,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             completion(matched, cur.key, cur.title)
             return
         }
-        DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + 0.025) { [weak self] in
+        DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + 0.015) { [weak self] in
             self?.waitForWindowMatch(targetKey: targetKey, targetTitle: targetTitle, targetConvId: targetConvId, attemptsLeft: attemptsLeft - 1, completion: completion)
         }
     }
@@ -2046,7 +2112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     }
 
     private func findGeminiSettingsWindow(_ appEl: AXUIElement) -> AXUIElement? {
-        let (focused, all) = getGeminiWindows(appEl)
+        let (focused, all) = getGeminiWindows(appEl, includeDialogs: true)
         // Prefer AXDialog windows first (Gemini.app Settings is an AXDialog, never an AXStandardWindow chat)
         for w in all {
             if axStringAttr(w, kAXSubroleAttribute as String) == "AXDialog" && isGeminiSettingsWindow(w) {
@@ -2683,7 +2749,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                     }
 
                     guard let sWin = settingsWin else {
-                        let (_, allWins) = self.getGeminiWindows(appEl)
+                        let (_, allWins) = self.getGeminiWindows(appEl, includeDialogs: true)
                         let titles = allWins.map { self.axStringAttr($0, kAXTitleAttribute as String) }.joined(separator: ", ")
                         self.logPaste("syncGeminiQuota settingsWindowNotFound wins=[\(titles)]")
                         finishAndRestore(["ok": false, "hint": "未找到 Gemini.app 设置窗口，请确认 Gemini.app 已登录"])
@@ -2948,7 +3014,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             completion(false)
             return
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.015) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.008) { [weak self] in
             self?.waitForFrontmost(bundleId: bundleId, attemptsLeft: attemptsLeft - 1, completion: completion)
         }
     }
@@ -3102,28 +3168,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         return (false, "")
     }
 
-    private func getGeminiWindows(_ appEl: AXUIElement) -> (focused: AXUIElement?, all: [AXUIElement]) {
+    private func isFastNonChatDialogWindow(_ win: AXUIElement) -> Bool {
+        let subrole = axStringAttr(win, kAXSubroleAttribute as String)
+        if subrole == "AXDialog" { return true }
+        let lower = axStringAttr(win, kAXTitleAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let dialogTitles: Set<String> = [
+            "设置", "偏好设置", "用量限额", "用量", "常规", "外观", "快捷键",
+            "扩展程序", "权限", "关于", "调试",
+            "settings", "preferences", "usage limits", "usage",
+        ]
+        return dialogTitles.contains(lower)
+    }
+
+    private func getGeminiWindows(_ appEl: AXUIElement, includeDialogs: Bool = false) -> (focused: AXUIElement?, all: [AXUIElement]) {
+        AXUIElementSetMessagingTimeout(appEl, 0.25)
         var focused: AXUIElement? = nil
         var focusedWin: CFTypeRef?
         if AXUIElementCopyAttributeValue(appEl, kAXFocusedWindowAttribute as CFString, &focusedWin) == .success,
            let w = focusedWin {
-            focused = (w as! AXUIElement)
+            let el = (w as! AXUIElement)
+            if includeDialogs || !isFastNonChatDialogWindow(el) {
+                focused = el
+            }
         }
         if focused == nil {
             var mainWin: CFTypeRef?
             if AXUIElementCopyAttributeValue(appEl, kAXMainWindowAttribute as CFString, &mainWin) == .success,
                let w = mainWin {
-                focused = (w as! AXUIElement)
+                let el = (w as! AXUIElement)
+                if includeDialogs || !isFastNonChatDialogWindow(el) {
+                    focused = el
+                }
             }
         }
         var all: [AXUIElement] = []
         var allWins: CFTypeRef?
         if AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute as CFString, &allWins) == .success,
            let arr = allWins as? [AXUIElement] {
-            all = arr
+            if includeDialogs {
+                all = arr
+            } else {
+                let chatWins = arr.filter { !isFastNonChatDialogWindow($0) }
+                let visibleChatWins = chatWins.filter { !axBoolAttr($0, kAXMinimizedAttribute as String, defaultValue: false) }
+                all = visibleChatWins.isEmpty ? chatWins : visibleChatWins
+            }
         }
         if all.isEmpty, let f = focused {
             all = [f]
+        }
+        if focused == nil {
+            focused = all.first
         }
         return (focused, all)
     }
