@@ -2078,7 +2078,7 @@ function renderCooperationHtml(token) {
       <button class="tab-btn" data-tab="queue" role="tab">队列<span id="queuePendingBadge" class="tab-count-badge"></span></button>
       <button class="tab-btn" data-tab="changes" role="tab">变更<span id="changesCountBadge" class="tab-count-badge"></span></button>
       <button class="tab-btn" data-tab="preview" role="tab">预览</button>
-      <button class="tab-btn" data-tab="mcp" role="tab">MCP<span id="mcpPendingBadge" class="tab-count-badge"></span></button>
+      <button class="tab-btn" data-tab="mcp" role="tab" style="display:none;">MCP<span id="mcpPendingBadge" class="tab-count-badge"></span></button>
     </div>
   </div>
   <div class="header-right">
@@ -2621,6 +2621,34 @@ flowchart LR
     </div>
   </div>
 
+  <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;padding-right:4px;">
+    <span>Mac MCP 扩展能力（可选）</span>
+    <span id="mcpFeatureStateBadge" class="tag-quiet">已关闭</span>
+  </div>
+  <div class="settings-group">
+    <div class="settings-row">
+      <div class="settings-row-info">
+        <div class="settings-row-label">启用 Mac MCP Server 扩展</div>
+        <div class="settings-row-desc">开启后显示「MCP」标签页；本地仅限「任务」模式使用，远程网络需先配置公网 HTTPS 域名。</div>
+      </div>
+      <div class="settings-row-actions">
+        <label class="hig-switch" aria-label="启用 Mac MCP Server 扩展">
+          <input id="chkMcpFeatureEnabled" type="checkbox" />
+          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+        </label>
+      </div>
+    </div>
+    <div class="settings-row">
+      <div class="settings-row-info">
+        <div class="settings-row-label">接入说明与 AI 配置提示词</div>
+        <div class="settings-row-desc">查看本地任务模式限制、远程 HTTPS 域名配置步骤，并一键复制提示词发给 AI 执行。</div>
+      </div>
+      <div class="settings-row-actions">
+        <button id="btnOpenMcpGuide" class="btn xs" type="button">查看提示词</button>
+      </div>
+    </div>
+  </div>
+
   <div class="settings-group-title">外观与视图</div>
   <div class="settings-group">
     <div class="settings-row">
@@ -2774,6 +2802,33 @@ flowchart LR
   <div style="display:flex;justify-content:flex-end;gap:8px;">
     <button type="button" class="btn" onclick="document.getElementById('handoffDialog').close()">取消</button>
     <button type="button" id="btnExecuteHandoff" class="btn primary">确认写入 HANDOFF 并移交</button>
+  </div>
+</dialog>
+
+<!-- MCP ENABLE REMINDER & AI PROMPTS DIALOG -->
+<dialog id="mcpEnableGuideDialog">
+  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+    <h3 id="mcpGuideDialogTitle" style="margin:0;">开启 Mac MCP 扩展能力 · 使用须知</h3>
+    <button type="button" id="btnCloseMcpGuideTop" class="btn xs">关闭</button>
+  </div>
+
+  <div class="mcp-guide-notices">
+    <div class="mcp-guide-notice warn">
+      <div class="mcp-guide-notice-title">1. 本地使用限制：仅在「任务（Task）」模式中生效</div>
+      <div>在本地 Gemini 桌面端中，自定义 MCP 连接器<strong>仅在「任务」模式下</strong>才会调用本机文件读写、终端与桌面操控工具，普通「对话（Chat）」模式不会自动触发；建议配合工作区白名单（<code>MAC_MCP_ALLOWED_DIRS</code>）与首次写操作 6 位 PIN 门禁使用。</div>
+    </div>
+    <div class="mcp-guide-notice">
+      <div class="mcp-guide-notice-title">2. 远程网络使用前置：需先配置公网 HTTPS 域名 / 隧道</div>
+      <div>若需通过网页版 <code>gemini.google.com</code> 或外部网络访问本机 MCP，<strong>必须先配置公网 HTTPS 域名</strong>（如 ngrok 固定域名、Cloudflare Tunnel 或 Tailscale Funnel）并以双端口 OAuth 模式启动（<code>:3847</code> 对外 MCP，<code>:3848</code> 本地协作界面物理隔离绝不暴露公网）。</div>
+    </div>
+  </div>
+
+  <div class="settings-group-title" style="margin-bottom:6px;">可直接复制发给 AI 的配置与排查提示词</div>
+  <div id="mcpGuidePromptsList" class="mcp-guide-prompts"></div>
+
+  <div style="display:flex;justify-content:flex-end;gap:8px;">
+    <button type="button" id="btnCancelMcpEnable" class="btn">暂不开启</button>
+    <button type="button" id="btnConfirmMcpEnable" class="btn primary">确认开启 MCP 能力</button>
   </div>
 </dialog>
 
@@ -6781,6 +6836,163 @@ flowchart LR
     if (mcpText) mcpText.textContent = sseConnected ? "MCP 实时在线" : "重连中…";
   }
 
+  const MCP_AI_GUIDE_PROMPTS = [
+    {
+      id: "local_task",
+      title: "1. 本地 Gemini「任务（Task）」模式接入提示词",
+      text: "请帮我为本地 Gemini 桌面端配置 mac-mcp-server（stdio 模式）：\\n1. 仅在 Gemini 的「任务（Task）」模式下调用本地 MCP 工具（对话模式不会触发）；\\n2. 将 MAC_MCP_ALLOWED_DIRS 限制在我的开发工作区目录；\\n3. 帮我生成对应的 MCP JSON 配置并验证连接状态。",
+    },
+    {
+      id: "remote_https",
+      title: "2. 远程网络 / 公网 HTTPS 域名（OAuth）配置提示词",
+      text: "我需要在网页版 gemini.google.com 或远程网络中使用本机 Mac MCP Server，请按双端口隔离架构帮我配置：\\n1. 先帮我配置并启动公网 HTTPS 域名隧道（ngrok 固定域名 / Cloudflare Tunnel / Tailscale Funnel），将公网 HTTPS 流量转发到 127.0.0.1:3847；\\n2. 确认本机协作面板（127.0.0.1:3848）物理隔离绝不暴露公网；\\n3. 指导我在连接器中填写 https://<我的公网域名>/mcp 并完成 OAuth 授权。",
+    },
+    {
+      id: "security_pin",
+      title: "3. 工作区白名单与首次写操作 PIN 门禁检查提示词",
+      text: "请调用 mac_mcp_doctor 检查当前 Mac MCP Server 的工作区允许目录（MAC_MCP_ALLOWED_DIRS）、工具权限档位（MAC_MCP_TOOL_PROFILE）以及首次写操作 6 位本地 PIN 门禁状态，确保安全边界已生效。",
+    },
+  ];
+
+  let mcpFeatureEnabled = false;
+
+  function applyMcpFeatureUi(enabled) {
+    mcpFeatureEnabled = Boolean(enabled);
+    const mcpTabBtn = document.querySelector('.tab-btn[data-tab="mcp"]');
+    if (mcpTabBtn) {
+      mcpTabBtn.style.display = mcpFeatureEnabled ? "" : "none";
+    }
+    const chk = document.getElementById("chkMcpFeatureEnabled");
+    if (chk) chk.checked = mcpFeatureEnabled;
+    const badge = document.getElementById("mcpFeatureStateBadge");
+    if (badge) {
+      badge.textContent = mcpFeatureEnabled ? "已开启" : "已关闭";
+      badge.style.color = mcpFeatureEnabled ? "var(--ok)" : "";
+    }
+    if (!mcpFeatureEnabled && document.getElementById("view-mcp")?.classList.contains("active")) {
+      document.querySelector('.tab-btn[data-tab="quota"]')?.click();
+    }
+  }
+
+  async function syncMcpFeatureSetting() {
+    try {
+      const settings = await api("/api/cooperation/settings");
+      applyMcpFeatureUi(Boolean(settings?.mcp_enabled));
+    } catch {}
+  }
+
+  async function saveMcpFeatureEnabled(enabled) {
+    try {
+      const res = await api("/api/cooperation/settings", {
+        method: "POST",
+        body: JSON.stringify({ mcp_enabled: Boolean(enabled) }),
+      });
+      const nextOn = Boolean(res?.settings?.mcp_enabled);
+      applyMcpFeatureUi(nextOn);
+      toast(nextOn ? "✓ 已开启 Mac MCP 扩展能力，顶部已显示 MCP 标签页" : "✓ 已关闭 Mac MCP 扩展能力，MCP 标签页已隐藏");
+    } catch (err) {
+      applyMcpFeatureUi(mcpFeatureEnabled);
+      toast("保存 MCP 开关失败：" + (err?.message || err));
+    }
+  }
+
+  function renderMcpGuidePrompts() {
+    const listEl = document.getElementById("mcpGuidePromptsList");
+    if (!listEl) return;
+    listEl.innerHTML = MCP_AI_GUIDE_PROMPTS.map((item, idx) =>
+      '<div class="mcp-guide-prompt-card">' +
+        '<div class="mcp-guide-prompt-head">' +
+          '<span class="mcp-guide-prompt-title">' + esc(item.title) + '</span>' +
+          '<div style="display:flex;align-items:center;gap:5px;">' +
+            '<button type="button" class="btn xs" data-mcp-copy-prompt="' + idx + '">复制提示词</button>' +
+            '<button type="button" class="btn xs primary" data-mcp-queue-prompt="' + idx + '">填入队列</button>' +
+          '</div>' +
+        '</div>' +
+        '<pre class="mcp-guide-prompt-text">' + esc(item.text) + '</pre>' +
+      '</div>'
+    ).join("");
+
+    listEl.querySelectorAll("[data-mcp-copy-prompt]").forEach((btn) => {
+      btn.onclick = async () => {
+        const item = MCP_AI_GUIDE_PROMPTS[Number(btn.dataset.mcpCopyPrompt)];
+        if (!item) return;
+        await copyText(item.text);
+        toast("已复制 AI 配置提示词");
+      };
+    });
+
+    listEl.querySelectorAll("[data-mcp-queue-prompt]").forEach((btn) => {
+      btn.onclick = () => {
+        const item = MCP_AI_GUIDE_PROMPTS[Number(btn.dataset.mcpQueuePrompt)];
+        if (!item) return;
+        document.getElementById("mcpEnableGuideDialog")?.close();
+        document.getElementById("syncDialog")?.close();
+        const queueTabBtn = document.querySelector('.tab-btn[data-tab="queue"]');
+        if (queueTabBtn) queueTabBtn.click();
+        const input = document.getElementById("queueInput");
+        if (input) {
+          input.value = item.text;
+          input.focus();
+        }
+        toast("已填入发送框，可直接发送给 AI");
+      };
+    });
+  }
+
+  function openMcpEnableGuideModal({ confirmMode = true } = {}) {
+    const dlg = document.getElementById("mcpEnableGuideDialog");
+    if (!dlg) return;
+    renderMcpGuidePrompts();
+    const titleEl = document.getElementById("mcpGuideDialogTitle");
+    if (titleEl) {
+      titleEl.textContent = confirmMode ? "开启 Mac MCP 扩展能力 · 使用须知" : "Mac MCP 接入说明与 AI 配置提示词";
+    }
+    const cancelBtn = document.getElementById("btnCancelMcpEnable");
+    const confirmBtn = document.getElementById("btnConfirmMcpEnable");
+    if (cancelBtn) cancelBtn.style.display = confirmMode ? "" : "none";
+    if (confirmBtn) {
+      confirmBtn.textContent = confirmMode ? "确认开启 MCP 能力" : (mcpFeatureEnabled ? "完成" : "开启 MCP 能力");
+      confirmBtn.dataset.mode = confirmMode ? "confirm" : (mcpFeatureEnabled ? "close" : "confirm");
+    }
+    dlg.showModal();
+  }
+
+  const chkMcpFeature = document.getElementById("chkMcpFeatureEnabled");
+  if (chkMcpFeature) {
+    chkMcpFeature.addEventListener("change", () => {
+      const wantEnable = Boolean(chkMcpFeature.checked);
+      if (wantEnable) {
+        // Revert visual toggle until user confirms in the reminder dialog
+        chkMcpFeature.checked = false;
+        openMcpEnableGuideModal({ confirmMode: true });
+      } else {
+        saveMcpFeatureEnabled(false);
+      }
+    });
+  }
+
+  document.getElementById("btnOpenMcpGuide")?.addEventListener("click", () => {
+    openMcpEnableGuideModal({ confirmMode: false });
+  });
+
+  document.getElementById("btnCloseMcpGuideTop")?.addEventListener("click", () => {
+    document.getElementById("mcpEnableGuideDialog")?.close();
+    applyMcpFeatureUi(mcpFeatureEnabled);
+  });
+
+  document.getElementById("btnCancelMcpEnable")?.addEventListener("click", () => {
+    document.getElementById("mcpEnableGuideDialog")?.close();
+    applyMcpFeatureUi(mcpFeatureEnabled);
+  });
+
+  document.getElementById("btnConfirmMcpEnable")?.addEventListener("click", async (e) => {
+    const mode = e.currentTarget?.dataset?.mode || "confirm";
+    document.getElementById("mcpEnableGuideDialog")?.close();
+    if (mode === "confirm") {
+      await saveMcpFeatureEnabled(true);
+    }
+  });
+
   async function refreshSyncAndSettings() {
     updateLiveSyncUi(sseConnected);
     try {
@@ -6788,6 +7000,7 @@ flowchart LR
         api("/api/cooperation/sync/status"),
         api("/api/cooperation/settings"),
       ]);
+      applyMcpFeatureUi(Boolean(settings.mcp_enabled));
       const gitUrl = info.git_repo_url || info.github_repo_url || "";
       const isGitMode = info.mode === "github" || info.mode === "gitee";
       const providerLabel = info.mode === "gitee" ? "Gitee" : "GitHub";
@@ -8684,7 +8897,10 @@ flowchart LR
       sseHadConnectedOnce = true;
       sseWasDisconnected = false;
     };
-    es.addEventListener("change", () => loadState());
+    es.addEventListener("change", () => {
+      loadState();
+      syncMcpFeatureSetting();
+    });
     es.addEventListener("quota_updated", () => {
       refreshQuotaPill(false);
     });
@@ -8777,6 +8993,7 @@ flowchart LR
   //   (1) Chrome extension extensions/gemini-web-bridge background sync (/api/cooperation/quota/web-sync), or
   //   (2) Passive zero-focus AXPress when Gemini.app's Usage window is already open/minimized in background.
   loadState();
+  syncMcpFeatureSetting();
   connectSse();
   refreshQuotaPill();
   setTimeout(() => { getDispatchBusyState({ includeSidebar: true }).catch(() => {}); }, 1200);
@@ -9119,6 +9336,7 @@ export async function handleCooperationRequest(req, res, pathname, url) {
       const body = await readJsonBody(req);
       if (body.export_dir !== undefined) setSetting("export_dir", body.export_dir);
       if (body.sync_path !== undefined) setSetting("sync_path", body.sync_path);
+      if (body.mcp_enabled !== undefined) setSetting("mcp_enabled", body.mcp_enabled ? "1" : "0");
       sendJson(res, 200, { ok: true, settings: getAllSettings() });
       return true;
     }

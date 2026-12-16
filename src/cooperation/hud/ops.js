@@ -449,6 +449,8 @@
       chkSkip.checked = skipFront;
       chkSkip.disabled = !notifyOn;
     }
+    const wrapSkip = document.getElementById("wrapReplyNotifySkipFront");
+    if (wrapSkip) wrapSkip.classList.toggle("is-disabled", !notifyOn);
     try {
       window.webkit?.messageHandlers?.setReplyNotifyConfig?.postMessage({
         enabled: notifyOn,

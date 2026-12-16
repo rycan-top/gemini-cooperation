@@ -1460,6 +1460,7 @@ export function getAllSettings() {
     effective_export_dir: getDefaultExportDir(),
     sync_path: map.sync_path || "",
     effective_sync_path: getDefaultSyncPath(),
+    mcp_enabled: map.mcp_enabled === "1",
   };
 }
 

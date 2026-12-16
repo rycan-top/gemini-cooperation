@@ -1,6 +1,7 @@
 import ApplicationServices
 import Carbon
 import Cocoa
+import ServiceManagement
 import UserNotifications
 import WebKit
 
@@ -71,11 +72,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     private var hudBannerAction: (() -> Void)?
     private var pinMenuItem: NSMenuItem!
     private var notifyMenuItem: NSMenuItem!
+    private var dockMenuItem: NSMenuItem!
+    private var launchAtLoginMenuItem: NSMenuItem!
     private var cooperationURL = makeCooperationURL()
     private let fallbackCooperationURL = makeCooperationURL(
         portOverride: ProcessInfo.processInfo.environment["MAC_MCP_PORT"] ?? "3847"
     )
     private var didFallbackToMainPort = false
+
+    // Embedded standalone Node.js server lifecycle state
+    private var embeddedServerProcess: Process?
+    private var embeddedServerLogHandle: FileHandle?
+    private var serverMode: String = "cooperation"
+    private var isEmbeddedServerOwned: Bool = false
+    private var serverStatusText: String = "正在检测本地服务..."
+    private var serverRestartAttempts: Int = 0
+    private var isTerminatingApp: Bool = false
+    private var showDockIcon: Bool = false
+    private var serverReadyLoaded: Bool = false
+    private var retryLoadTimer: Timer?
 
     // Background reply-completion monitor state
     private let monitorQueue = DispatchQueue(label: "local.macmcp.gemini-cooperation.monitor", qos: .utility)
@@ -174,7 +189,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.accessory)
+        showDockIcon = UserDefaults.standard.bool(forKey: "showDockIcon")
+        NSApp.setActivationPolicy(showDockIcon ? .regular : .accessory)
+        if let savedMode = UserDefaults.standard.string(forKey: "cooperationServerMode"),
+           savedMode == "mcp" || savedMode == "cooperation" {
+            serverMode = savedMode
+        }
         if UserDefaults.standard.object(forKey: "replyNotifyEnabled") != nil {
             replyNotifyEnabled = UserDefaults.standard.bool(forKey: "replyNotifyEnabled")
         }
@@ -190,9 +210,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         setupFloatingPanel()
         registerGlobalHotKeys()
         startReplyCompletionMonitor()
+        bootstrapServerAndLoadUI()
         if !CommandLine.arguments.contains("--background") {
             showPanel()
         }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        isTerminatingApp = true
+        retryLoadTimer?.invalidate()
+        monitorTimer?.invalidate()
+        quotaPassiveTimer?.invalidate()
+        stopEmbeddedServer()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -211,6 +240,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
 
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu()
+        let aboutItem = NSMenuItem(title: "关于 Gemini Cooperation", action: #selector(showAboutPanel), keyEquivalent: "")
+        aboutItem.target = self
+        appMenu.addItem(aboutItem)
+        appMenu.addItem(NSMenuItem.separator())
+        let toggleWinItem = NSMenuItem(title: "显示 / 隐藏主窗口", action: #selector(togglePanel), keyEquivalent: "")
+        toggleWinItem.target = self
+        appMenu.addItem(toggleWinItem)
+        appMenu.addItem(NSMenuItem.separator())
         appMenu.addItem(withTitle: "退出 Gemini Cooperation", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appMenuItem.submenu = appMenu
         mainMenu.addItem(appMenuItem)
@@ -231,7 +268,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
 
         let windowMenuItem = NSMenuItem()
         let windowMenu = NSMenu(title: "窗口")
-        windowMenu.addItem(withTitle: "隐藏浮窗", action: #selector(togglePanel), keyEquivalent: "w")
+        windowMenu.addItem(withTitle: "隐藏窗口", action: #selector(togglePanel), keyEquivalent: "w")
         windowMenuItem.submenu = windowMenu
         mainMenu.addItem(windowMenuItem)
 
@@ -259,10 +296,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         notifyMenuItem = NSMenuItem(title: "回复完成时系统通知", action: #selector(toggleReplyNotify), keyEquivalent: "")
         notifyMenuItem.target = self
         notifyMenuItem.state = replyNotifyEnabled ? .on : .off
+
+        dockMenuItem = NSMenuItem(title: "在 Dock 中显示图标", action: #selector(toggleDockIcon), keyEquivalent: "")
+        dockMenuItem.target = self
+        dockMenuItem.state = showDockIcon ? .on : .off
+
+        launchAtLoginMenuItem = NSMenuItem(title: "开机自动启动", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
+        launchAtLoginMenuItem.target = self
+        launchAtLoginMenuItem.state = isLaunchAtLoginEnabled() ? .on : .off
     }
 
     private func buildContextMenu() -> NSMenu {
         let menu = NSMenu()
+
+        let statusInfoItem = NSMenuItem(title: "● \(serverStatusText)", action: nil, keyEquivalent: "")
+        statusInfoItem.isEnabled = false
+        menu.addItem(statusInfoItem)
+        menu.addItem(NSMenuItem.separator())
+
         let toggleItem = NSMenuItem(title: "显示 / 隐藏浮窗 (⌘⇧G)", action: #selector(togglePanel), keyEquivalent: "")
         toggleItem.target = self
         menu.addItem(toggleItem)
@@ -282,6 +333,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         menu.addItem(NSMenuItem.separator())
         menu.addItem(pinMenuItem)
         menu.addItem(notifyMenuItem)
+        dockMenuItem.state = showDockIcon ? .on : .off
+        menu.addItem(dockMenuItem)
+        launchAtLoginMenuItem.state = isLaunchAtLoginEnabled() ? .on : .off
+        menu.addItem(launchAtLoginMenuItem)
+
+        // Server runtime mode submenu
+        let modeMenuItem = NSMenuItem(title: "协作引擎运行模式", action: nil, keyEquivalent: "")
+        let modeSubmenu = NSMenu()
+        let coopOnlyItem = NSMenuItem(title: "纯协作模式（仅本机 :3848）", action: #selector(selectCooperationOnlyMode), keyEquivalent: "")
+        coopOnlyItem.target = self
+        coopOnlyItem.state = (serverMode == "cooperation") ? .on : .off
+        modeSubmenu.addItem(coopOnlyItem)
+
+        let mcpModeItem = NSMenuItem(title: "完整协作 + Mac MCP（:3847 + :3848）", action: #selector(selectMcpMode), keyEquivalent: "")
+        mcpModeItem.target = self
+        mcpModeItem.state = (serverMode == "mcp") ? .on : .off
+        modeSubmenu.addItem(mcpModeItem)
+
+        if hasEmbeddedServerRuntime() {
+            modeSubmenu.addItem(NSMenuItem.separator())
+            let restartSrvItem = NSMenuItem(title: "重启内置协作引擎", action: #selector(restartEmbeddedServerAction), keyEquivalent: "")
+            restartSrvItem.target = self
+            modeSubmenu.addItem(restartSrvItem)
+        }
+        modeMenuItem.submenu = modeSubmenu
+        menu.addItem(modeMenuItem)
+
+        menu.addItem(NSMenuItem.separator())
 
         let reloadItem = NSMenuItem(title: "刷新页面", action: #selector(reloadWebView), keyEquivalent: "r")
         reloadItem.target = self
@@ -291,11 +370,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         openBrowserItem.target = self
         menu.addItem(openBrowserItem)
 
+        let openDataItem = NSMenuItem(title: "打开数据与配置目录 (~/.gemini-cooperation)", action: #selector(openDataDirectory), keyEquivalent: "")
+        openDataItem.target = self
+        menu.addItem(openDataItem)
+
+        let openLogItem = NSMenuItem(title: "查看内置服务日志", action: #selector(openServerLogFile), keyEquivalent: "")
+        openLogItem.target = self
+        menu.addItem(openLogItem)
+
         let axItem = NSMenuItem(title: "辅助功能权限设置...", action: #selector(openAccessibilitySettings), keyEquivalent: "")
         axItem.target = self
         menu.addItem(axItem)
 
         menu.addItem(NSMenuItem.separator())
+
+        let aboutMenuItem = NSMenuItem(title: "关于 Gemini Cooperation", action: #selector(showAboutPanel), keyEquivalent: "")
+        aboutMenuItem.target = self
+        menu.addItem(aboutMenuItem)
 
         let quitItem = NSMenuItem(title: "退出 Gemini Cooperation", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
@@ -402,7 +493,346 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         }
 
         panel.contentView?.addSubview(webView)
-        webView.load(URLRequest(url: cooperationURL))
+        webView.loadHTMLString(renderBootLoadingHTML(subtitle: "正在唤醒本地协作引擎…"), baseURL: nil)
+    }
+
+    // MARK: - Standalone Embedded Server & Native App Lifecycle
+    private func embeddedNodeURL() -> URL {
+        return Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/node")
+    }
+
+    private func embeddedServerEntryURL() -> URL {
+        return Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/server/src/index.js")
+    }
+
+    private func embeddedServerRootURL() -> URL {
+        return Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/server")
+    }
+
+    private func hasEmbeddedServerRuntime() -> Bool {
+        let fm = FileManager.default
+        return fm.isExecutableFile(atPath: embeddedNodeURL().path) &&
+               fm.fileExists(atPath: embeddedServerEntryURL().path)
+    }
+
+    private func userDataDirectoryURL() -> URL {
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini-cooperation", isDirectory: true)
+    }
+
+    private func appServerLogURL() -> URL {
+        return userDataDirectoryURL().appendingPathComponent("logs/app-server.log")
+    }
+
+    private func ensureUserDataSetup() {
+        let fm = FileManager.default
+        let dataDir = userDataDirectoryURL()
+        let logsDir = dataDir.appendingPathComponent("logs", isDirectory: true)
+        try? fm.createDirectory(at: logsDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let userEnv = dataDir.appendingPathComponent(".env")
+        let exampleEnv = embeddedServerRootURL().appendingPathComponent(".env.example")
+        if !fm.fileExists(atPath: userEnv.path), fm.fileExists(atPath: exampleEnv.path) {
+            try? fm.copyItem(at: exampleEnv, to: userEnv)
+        }
+    }
+
+    private func renderBootLoadingHTML(subtitle: String, showRetry: Bool = false) -> String {
+        let isDark = (UserDefaults.standard.string(forKey: "cooperationWindowTheme") ?? "light") == "dark"
+        let isSong = (UserDefaults.standard.string(forKey: "cooperationWindowStyle") ?? "song") != "ink"
+        let bg = isDark ? (isSong ? "#1B1C15" : "#0A0A0A") : (isSong ? "#F7F5EA" : "#F4EFE2")
+        let fg = isDark ? "#ECE7D8" : "#1F2320"
+        let muted = isDark ? "rgba(236,231,216,0.62)" : "rgba(31,35,32,0.58)"
+        let accent = isSong ? "#9E7B2F" : "#B83B2A"
+        let retryBtn = showRetry
+            ? "<button onclick=\"location.href='http://127.0.0.1:3848/cooperation'\" style=\"margin-top:16px;padding:7px 18px;border-radius:8px;border:1px solid \(accent);background:transparent;color:\(fg);font-size:13px;cursor:pointer;\">重新连接</button>"
+            : ""
+        return """
+        <!doctype html>
+        <html lang="zh-CN">
+        <head><meta charset="utf-8"><title>Gemini Cooperation</title></head>
+        <body style="margin:0;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;background:\(bg);color:\(fg);font-family:-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif;-webkit-user-select:none;">
+          <div style="width:10px;height:10px;border-radius:50%;background:\(accent);margin-bottom:14px;box-shadow:0 0 12px \(accent);"></div>
+          <div style="font-size:15px;font-weight:500;letter-spacing:0.5px;">Gemini 协作</div>
+          <div style="margin-top:6px;font-size:12.5px;color:\(muted);">\(subtitle)</div>
+          \(retryBtn)
+        </body>
+        </html>
+        """
+    }
+
+    private func probeHealth(port: Int, completion: @escaping (Bool) -> Void) {
+        guard let url = URL(string: "http://127.0.0.1:\(port)/health") else {
+            completion(false)
+            return
+        }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 0.45)
+        req.httpMethod = "GET"
+        URLSession.shared.dataTask(with: req) { _, response, error in
+            if error == nil, let http = response as? HTTPURLResponse, http.statusCode == 200 {
+                completion(true)
+            } else {
+                completion(false)
+            }
+        }.resume()
+    }
+
+    private func bootstrapServerAndLoadUI() {
+        let primaryPort = Int(cooperationURL.port ?? 3848)
+        let fallbackPort = Int(fallbackCooperationURL.port ?? 3847)
+
+        probeHealth(port: primaryPort) { [weak self] primaryAlive in
+            guard let self else { return }
+            if primaryAlive {
+                DispatchQueue.main.async {
+                    self.isEmbeddedServerOwned = false
+                    self.serverStatusText = "外部服务已连接 (:\(primaryPort))"
+                    self.serverReadyLoaded = true
+                    self.webView.load(URLRequest(url: self.cooperationURL))
+                }
+                return
+            }
+
+            self.probeHealth(port: fallbackPort) { [weak self] fallbackAlive in
+                guard let self else { return }
+                if fallbackAlive && fallbackPort != primaryPort {
+                    DispatchQueue.main.async {
+                        self.isEmbeddedServerOwned = false
+                        self.didFallbackToMainPort = true
+                        self.cooperationURL = self.fallbackCooperationURL
+                        self.serverStatusText = "外部服务已连接 (:\(fallbackPort))"
+                        self.serverReadyLoaded = true
+                        self.webView.load(URLRequest(url: self.cooperationURL))
+                    }
+                    return
+                }
+
+                DispatchQueue.main.async {
+                    if self.hasEmbeddedServerRuntime() {
+                        self.serverRestartAttempts = 0
+                        self.startEmbeddedServer()
+                        self.pollUntilServerReady(attemptsRemaining: 55)
+                    } else {
+                        self.serverStatusText = "未检测到本地服务 (:\(primaryPort))"
+                        self.webView.loadHTMLString(
+                            self.renderBootLoadingHTML(
+                                subtitle: "未检测到运行中的本地服务（端口 \(primaryPort)），请先启动后台服务或使用完整版 App 包。",
+                                showRetry: true
+                            ),
+                            baseURL: nil
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private func startEmbeddedServer() {
+        guard hasEmbeddedServerRuntime() else { return }
+        stopEmbeddedServer()
+        ensureUserDataSetup()
+
+        let logURL = appServerLogURL()
+        if !FileManager.default.fileExists(atPath: logURL.path) {
+            FileManager.default.createFile(atPath: logURL.path, contents: nil)
+        }
+        let logHandle = try? FileHandle(forWritingTo: logURL)
+        logHandle?.seekToEndOfFile()
+        embeddedServerLogHandle = logHandle
+
+        let proc = Process()
+        proc.executableURL = embeddedNodeURL()
+        proc.currentDirectoryURL = userDataDirectoryURL()
+
+        let entryPath = embeddedServerEntryURL().path
+        if serverMode == "mcp" {
+            proc.arguments = [entryPath, "--oauth", "--port", "3847", "--local-port", "3848"]
+        } else {
+            proc.arguments = [entryPath, "--cooperation-only", "--port", "3848"]
+        }
+
+        var env = ProcessInfo.processInfo.environment
+        let basePath = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
+        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:\(basePath)"
+        env["GEMINI_COOPERATION_ENV_FILE"] = userDataDirectoryURL().appendingPathComponent(".env").path
+        proc.environment = env
+
+        if let logHandle {
+            proc.standardOutput = logHandle
+            proc.standardError = logHandle
+        }
+
+        proc.terminationHandler = { [weak self] terminatedProc in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                try? self.embeddedServerLogHandle?.close()
+                self.embeddedServerLogHandle = nil
+                guard !self.isTerminatingApp, self.embeddedServerProcess === terminatedProc else { return }
+                self.embeddedServerProcess = nil
+                self.isEmbeddedServerOwned = false
+                let code = terminatedProc.terminationStatus
+                self.serverStatusText = "内置服务已退出 (code \(code))"
+                if self.serverRestartAttempts < 3 {
+                    self.serverRestartAttempts += 1
+                    self.serverStatusText = "内置服务正在自动恢复 (\(self.serverRestartAttempts)/3)..."
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                        guard let self, !self.isTerminatingApp else { return }
+                        self.startEmbeddedServer()
+                        self.pollUntilServerReady(attemptsRemaining: 40)
+                    }
+                }
+            }
+        }
+
+        do {
+            try proc.run()
+            embeddedServerProcess = proc
+            isEmbeddedServerOwned = true
+            let modeLabel = (serverMode == "mcp") ? "协作+MCP :3847/:3848" : "纯协作 :3848"
+            serverStatusText = "正在启动内置服务（\(modeLabel)）..."
+        } catch {
+            serverStatusText = "内置服务启动失败: \(error.localizedDescription)"
+            webView.loadHTMLString(
+                renderBootLoadingHTML(subtitle: "内置服务启动失败：\(error.localizedDescription)", showRetry: true),
+                baseURL: nil
+            )
+        }
+    }
+
+    private func stopEmbeddedServer() {
+        guard let proc = embeddedServerProcess else { return }
+        embeddedServerProcess = nil
+        isEmbeddedServerOwned = false
+        if proc.isRunning {
+            proc.terminate()
+            let deadline = Date().addingTimeInterval(0.9)
+            while proc.isRunning && Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+            if proc.isRunning {
+                kill(proc.processIdentifier, SIGKILL)
+            }
+        }
+        try? embeddedServerLogHandle?.close()
+        embeddedServerLogHandle = nil
+    }
+
+    private func pollUntilServerReady(attemptsRemaining: Int) {
+        let port = Int(cooperationURL.port ?? 3848)
+        probeHealth(port: port) { [weak self] ok in
+            guard let self else { return }
+            DispatchQueue.main.async {
+                if ok {
+                    let modeLabel = (self.serverMode == "mcp") ? "协作+MCP :3847/:3848" : "纯协作 :3848"
+                    self.serverStatusText = self.isEmbeddedServerOwned
+                        ? "内置服务运行中（\(modeLabel)）"
+                        : "外部服务已连接 (:\(port))"
+                    self.serverReadyLoaded = true
+                    self.webView.load(URLRequest(url: self.cooperationURL))
+                } else if attemptsRemaining > 0 && !self.isTerminatingApp {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                        self?.pollUntilServerReady(attemptsRemaining: attemptsRemaining - 1)
+                    }
+                } else {
+                    self.serverStatusText = "内置服务启动超时 (:\(port))"
+                    self.webView.loadHTMLString(
+                        self.renderBootLoadingHTML(
+                            subtitle: "本地服务启动超时，可点击“查看内置服务日志”排查或重试连接。",
+                            showRetry: true
+                        ),
+                        baseURL: nil
+                    )
+                }
+            }
+        }
+    }
+
+    private func isLaunchAtLoginEnabled() -> Bool {
+        if #available(macOS 13.0, *) {
+            return SMAppService.mainApp.status == .enabled
+        }
+        return false
+    }
+
+    @objc private func toggleLaunchAtLogin() {
+        if #available(macOS 13.0, *) {
+            do {
+                if SMAppService.mainApp.status == .enabled {
+                    try SMAppService.mainApp.unregister()
+                } else {
+                    try SMAppService.mainApp.register()
+                }
+                launchAtLoginMenuItem?.state = isLaunchAtLoginEnabled() ? .on : .off
+            } catch {
+                let alert = NSAlert()
+                alert.messageText = "开机自启设置提示"
+                alert.informativeText = "请先将 Gemini Cooperation.app 放入 /Applications（应用程序）目录后再开启开机自启。\n\n详情：\(error.localizedDescription)"
+                alert.addButton(withTitle: "好")
+                alert.runModal()
+            }
+        }
+    }
+
+    @objc private func toggleDockIcon() {
+        showDockIcon.toggle()
+        UserDefaults.standard.set(showDockIcon, forKey: "showDockIcon")
+        NSApp.setActivationPolicy(showDockIcon ? .regular : .accessory)
+        dockMenuItem?.state = showDockIcon ? .on : .off
+        showPanel()
+    }
+
+    @objc private func selectCooperationOnlyMode() {
+        guard serverMode != "cooperation" else { return }
+        serverMode = "cooperation"
+        UserDefaults.standard.set(serverMode, forKey: "cooperationServerMode")
+        restartEmbeddedServerAction()
+    }
+
+    @objc private func selectMcpMode() {
+        guard serverMode != "mcp" else { return }
+        serverMode = "mcp"
+        UserDefaults.standard.set(serverMode, forKey: "cooperationServerMode")
+        restartEmbeddedServerAction()
+    }
+
+    @objc private func restartEmbeddedServerAction() {
+        serverRestartAttempts = 0
+        serverReadyLoaded = false
+        didFallbackToMainPort = false
+        cooperationURL = makeCooperationURL()
+        webView.loadHTMLString(renderBootLoadingHTML(subtitle: "正在切换并重启协作引擎…"), baseURL: nil)
+        if hasEmbeddedServerRuntime() {
+            startEmbeddedServer()
+            pollUntilServerReady(attemptsRemaining: 55)
+        } else {
+            bootstrapServerAndLoadUI()
+        }
+    }
+
+    @objc private func openDataDirectory() {
+        ensureUserDataSetup()
+        NSWorkspace.shared.open(userDataDirectoryURL())
+    }
+
+    @objc private func openServerLogFile() {
+        ensureUserDataSetup()
+        let logURL = appServerLogURL()
+        if !FileManager.default.fileExists(atPath: logURL.path) {
+            FileManager.default.createFile(atPath: logURL.path, contents: nil)
+        }
+        NSWorkspace.shared.open(logURL)
+    }
+
+    @objc private func showAboutPanel() {
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.orderFrontStandardAboutPanel(options: [
+            .applicationName: "Gemini Cooperation",
+            .credits: NSAttributedString(
+                string: "面向 macOS 的 Gemini 桌面协作面板与本地智能工作台\n支持宋韵工笔 / 水墨双美学主题、多平台额度监控、40+ 全球 AI 热点、提示词与会话归档及可选 Mac MCP 协同。",
+                attributes: [
+                    .font: NSFont.systemFont(ofSize: 11),
+                    .foregroundColor: NSColor.secondaryLabelColor
+                ]
+            )
+        ])
     }
 
     // Register global hotkeys:
@@ -854,7 +1284,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     @objc private func reloadWebView() {
         didFallbackToMainPort = false
         cooperationURL = makeCooperationURL()
-        webView.load(URLRequest(url: cooperationURL))
+        if !serverReadyLoaded {
+            bootstrapServerAndLoadUI()
+        } else {
+            webView.load(URLRequest(url: cooperationURL))
+        }
     }
 
     @objc private func openInBrowser() {
@@ -4683,6 +5117,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             didFallbackToMainPort = true
             cooperationURL = fallbackCooperationURL
             webView.load(URLRequest(url: cooperationURL))
+            return
+        }
+        retryLoadTimer?.invalidate()
+        retryLoadTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: false) { [weak self] _ in
+            guard let self, !self.isTerminatingApp else { return }
+            self.didFallbackToMainPort = false
+            self.cooperationURL = makeCooperationURL()
+            self.bootstrapServerAndLoadUI()
         }
     }
 

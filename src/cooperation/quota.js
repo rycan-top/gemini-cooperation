@@ -280,16 +280,22 @@ function loadQuotaNotifyConfig() {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === "object") {
         const threshold = Number(parsed.threshold_pct);
+        const rawPools = Array.isArray(parsed.selected_pools) ? parsed.selected_pools : [];
+        const selected_pools = [...new Set(rawPools.map((x) => String(x || "").trim()).filter(Boolean))];
+        const rawWin = String(parsed.window_mode || "both").trim().toLowerCase();
+        const window_mode = rawWin === "5h" || rawWin === "weekly" ? rawWin : "both";
         return {
           enabled: parsed.enabled !== false,
           threshold_pct: Number.isFinite(threshold) ? Math.max(5, Math.min(80, Math.round(threshold))) : 20,
+          selected_pools,
+          window_mode,
         };
       }
     }
   } catch {
     // fallback default
   }
-  return { enabled: true, threshold_pct: 20 };
+  return { enabled: true, threshold_pct: 20, selected_pools: [], window_mode: "both" };
 }
 
 export function updateFleetQuotaConfig({
@@ -300,6 +306,8 @@ export function updateFleetQuotaConfig({
   paid_api_external_used_usd,
   low_quota_notify_enabled,
   low_quota_threshold_pct,
+  low_quota_selected_pools,
+  low_quota_window_mode,
 } = {}) {
   const patch = {};
   if (clear_deepseek_key) {
@@ -326,15 +334,28 @@ export function updateFleetQuotaConfig({
     resetQuotaCache();
   }
 
-  if (low_quota_notify_enabled !== undefined || low_quota_threshold_pct !== undefined) {
+  if (
+    low_quota_notify_enabled !== undefined ||
+    low_quota_threshold_pct !== undefined ||
+    low_quota_selected_pools !== undefined ||
+    low_quota_window_mode !== undefined
+  ) {
     const prev = loadQuotaNotifyConfig();
     const nextThreshold =
       low_quota_threshold_pct !== undefined && Number.isFinite(Number(low_quota_threshold_pct))
         ? Math.max(5, Math.min(80, Math.round(Number(low_quota_threshold_pct))))
         : prev.threshold_pct;
+    const nextSelectedPools =
+      low_quota_selected_pools !== undefined
+        ? [...new Set((Array.isArray(low_quota_selected_pools) ? low_quota_selected_pools : []).map((x) => String(x || "").trim()).filter(Boolean))]
+        : prev.selected_pools;
+    const rawWin = low_quota_window_mode !== undefined ? String(low_quota_window_mode || "").trim().toLowerCase() : prev.window_mode;
+    const nextWindowMode = rawWin === "5h" || rawWin === "weekly" ? rawWin : (rawWin === "both" ? "both" : prev.window_mode);
     const nextCfg = {
       enabled: low_quota_notify_enabled !== undefined ? Boolean(low_quota_notify_enabled) : prev.enabled,
       threshold_pct: nextThreshold,
+      selected_pools: nextSelectedPools,
+      window_mode: nextWindowMode,
     };
     setSetting(QUOTA_NOTIFY_CONFIG_KEY, JSON.stringify(nextCfg));
   }
@@ -1695,29 +1716,51 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
     external_used_usd: gcpExternalUsed,
   };
 
-  // Compute low-quota alerts for live account so Cooperation can push macOS native notifications
+  // Compute low-quota alerts for live account so Cooperation can push macOS native notifications.
+  // Only triggers when enabled AND at least one model pool is explicitly selected.
   const lowAlerts = [];
-  if (isLiveAccount && notifyConfig.enabled) {
+  const selectedPoolSet = new Set(Array.isArray(notifyConfig.selected_pools) ? notifyConfig.selected_pools : []);
+  const winMode = notifyConfig.window_mode || "both";
+  const matchWindow = (kind) => winMode === "both" || winMode === kind;
+  if (isLiveAccount && notifyConfig.enabled && selectedPoolSet.size > 0) {
     const th = notifyConfig.threshold_pct;
     for (const p of activeAgyPools) {
+      if (!selectedPoolSet.has(p.pool)) continue;
       for (const w of Array.isArray(p.windows) ? p.windows : []) {
+        if (!matchWindow(w.kind)) continue;
         if (w.pct !== null && w.pct !== undefined && Number.isFinite(Number(w.pct)) && Number(w.pct) <= th) {
           lowAlerts.push({
             id: `${p.pool}_${w.kind}`,
+            pool: p.pool,
+            window: w.kind,
             title: `${p.title} ${w.label}偏低`,
-            body: `仅剩 ${Number(w.pct).toFixed(1)}%${w.reset ? `（${w.reset}）` : ""}，建议切换至其他模型池或账号。`,
+            body: `仅剩 ${Number(w.pct).toFixed(1)}%（阈值 ≤ ${th}%${w.reset ? `，${w.reset}` : ""}），建议切换至其他模型池或账号。`,
             pct: Number(w.pct),
           });
         }
       }
     }
-    if (geminiApp.official_synced && geminiApp.current_remaining_pct !== null && geminiApp.current_remaining_pct <= th) {
-      lowAlerts.push({
-        id: "gemini_app_current",
-        title: "Gemini App 当前用量告急",
-        body: `仅剩 ${geminiApp.current_remaining_pct}%（已使用 ${geminiApp.current_used_pct}%${geminiApp.current_reset ? `，重置时间 ${geminiApp.current_reset}` : ""}）。`,
-        pct: geminiApp.current_remaining_pct,
-      });
+    if (selectedPoolSet.has("gemini_app") && geminiApp.official_synced) {
+      if (matchWindow("5h") && geminiApp.current_remaining_pct !== null && geminiApp.current_remaining_pct <= th) {
+        lowAlerts.push({
+          id: "gemini_app_5h",
+          pool: "gemini_app",
+          window: "5h",
+          title: "Gemini App 5h 滚动用量偏低",
+          body: `仅剩 ${geminiApp.current_remaining_pct}%（已用 ${geminiApp.current_used_pct}%，阈值 ≤ ${th}%${geminiApp.current_reset ? `，重置时间 ${geminiApp.current_reset}` : ""}）。`,
+          pct: geminiApp.current_remaining_pct,
+        });
+      }
+      if (matchWindow("weekly") && geminiApp.weekly_remaining_pct !== null && geminiApp.weekly_remaining_pct <= th) {
+        lowAlerts.push({
+          id: "gemini_app_weekly",
+          pool: "gemini_app",
+          window: "weekly",
+          title: "Gemini App 每周限额偏低",
+          body: `仅剩 ${geminiApp.weekly_remaining_pct}%（已用 ${geminiApp.weekly_used_pct}%，阈值 ≤ ${th}%${geminiApp.weekly_reset ? `，重置时间 ${geminiApp.weekly_reset}` : ""}）。`,
+          pct: geminiApp.weekly_remaining_pct,
+        });
+      }
     }
   }
 

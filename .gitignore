@@ -1,6 +1,8 @@
 node_modules/
 apps/voyager-probe/node_modules/
 apps/gemini-cooperation-menubar/Gemini Cooperation.app/
+dist/
+*.dmg
 .DS_Store
 *.log
 *.db

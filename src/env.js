@@ -1,15 +1,17 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DEFAULT_ENV_PATH = path.resolve(__dirname, "..", ".env");
+const REPO_ENV_PATH = path.resolve(__dirname, "..", ".env");
+const USER_ENV_PATH = path.join(os.homedir(), ".gemini-cooperation", ".env");
 
 /**
- * Load key=value pairs from the repository's `.env` file into `process.env`
+ * Load key=value pairs from a `.env` file into `process.env`
  * without overwriting variables already provided by the parent environment.
  */
-export function loadDotEnv(envPath = DEFAULT_ENV_PATH) {
+export function loadDotEnv(envPath = REPO_ENV_PATH) {
   try {
     if (!fs.existsSync(envPath)) return { loaded: false, count: 0 };
     const raw = fs.readFileSync(envPath, "utf8");
@@ -45,4 +47,9 @@ export function loadDotEnv(envPath = DEFAULT_ENV_PATH) {
   }
 }
 
-loadDotEnv();
+if (process.env.GEMINI_COOPERATION_ENV_FILE) {
+  loadDotEnv(process.env.GEMINI_COOPERATION_ENV_FILE);
+} else {
+  loadDotEnv(USER_ENV_PATH);
+  loadDotEnv(REPO_ENV_PATH);
+}
