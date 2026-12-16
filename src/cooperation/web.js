@@ -360,6 +360,19 @@ function renderCooperationHtml(token) {
     --danger: #C8282B;
     --danger-soft: rgba(200, 40, 43, 0.14);
     --danger-border: rgba(200, 40, 43, 0.44);
+    /* 额度专用高辨识语义色（水墨暗色：青竹绿 / 琥珀金 / 朱砂红） */
+    --q-track: rgba(240, 237, 230, 0.12);
+    --q-ok: #52D69A;
+    --q-ok-grad: linear-gradient(90deg, #2EA974, #5FE0A6);
+    --q-ok-glow: 0 0 8px rgba(82, 214, 154, 0.34);
+    --q-warn: #F5B84B;
+    --q-warn-grad: linear-gradient(90deg, #DC9224, #FACB6B);
+    --q-warn-glow: 0 0 8px rgba(245, 184, 75, 0.34);
+    --q-danger: #F05255;
+    --q-danger-grad: linear-gradient(90deg, #C8282B, #F46669);
+    --q-danger-glow: 0 0 8px rgba(240, 82, 85, 0.38);
+    --q-danger-track: rgba(200, 40, 43, 0.22);
+    --q-danger-border: rgba(240, 82, 85, 0.48);
     --src-official: #F0EDE6;
     --src-github: #C6C4BD;
     --src-paper: #D8D5CD;
@@ -424,6 +437,19 @@ function renderCooperationHtml(token) {
     --danger: #B51F24;
     --danger-soft: rgba(181, 31, 36, 0.10);
     --danger-border: rgba(181, 31, 36, 0.38);
+    /* 额度专用高辨识语义色（水墨浅色：松烟黛绿 / 赭石藤黄 / 朱砂红） */
+    --q-track: rgba(28, 24, 18, 0.10);
+    --q-ok: #1E7E57;
+    --q-ok-grad: linear-gradient(90deg, #196B49, #2E9B6E);
+    --q-ok-glow: none;
+    --q-warn: #BA6D12;
+    --q-warn-grad: linear-gradient(90deg, #A45D0D, #D6841E);
+    --q-warn-glow: none;
+    --q-danger: #C4242A;
+    --q-danger-grad: linear-gradient(90deg, #A91C22, #D9383E);
+    --q-danger-glow: none;
+    --q-danger-track: rgba(196, 36, 42, 0.13);
+    --q-danger-border: rgba(196, 36, 42, 0.38);
     --src-official: #1B1814;
     --src-github: #443E36;
     --src-paper: #2C2B28;
@@ -472,6 +498,19 @@ function renderCooperationHtml(token) {
     --danger: #D9635B;
     --danger-soft: rgba(217, 99, 91, 0.14);
     --danger-border: rgba(217, 99, 91, 0.42);
+    /* 额度专用高辨识语义色（宋韵暗色：汝窑翡翠青 / 泥金琥珀 / 宋瓷朱砂） */
+    --q-track: rgba(212, 176, 98, 0.13);
+    --q-ok: #5ED0A8;
+    --q-ok-grad: linear-gradient(90deg, #3FA885, #76DFBA);
+    --q-ok-glow: 0 0 8px rgba(94, 208, 168, 0.32);
+    --q-warn: #F0B94D;
+    --q-warn-grad: linear-gradient(90deg, #D4962A, #F7CB6E);
+    --q-warn-glow: 0 0 8px rgba(240, 185, 77, 0.32);
+    --q-danger: #EE6A62;
+    --q-danger-grad: linear-gradient(90deg, #CC4A42, #F57F78);
+    --q-danger-glow: 0 0 8px rgba(238, 106, 98, 0.36);
+    --q-danger-track: rgba(217, 99, 91, 0.22);
+    --q-danger-border: rgba(238, 106, 98, 0.46);
     --src-official: #7CA4B8;
     --src-github: #D4B062;
     --src-paper: #C4B49A;
@@ -523,6 +562,19 @@ function renderCooperationHtml(token) {
     --danger: #B53A32;
     --danger-soft: rgba(181, 58, 50, 0.09);
     --danger-border: rgba(181, 58, 50, 0.36);
+    /* 额度专用高辨识语义色（宋韵浅色：天青石绿 / 古金琥珀 / 朱砂） */
+    --q-track: rgba(154, 116, 43, 0.12);
+    --q-ok: #1E7A63;
+    --q-ok-grad: linear-gradient(90deg, #186653, #2E9A7F);
+    --q-ok-glow: none;
+    --q-warn: #B56E14;
+    --q-warn-grad: linear-gradient(90deg, #9C5C0E, #CF8320);
+    --q-warn-glow: none;
+    --q-danger: #C23830;
+    --q-danger-grad: linear-gradient(90deg, #A92D26, #D84D45);
+    --q-danger-glow: none;
+    --q-danger-track: rgba(194, 56, 48, 0.13);
+    --q-danger-border: rgba(194, 56, 48, 0.38);
     --src-official: #2B4F66;
     --src-github: #9A742B;
     --src-paper: #5C5244;
@@ -657,8 +709,9 @@ function renderCooperationHtml(token) {
     box-shadow: var(--focus-ring);
   }
   :root[data-style="song"] .quota-bar-fill:not(.warn):not(.danger) {
-    background: linear-gradient(90deg, var(--accent), var(--accent-2));
-    opacity: 0.94;
+    background: var(--q-ok-grad);
+    box-shadow: var(--q-ok-glow);
+    opacity: 1;
   }
   :root[data-style="song"] .tag {
     color: var(--accent-2);
@@ -1534,9 +1587,9 @@ function renderCooperationHtml(token) {
   .quota-pill:hover { background: var(--accent-soft); border-color: var(--accent); }
   .quota-bar-track {
     width: 44px;
-    height: 4px;
-    border-radius: var(--r-sm);
-    background: var(--panel-2);
+    height: 5px;
+    border-radius: 999px;
+    background: var(--q-track);
     overflow: hidden;
     display: inline-block;
     flex-shrink: 0;
@@ -1545,13 +1598,14 @@ function renderCooperationHtml(token) {
     display: block;
     height: 100%;
     width: 0%;
-    border-radius: var(--r-sm);
-    background: var(--text);
-    opacity: 0.78;
+    border-radius: 999px;
+    background: var(--q-ok-grad);
+    box-shadow: var(--q-ok-glow);
+    opacity: 1;
     transition: width 240ms ease, background-color 200ms ease;
   }
-  .quota-bar-fill.warn { background: var(--warn); opacity: 1; }
-  .quota-bar-fill.danger { background: var(--seal); opacity: 1; }
+  .quota-bar-fill.warn { background: var(--q-warn-grad); box-shadow: var(--q-warn-glow); opacity: 1; }
+  .quota-bar-fill.danger { background: var(--q-danger-grad); box-shadow: var(--q-danger-glow); opacity: 1; }
   .quota-popover {
     display: none;
     position: absolute;
@@ -6276,7 +6330,7 @@ flowchart LR
     if (!Number.isFinite(n)) return "";
     if (n <= 15) return "danger";
     if (n <= 40) return "warn";
-    return "";
+    return "ok";
   }
 
   function renderQuotaPopover(data) {
@@ -6298,7 +6352,7 @@ flowchart LR
             '<div class="quota-win-row">' +
               '<span style="min-width:62px;">' + esc(w.label || w.kind || "") + '</span>' +
               '<span class="quota-bar-track"><span class="quota-bar-fill ' + tone + '" style="width:' + pct.toFixed(0) + '%;"></span></span>' +
-              '<span style="min-width:36px;text-align:right;font-weight:600;">' + pct.toFixed(0) + '%</span>' +
+              '<span class="quota-pct-num ' + tone + '" style="min-width:36px;text-align:right;font-weight:700;">' + pct.toFixed(0) + '%</span>' +
             '</div>' +
             (w.reset ? '<div class="quota-pool-sub"><span>' + esc(w.reset) + '</span></div>' : '')
           );
@@ -6309,7 +6363,7 @@ flowchart LR
         barsHtml =
           '<div class="quota-win-row">' +
             '<span class="quota-bar-track"><span class="quota-bar-fill ' + tone + '" style="width:' + pct.toFixed(0) + '%;"></span></span>' +
-            '<span style="min-width:36px;text-align:right;font-weight:600;">' + pct.toFixed(0) + '%</span>' +
+            '<span class="quota-pct-num ' + tone + '" style="min-width:36px;text-align:right;font-weight:700;">' + pct.toFixed(0) + '%</span>' +
           '</div>';
       }
       return (
@@ -6465,7 +6519,8 @@ flowchart LR
     const renderBar = (pct) => {
       const safe = Math.max(0, Math.min(100, Number(pct)));
       const tone = quotaBarToneClass(safe);
-      return '<div class="quota-bar-lg"><div class="quota-bar-fill ' + tone + '" style="width:' + safe.toFixed(1) + '%;"></div></div>';
+      const trackCls = tone === "danger" ? " is-danger" : (tone === "warn" ? " is-warn" : "");
+      return '<div class="quota-bar-lg' + trackCls + '"><div class="quota-bar-fill ' + tone + '" style="width:' + safe.toFixed(1) + '%;"></div></div>';
     };
 
     const fmtInkBadge = (raw) => {
@@ -6479,7 +6534,8 @@ flowchart LR
     const renderUsedBar = (usedPct) => {
       const safe = Math.max(0, Math.min(100, Number(usedPct)));
       const tone = safe >= 85 ? "danger" : (safe >= 60 ? "warn" : "ok");
-      return '<div class="quota-bar-lg"><div class="quota-bar-fill ' + tone + '" style="width:' + safe.toFixed(1) + '%;"></div></div>';
+      const trackCls = tone === "danger" ? " is-danger" : (tone === "warn" ? " is-warn" : "");
+      return '<div class="quota-bar-lg' + trackCls + '"><div class="quota-bar-fill ' + tone + '" style="width:' + safe.toFixed(1) + '%;"></div></div>';
     };
 
     const curOverride = acct.tier_override || "auto";
@@ -6657,11 +6713,12 @@ flowchart LR
                     : '')
                 )
               : '';
+            const pctTone = quotaBarToneClass(pct);
             return (
               '<div class="quota-win-block">' +
                 '<div class="quota-win-meta">' +
                   '<span>' + esc(w.label || w.kind) + idlePill + '</span>' +
-                  '<strong class="quota-pct-num">' + pct.toFixed(1) + '%</strong>' +
+                  '<strong class="quota-pct-num ' + pctTone + '">' + pct.toFixed(1) + '%</strong>' +
                 '</div>' +
                 renderBar(pct) +
                 (w.reset ? '<div class="card-meta" style="margin-top:2px;">' + esc(w.reset) + '</div>' : '') +
@@ -6717,11 +6774,12 @@ flowchart LR
           const gemIdlePill = gemIsIdle
             ? '<span class="quota-idle-pill" title="点击右上角「一键唤醒」或首次提问后启动 5 小时滚动计时">待唤醒</span>'
             : '';
+          const curTone = quotaBarToneClass(curRem);
           officialBlocksHtml +=
             '<div class="quota-win-block">' +
               '<div class="quota-win-meta">' +
                 '<span>当前用量（5h 滚动窗口）' + gemIdlePill + '</span>' +
-                '<strong class="quota-pct-num">剩余 ' + curRem + '% <span class="card-meta" style="font-weight:500;">(已用 ' + curUsed + '%)</span></strong>' +
+                '<strong class="quota-pct-num ' + curTone + '">剩余 ' + curRem + '% <span class="card-meta" style="font-weight:500;">(已用 ' + curUsed + '%)</span></strong>' +
               '</div>' +
               renderBar(curRem) +
               (gemApp.current_reset ? '<div class="card-meta" style="margin-top:2px;">重置时间：' + esc(gemApp.current_reset) + '</div>' : '') +
@@ -6730,11 +6788,12 @@ flowchart LR
         if (hasWk) {
           const wkUsed = Number(gemApp.weekly_used_pct);
           const wkRem = Math.max(0, Math.round((100 - wkUsed) * 10) / 10);
+          const wkTone = quotaBarToneClass(wkRem);
           officialBlocksHtml +=
             '<div class="quota-win-block" style="margin-top:6px;padding-top:6px;border-top:1px solid color-mix(in srgb, var(--border) 65%, transparent);">' +
               '<div class="quota-win-meta">' +
                 '<span>每周限额</span>' +
-                '<strong class="quota-pct-num">剩余 ' + wkRem + '% <span class="card-meta" style="font-weight:500;">(已用 ' + wkUsed + '%)</span></strong>' +
+                '<strong class="quota-pct-num ' + wkTone + '">剩余 ' + wkRem + '% <span class="card-meta" style="font-weight:500;">(已用 ' + wkUsed + '%)</span></strong>' +
               '</div>' +
               renderBar(wkRem) +
               (gemApp.weekly_reset ? '<div class="card-meta" style="margin-top:2px;">重置时间：' + esc(gemApp.weekly_reset) + '</div>' : '') +
