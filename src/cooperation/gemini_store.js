@@ -66,9 +66,11 @@ export function readGeminiLocalSessions({ limit = 40, includeEmpty = false } = {
            c.ZLASTUPDATEDTIME AS last_updated_apple,
            c.ZCHATUUID AS chat_uuid,
            c.ZROBINCONVERSATIONID AS robin_id,
-           (SELECT COUNT(*) FROM ZCHATMESSAGESTOREDMODEL m WHERE m.ZCHATUUID = c.ZCHATUUID) AS msg_count
+           (SELECT COUNT(*) FROM ZCHATMESSAGESTOREDMODEL m WHERE m.ZCHATUUID = c.ZCHATUUID) AS msg_count,
+           (SELECT MAX(m.ZCREATEDTIME) FROM ZCHATMESSAGESTOREDMODEL m WHERE m.ZCHATUUID = c.ZCHATUUID AND m.ZISUSERTURN = 0) AS last_reply_apple,
+           (SELECT MAX(m.ZCREATEDTIME) FROM ZCHATMESSAGESTOREDMODEL m WHERE m.ZCHATUUID = c.ZCHATUUID) AS last_msg_apple
          FROM ZCHATINFOSTOREDMODEL c
-         ORDER BY c.ZLASTUPDATEDTIME DESC
+         ORDER BY MAX(COALESCE(last_reply_apple, 0), COALESCE(last_msg_apple, 0), COALESCE(c.ZLASTUPDATEDTIME, 0)) DESC
          LIMIT ?`,
       )
       .all(safeLimit);
@@ -81,17 +83,24 @@ export function readGeminiLocalSessions({ limit = 40, includeEmpty = false } = {
       const convId = robinId || chatUuid;
       if (!convId) continue;
       if (!includeEmpty && !robinId && msgCount === 0) continue;
-      const updatedMs = Number.isFinite(Number(r.last_updated_apple))
-        ? Math.round((Number(r.last_updated_apple) + APPLE_EPOCH_OFFSET_SEC) * 1000)
-        : 0;
+      const toMs = (appleSec) =>
+        appleSec !== null && appleSec !== undefined && Number.isFinite(Number(appleSec)) && Number(appleSec) > 0
+          ? Math.round((Number(appleSec) + APPLE_EPOCH_OFFSET_SEC) * 1000)
+          : 0;
+      const rawUpdatedMs = toMs(r.last_updated_apple);
+      const lastReplyMs = toMs(r.last_reply_apple);
+      const lastMsgMs = toMs(r.last_msg_apple);
+      const effectiveMs = Math.max(lastReplyMs, lastMsgMs, rawUpdatedMs);
       sessions.push({
         chat_uuid: chatUuid,
         robin_id: robinId,
         conv_id: convId,
         has_cloud_id: Boolean(robinId),
         msg_count: msgCount,
-        updated_ms: updatedMs,
-        updated_at: updatedMs > 0 ? new Date(updatedMs).toISOString() : "",
+        last_reply_ms: lastReplyMs,
+        last_reply_at: lastReplyMs > 0 ? new Date(lastReplyMs).toISOString() : "",
+        updated_ms: effectiveMs,
+        updated_at: effectiveMs > 0 ? new Date(effectiveMs).toISOString() : "",
       });
     }
     return { available: true, store_path: storePath, sessions };

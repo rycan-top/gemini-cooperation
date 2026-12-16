@@ -838,7 +838,7 @@ export function listConversations({
       `SELECT c.*, f.name AS folder_name
        FROM conversations c
        LEFT JOIN folders f ON c.folder_id = f.id
-       ORDER BY c.is_starred DESC, c.updated_at DESC
+       ORDER BY c.updated_at DESC, c.is_starred DESC
        LIMIT ?`,
     )
     .all(Math.max(1, Math.min(Number(limit) || 200, 1000)));

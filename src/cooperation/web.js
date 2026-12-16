@@ -2015,7 +2015,7 @@ function renderCooperationHtml(token) {
             <input id="convFtsToggle" type="checkbox" style="margin:0;" /> 全文检索 (FTS5)
           </label>
           <select id="convSort" aria-label="排序" style="font-size:12px;padding:4px 6px;">
-            <option value="recent">按最新更新</option>
+            <option value="recent">按最近回答（时间倒序）</option>
             <option value="starred">按星标优先</option>
             <option value="title">按标题 A-Z</option>
           </select>
@@ -3510,12 +3510,17 @@ flowchart LR
       return (c.title + " " + c.gemini_conv_id + " " + c.folder_name + " " + (c.tags || []).join(" ") + " " + c.summary).toLowerCase().includes(q);
     });
     const list = [...filtered];
+    const getConvTimeMs = (c) => {
+      const raw = c?.last_reply_at || c?.updated_at || c?.created_at || "";
+      const t = raw ? Date.parse(raw) : NaN;
+      return Number.isFinite(t) ? t : 0;
+    };
     if (convSort === "starred") {
-      list.sort((a, b) => Number(Boolean(b.is_starred)) - Number(Boolean(a.is_starred)) || String(b.updated_at || "").localeCompare(String(a.updated_at || "")));
+      list.sort((a, b) => Number(Boolean(b.is_starred)) - Number(Boolean(a.is_starred)) || (getConvTimeMs(b) - getConvTimeMs(a)));
     } else if (convSort === "title") {
       list.sort((a, b) => String(a.title || "").localeCompare(String(b.title || ""), "zh-CN"));
     } else {
-      list.sort((a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")));
+      list.sort((a, b) => getConvTimeMs(b) - getConvTimeMs(a));
     }
     return list;
   }
@@ -3605,11 +3610,28 @@ flowchart LR
     });
   }
 
+  function formatConvActivityTime(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso).slice(0, 10);
+    const pad = (n) => String(n).padStart(2, "0");
+    const hm = pad(d.getHours()) + ":" + pad(d.getMinutes());
+    const now = new Date();
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const dayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    const diffDays = Math.round((todayStart - dayStart) / 86400000);
+    if (diffDays === 0) return "今天 " + hm;
+    if (diffDays === 1) return "昨天 " + hm;
+    if (d.getFullYear() === now.getFullYear()) return pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + hm;
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+  }
+
   function renderSingleConvRow(c) {
     const isSelected = convSelectMode && selectedConvIds.has(c.id);
     const visibleTags = (c.tags || []).slice(0, 3);
     const extraTagCount = Math.max(0, (c.tags || []).length - visibleTags.length);
-    const dateStr = c.updated_at ? String(c.updated_at).slice(0, 10) : "";
+    const activityIso = c.last_reply_at || c.updated_at || c.created_at || "";
+    const dateStr = formatConvActivityTime(activityIso);
     const isLiveOpen = Boolean(c.session_key && openGeminiSessions.has(c.session_key));
     return \`
       <div class="card conv-row-card \${isSelected ? "selected" : ""}" draggable="\${convSelectMode ? "false" : "true"}" data-drag-conv="\${esc(c.id)}">
@@ -3652,11 +3674,11 @@ flowchart LR
     \`;
   }
 
-  const CONV_FOLD_KEY = "gemini_cooperation_conv_folds_v1";
+  const CONV_FOLD_KEY = "gemini_cooperation_conv_folds_v2";
   function readConvFoldMap() {
     try { return JSON.parse(localStorage.getItem(CONV_FOLD_KEY) || "{}") || {}; } catch { return {}; }
   }
-  function getConvFoldOpen(foldKey, defaultOpen = true) {
+  function getConvFoldOpen(foldKey, defaultOpen = false) {
     const m = readConvFoldMap();
     return Object.prototype.hasOwnProperty.call(m, foldKey) ? Boolean(m[foldKey]) : Boolean(defaultOpen);
   }
@@ -3726,7 +3748,7 @@ flowchart LR
         dropFolder: "__unfiled__",
         folder: null,
         items: unfiledList,
-        defaultOpen: true,
+        defaultOpen: false,
       });
     }
 
@@ -3748,7 +3770,7 @@ flowchart LR
       const rowsHtml = g.items.length
         ? g.items.map(renderSingleConvRow).join("")
         : '<div class="conv-group-empty">拖入会话归类到此目录</div>';
-      const isOpen = isFiltering ? true : getConvFoldOpen(g.key, g.defaultOpen !== false);
+      const isOpen = isFiltering ? true : getConvFoldOpen(g.key, g.defaultOpen === true);
       const openAttr = isOpen ? "open" : "";
       return \`
         <details class="conv-folder-group" data-conv-fold="\${esc(g.key)}" \${openAttr} \${g.dropFolder ? 'data-drop-folder="' + esc(g.dropFolder) + '"' : ""}>
@@ -7978,11 +8000,44 @@ export async function handleCooperationRequest(req, res, pathname, url) {
   }
 
   if (pathname === "/api/cooperation/state" && req.method === "GET") {
+    const rawConvs = listConversations({ limit: 500 });
+    let enrichedConvs = rawConvs;
+    try {
+      const localStore = readGeminiLocalSessions({ limit: 200, includeEmpty: true });
+      if (localStore?.available && Array.isArray(localStore.sessions) && localStore.sessions.length) {
+        const localById = new Map();
+        for (const ls of localStore.sessions) {
+          if (ls.robin_id) localById.set(ls.robin_id, ls);
+          if (ls.chat_uuid) localById.set(ls.chat_uuid, ls);
+        }
+        enrichedConvs = rawConvs.map((c) => {
+          const meta = c.gemini_conv_id ? localById.get(c.gemini_conv_id) : null;
+          if (!meta) return c;
+          const dbMs = c.updated_at ? Date.parse(c.updated_at) : 0;
+          const replyMs = meta.last_reply_ms || 0;
+          const localUpdMs = meta.updated_ms || 0;
+          const bestMs = Math.max(Number.isFinite(dbMs) ? dbMs : 0, replyMs, localUpdMs);
+          const bestIso = bestMs > 0 ? new Date(bestMs).toISOString() : (c.updated_at || "");
+          return {
+            ...c,
+            updated_at: bestIso,
+            last_reply_at: meta.last_reply_at || bestIso,
+          };
+        });
+      }
+    } catch {
+      // non-fatal local store read failure
+    }
+    enrichedConvs.sort((a, b) => {
+      const ta = Date.parse(a.last_reply_at || a.updated_at || a.created_at || "") || 0;
+      const tb = Date.parse(b.last_reply_at || b.updated_at || b.created_at || "") || 0;
+      return tb - ta;
+    });
     sendJson(res, 200, {
       db_path: getCooperationDbPath(),
       prompts: listPrompts({ limit: 500 }),
       folders: listFolders(),
-      conversations: listConversations({ limit: 500 }),
+      conversations: enrichedConvs,
       queue: listQueueItems(),
       settings: getAllSettings(),
     });
@@ -8501,7 +8556,7 @@ export async function handleCooperationRequest(req, res, pathname, url) {
           return null;
         }
         const localMeta = cleanConvId ? localById.get(cleanConvId) : null;
-        const realUpdatedAt = localMeta?.updated_at || undefined;
+        const realUpdatedAt = localMeta?.last_reply_at || localMeta?.updated_at || undefined;
 
         const found = existingAll.find(
           (c) =>
@@ -8515,14 +8570,18 @@ export async function handleCooperationRequest(req, res, pathname, url) {
           const needsKey = !found.session_key || found.session_key === "sess_default" || found.session_key !== sKey;
           const needsTitle = found.title !== cleanTitle;
           const needsPin = isPinned && !found.is_starred;
-          if (needsId || needsKey || needsTitle || needsPin) {
+          const foundMs = found.updated_at ? Date.parse(found.updated_at) : 0;
+          const realMs = realUpdatedAt ? Date.parse(realUpdatedAt) : 0;
+          const needsTime = Boolean(realMs) && (!Number.isFinite(foundMs) || realMs > foundMs);
+          if (needsId || needsKey || needsTitle || needsPin || needsTime) {
+            const nextUpdatedAt = needsTime ? realUpdatedAt : (found.updated_at || realUpdatedAt);
             const updated = organizeConversation({
               id: found.id,
               title: cleanTitle,
               gemini_conv_id: cleanConvId || undefined,
               session_key: sKey,
               is_starred: needsPin ? true : undefined,
-              updated_at: realUpdatedAt,
+              updated_at: nextUpdatedAt,
             });
             Object.assign(found, updated);
             updatedCount += 1;
