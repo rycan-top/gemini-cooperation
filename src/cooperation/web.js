@@ -5330,8 +5330,8 @@ flowchart LR
   }
 
   async function submitQueueInput() {
-    if (isSubmittingQueue) return;
-    const rawVal = document.getElementById("queueInput").value.trim();
+    const inputEl = document.getElementById("queueInput");
+    const rawVal = (inputEl?.value || "").trim();
     const val = window.__COOPERATION_HUD__?.composeFinalMessage
       ? window.__COOPERATION_HUD__.composeFinalMessage(rawVal)
       : rawVal;
@@ -5341,30 +5341,67 @@ flowchart LR
       toast("请输入内容，或直接 ⌘V 粘贴/拖入图片");
       return;
     }
-    isSubmittingQueue = true;
-    try {
-      // Helper to enqueue into target conversation
-      const enqueueForTarget = async (targetInfo, reasonToast) => {
-        await api("/api/cooperation/queue", {
-          method: "POST",
-          body: JSON.stringify({
-            content: val,
-            session_key: targetInfo.session_key || "sess_default",
-            session_title: targetInfo.session_title || "默认会话",
-            gemini_conv_id: targetInfo.gemini_conv_id || "",
-            images: imgsPayload,
-          }),
-        });
-        document.getElementById("queueInput").value = "";
-        clearQueueImages();
-        window.__COOPERATION_HUD__?.onPromptSubmitted?.(rawVal, targetInfo.session_key || "sess_default").catch?.(() => {});
-        toast(reasonToast);
-        await loadState();
-        if (!autoDrainEnabled) startAutoDrainLoop();
-      };
 
+    // 0ms Millisecond-Level Instant UI Response: clear composer & unlock next input IMMEDIATELY!
+    const targetModeSnap = { ...selectedQueueTarget };
+    inputEl.value = "";
+    clearQueueImages();
+    inputEl.focus();
+
+    const enqueueForTarget = async (targetInfo, reasonToast) => {
+      await api("/api/cooperation/queue", {
+        method: "POST",
+        body: JSON.stringify({
+          content: val,
+          session_key: targetInfo.session_key || "sess_default",
+          session_title: targetInfo.session_title || "默认会话",
+          gemini_conv_id: targetInfo.gemini_conv_id || "",
+          images: imgsPayload,
+        }),
+      });
+      window.__COOPERATION_HUD__?.onPromptSubmitted?.(rawVal, targetInfo.session_key || "sess_default").catch?.(() => {});
+      toast(reasonToast);
+      await loadState();
+      if (!autoDrainEnabled) startAutoDrainLoop();
+    };
+
+    // If another send is currently mid-flight in JS, immediately enqueue behind it to guarantee zero merge & zero lag!
+    if (isSubmittingQueue) {
+      const target = resolveQueueTargetSession();
+      await enqueueForTarget(target, "⏳ 上一条正在推送，已排入队列防止两条消息合并");
+      return;
+    }
+
+    isSubmittingQueue = true;
+    // Insert 0ms optimistic visual row so user sees instant "推送中…" feedback
+    const optimisticId = "opt_" + Date.now();
+    const resolvedPreviewTarget = targetModeSnap.mode === "new"
+      ? { session_key: "sess_new", session_title: "新建对话", gemini_conv_id: "" }
+      : resolveQueueTargetSession();
+    const optimisticItem = {
+      id: optimisticId,
+      content: val,
+      status: "in_progress",
+      session_key: resolvedPreviewTarget.session_key || "sess_default",
+      session_title: resolvedPreviewTarget.session_title || "默认会话",
+      gemini_conv_id: resolvedPreviewTarget.gemini_conv_id || "",
+      has_image: imgsPayload.length > 0,
+      image_count: imgsPayload.length,
+      images: [],
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+    state.queue = [optimisticItem, ...(state.queue || [])];
+    renderQueue(true);
+    const clearOptimistic = () => {
+      state.queue = (state.queue || []).filter((x) => x.id !== optimisticId);
+      renderQueue(true);
+    };
+
+    try {
       // Case 1: Explicit new Gemini conversation — immediate dispatch
-      if (selectedQueueTarget.mode === "new") {
+      if (targetModeSnap.mode === "new") {
+        toast("⚡ 正在新建会话并推送…");
         const res = await sendPayloadToGemini({
           text: val,
           auto_send: autoSendEnabled,
@@ -5372,26 +5409,38 @@ flowchart LR
           createNewChat: true,
           checkBusyAfterSwitch: false,
         });
-        document.getElementById("queueInput").value = "";
-        clearQueueImages();
+        clearOptimistic();
         window.__COOPERATION_HUD__?.onPromptSubmitted?.(rawVal, res.session_key || "sess_default").catch?.(() => {});
         selectedQueueTarget = { mode: "auto", session_key: "", session_title: "", gemini_conv_id: "" };
         renderQueueTargetSelect();
-        toast(res.pasted ? "已新建会话并发送给 Gemini" : (res.hint || "已复制到剪贴板"));
+        toast(res.pasted ? ("✓ 已新建会话并送达" + (res.elapsed_ms ? (" (" + res.elapsed_ms + "ms)") : "")) : (res.hint || "已复制到剪贴板"));
         setTimeout(() => { getDispatchBusyState({ includeSidebar: true }).catch(() => {}); }, 900);
         return;
       }
 
-      const isExplicitSession = selectedQueueTarget.mode === "session" && (selectedQueueTarget.session_key || selectedQueueTarget.session_title);
+      const isExplicitSession = targetModeSnap.mode === "session" && (targetModeSnap.session_key || targetModeSnap.session_title);
 
-      // Case 2: Explicit target conversation — ZERO pre-flight AX wait; Swift switches via cache (~5ms), checks busy (~5ms), and sends immediately!
+      // Case 2: Explicit target conversation
       if (isExplicitSession) {
-        const target = resolveQueueTargetSession();
+        const target = {
+          session_key: targetModeSnap.session_key || "sess_default",
+          session_title: targetModeSnap.session_title || "默认会话",
+          gemini_conv_id: targetModeSnap.gemini_conv_id || "",
+        };
+        const st = getOrCreateDrainState(target.session_key);
+        const inPostSendGrace = st.lastSentAt > 0 && !st.seenBusyAfterSend && (Date.now() - st.lastSentAt < 2400);
+        const openSess = openGeminiSessions.get(target.session_key);
         const hasPendingOrRunning = (state.queue || []).some(
-          (x) => (x.status === "pending" || x.status === "in_progress") && x.session_key === target.session_key,
+          (x) => x.id !== optimisticId && (x.status === "pending" || x.status === "in_progress") && x.session_key === target.session_key,
         );
-        if (hasPendingOrRunning) {
-          await enqueueForTarget(target, "[" + target.session_title + "] 队列尚有前置任务，已入队等待自动发送");
+        if (hasPendingOrRunning || inPostSendGrace || openSess?.busy) {
+          clearOptimistic();
+          await enqueueForTarget(
+            target,
+            inPostSendGrace
+              ? ("[" + target.session_title + "] 上一条刚发出，已自动入队防止合并")
+              : ("[" + target.session_title + "] " + (openSess?.busy ? "正在回复中" : "队列尚有前置任务") + "，已入队等待自动发送"),
+          );
           return;
         }
         const res = await sendPayloadToGemini({
@@ -5403,15 +5452,13 @@ flowchart LR
           targetConvId: target.gemini_conv_id || "",
           checkBusyAfterSwitch: true,
         });
+        clearOptimistic();
         if (res && res.pasted) {
-          const st = getOrCreateDrainState(target.session_key);
           st.lastSentAt = Date.now();
           st.seenBusyAfterSend = false;
           st.consecutiveIdle = 0;
-          document.getElementById("queueInput").value = "";
-          clearQueueImages();
           window.__COOPERATION_HUD__?.onPromptSubmitted?.(rawVal, target.session_key).catch?.(() => {});
-          toast("已切到「" + target.session_title + "」并立即发送" + (res.elapsed_ms ? (" (" + res.elapsed_ms + "ms)") : ""));
+          toast("✓ 已送达「" + target.session_title + "」" + (res.elapsed_ms ? (" (" + res.elapsed_ms + "ms)") : ""));
           refreshDispatchStatusIndicator().catch(() => {});
           return;
         }
@@ -5419,7 +5466,7 @@ flowchart LR
           await enqueueForTarget(
             target,
             res.target_busy
-              ? ("[" + target.session_title + "] 正在回复中，已加入该会话队列，完成后自动发送")
+              ? ("[" + target.session_title + "] 正在回复中，已排入队列，完成后自动发送")
               : (res.hint || ("[" + target.session_title + "] 暂未切到目标窗口，已安全入队")),
           );
           return;
@@ -5428,15 +5475,24 @@ flowchart LR
         return;
       }
 
-      // Case 3: Follow current Gemini conversation — ZERO pre-flight AX wait; Swift checks window/busy in ~5ms & sends immediately (auto-creates new chat if no window!)
+      // Case 3: Follow current Gemini conversation
       const curKey = currentGeminiSession.key || "";
       const effectiveCurKey = curKey || "sess_default";
+      const curSt = getOrCreateDrainState(effectiveCurKey);
+      const inCurPostSendGrace = curSt.lastSentAt > 0 && !curSt.seenBusyAfterSend && (Date.now() - curSt.lastSentAt < 2400);
+      const curOpenSess = openGeminiSessions.get(effectiveCurKey);
       const hasPendingInCurrent = (state.queue || []).some(
-        (x) => (x.status === "pending" || x.status === "in_progress") && (x.session_key || "sess_default") === effectiveCurKey,
+        (x) => x.id !== optimisticId && (x.status === "pending" || x.status === "in_progress") && (x.session_key || "sess_default") === effectiveCurKey,
       );
-      if (hasPendingInCurrent) {
+      if (hasPendingInCurrent || inCurPostSendGrace || curOpenSess?.busy) {
+        clearOptimistic();
         const target = resolveQueueTargetSession();
-        await enqueueForTarget(target, "[" + target.session_title + "] 队列尚有前置任务，已入队等待自动发送");
+        await enqueueForTarget(
+          target,
+          inCurPostSendGrace
+            ? ("[" + target.session_title + "] 上一条刚发出，已自动入队防止合并")
+            : ("[" + target.session_title + "] " + (curOpenSess?.busy ? "回复中" : "队列有前置任务") + "，已入队等待自动发送"),
+        );
         return;
       }
 
@@ -5446,6 +5502,7 @@ flowchart LR
         imagesBase64: imgsB64,
         checkBusyAfterSwitch: true,
       });
+      clearOptimistic();
       if (res && res.target_busy) {
         const meta = findConversationMetaForSession(res.session_key || curKey, res.session_title || currentGeminiSession.title);
         const busyTarget = {
@@ -5463,12 +5520,12 @@ flowchart LR
         st.seenBusyAfterSend = false;
         st.consecutiveIdle = 0;
       }
-      document.getElementById("queueInput").value = "";
-      clearQueueImages();
       window.__COOPERATION_HUD__?.onPromptSubmitted?.(rawVal, sentKey).catch?.(() => {});
-      toast(res.pasted ? ("已立即发送给 Gemini" + (res.elapsed_ms ? (" (" + res.elapsed_ms + "ms)") : "")) : (res.hint || "已复制到剪贴板"));
+      toast(res.pasted ? ("✓ 已送达 Gemini" + (res.elapsed_ms ? (" (" + res.elapsed_ms + "ms)") : "")) : (res.hint || "已复制到剪贴板"));
       refreshDispatchStatusIndicator().catch(() => {});
     } catch (err) {
+      clearOptimistic();
+      if (inputEl && !inputEl.value) inputEl.value = rawVal;
       toast("发送失败：" + err.message);
     } finally {
       isSubmittingQueue = false;
@@ -6966,11 +7023,35 @@ flowchart LR
             refreshQuotaPill(true),
             window.__COOPERATION_NEWS__?.refreshQuotaResetBanner?.(true)?.catch?.(() => {}),
             (async () => {
-              // Manual click: Priority A (Chrome Ext) -> Priority B (open/minimized Usage window, bootstraps & minimizes once if closed)
+              const targetAcctId = latestQuotaData?.account?.id || acct.id || "";
+              const chanAOnline = Boolean(latestQuotaData?.gemini_app?.silent_channel?.channel_a_online);
+              // Direct zero-hop native Channel B sync when inside menubar WebView and Channel A isn't connected
+              if (!chanAOnline && window.webkit?.messageHandlers?.syncGeminiAppQuota) {
+                const nativeRes = await callNativeSyncGeminiAppQuota({ silentOnly: false });
+                if (nativeRes?.ok) {
+                  const saved = await api("/api/cooperation/quota/gemini-app", {
+                    method: "POST",
+                    body: JSON.stringify({
+                      account_id: targetAcctId,
+                      current_used_pct: nativeRes.current_used_pct,
+                      current_reset: nativeRes.current_reset || "",
+                      weekly_used_pct: nativeRes.weekly_used_pct,
+                      weekly_reset: nativeRes.weekly_reset || "",
+                      ai_credits_remaining: nativeRes.ai_credits_remaining ?? null,
+                      updated_label: nativeRes.updated_label || "",
+                      source: "gemini_app_manual_ax",
+                    }),
+                  });
+                  if (saved?.quota) latestQuotaData = saved.quota;
+                  gemChannelUsed = "B";
+                  return;
+                }
+              }
+              // Priority A (Chrome Ext) -> SSE bridge to Channel B (when clicked from external browser)
               const synced = await api("/api/cooperation/quota/gemini-app/sync", {
                 method: "POST",
                 body: JSON.stringify({
-                  account_id: latestQuotaData?.account?.id || acct.id || "",
+                  account_id: targetAcctId,
                   allow_open_channel_b: true,
                 }),
               });

@@ -90,7 +90,84 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     private var cachedComposerElement: AXUIElement? = nil
     private var activeUserActionCount: Int = 0
     private var pasteInFlight: Bool = false
+    private var lastNativeSendTimeBySession: [String: CFAbsoluteTime] = [:]
+    private var seenBusySinceSendBySession: Set<String> = []
+    private var lastSilentSettingsBootstrapTime: TimeInterval = 0
     private var cooperationToken: String = ""
+
+    private func isWithinPostSendAntiMergeGrace(_ sessionKey: String) -> Bool {
+        let key = sessionKey.isEmpty ? "sess_default" : sessionKey
+        sidebarCacheLock.lock()
+        let lastTs = lastNativeSendTimeBySession[key] ?? 0
+        let sawBusy = seenBusySinceSendBySession.contains(key)
+        sidebarCacheLock.unlock()
+        if lastTs <= 0 || sawBusy { return false }
+        return (CFAbsoluteTimeGetCurrent() - lastTs) < 2.2
+    }
+
+    private func recordNativeSendSuccess(_ sessionKey: String) {
+        let key = sessionKey.isEmpty ? "sess_default" : sessionKey
+        sidebarCacheLock.lock()
+        lastNativeSendTimeBySession[key] = CFAbsoluteTimeGetCurrent()
+        seenBusySinceSendBySession.remove(key)
+        sidebarCacheLock.unlock()
+    }
+
+    private func markSessionObservedBusy(_ sessionKey: String) {
+        let key = sessionKey.isEmpty ? "sess_default" : sessionKey
+        sidebarCacheLock.lock()
+        seenBusySinceSendBySession.insert(key)
+        sidebarCacheLock.unlock()
+    }
+
+    private func readLiveComposerText() -> String {
+        sidebarCacheLock.lock()
+        let cachedComp = cachedComposerElement
+        sidebarCacheLock.unlock()
+        if let comp = cachedComp {
+            AXUIElementSetMessagingTimeout(comp, 0.12)
+            var valRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(comp, kAXValueAttribute as CFString, &valRef) == .success,
+               let raw = valRef as? String {
+                return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        guard let geminiApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.GeminiMacOS").first else {
+            return ""
+        }
+        let appEl = AXUIElementCreateApplication(geminiApp.processIdentifier)
+        AXUIElementSetMessagingTimeout(appEl, 0.15)
+        var focusedRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(appEl, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
+           let focused = focusedRef {
+            let fEl = focused as! AXUIElement
+            if axStringAttr(fEl, kAXRoleAttribute as String) == (kAXTextAreaRole as String) {
+                return axStringAttr(fEl, kAXValueAttribute as String)
+            }
+        }
+        return ""
+    }
+
+    private func clearUnsentPastedComposerText(_ expectedText: String) {
+        let expected = expectedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !expected.isEmpty else { return }
+        let live = readLiveComposerText()
+        guard live == expected else { return }
+        sidebarCacheLock.lock()
+        let cachedComp = cachedComposerElement
+        sidebarCacheLock.unlock()
+        if let comp = cachedComp {
+            AXUIElementSetMessagingTimeout(comp, 0.15)
+            if AXUIElementSetAttributeValue(comp, kAXValueAttribute as CFString, "" as CFTypeRef) == .success,
+               readLiveComposerText().isEmpty {
+                logPaste("cleared unsent pasted text via AXValue to prevent merge")
+                return
+            }
+        }
+        postKeyPress(keyCode: CGKeyCode(kVK_ANSI_A), flags: .maskCommand)
+        postKeyPress(keyCode: CGKeyCode(kVK_Delete), flags: [])
+        logPaste("cleared unsent pasted text via Cmd+A Delete to prevent merge")
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -1003,6 +1080,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                     return
                 }
 
+                // Anti-merge Guard 1: enforce 2.2s post-send grace window before Gemini mounts its Stop button
+                if checkBusyAfterSwitch && self.isWithinPostSendAntiMergeGrace(actualKey) {
+                    self.logPaste("reqId=\(reqId) antiMergeGrace active for key=\(actualKey) title=\(actualTitle)")
+                    finishPaste([
+                        "ok": true,
+                        "copied": false,
+                        "pasted": false,
+                        "auto_sent": false,
+                        "target_busy": true,
+                        "session_key": actualKey,
+                        "session_title": actualTitle,
+                        "hint": "上一条消息刚发出，正在等待回复启动，已自动排入队列防止两条消息合并",
+                    ])
+                    return
+                }
+
                 // Only run pre-paste busy guard if we haven't JUST verified idle right before activation
                 if checkBusyAfterSwitch && !alreadyCheckedBusy {
                     let preCheck = self.fastFocusedWindowBusyCheck()
@@ -1026,10 +1119,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
 
                 let focusedFast = self.focusGeminiComposerIfNeeded()
 
+                // Anti-merge Guard 2: 1-IPC live AXValue check right after focusing composer — NEVER Cmd+V onto existing text!
+                if checkBusyAfterSwitch && !self.readLiveComposerText().isEmpty {
+                    self.logPaste("reqId=\(reqId) aborted right before Cmd+V: composer non-empty key=\(actualKey)")
+                    finishPaste([
+                        "ok": true,
+                        "copied": false,
+                        "pasted": false,
+                        "auto_sent": false,
+                        "target_busy": true,
+                        "composer_has_text": true,
+                        "session_key": actualKey,
+                        "session_title": actualTitle,
+                        "hint": "检测到 Gemini 输入框已有文字，已自动排队防止两条消息合并",
+                    ])
+                    return
+                }
+
                 let finishSend: (_ sendBtnFallback: AXUIElement?, _ waitedUploadMs: Int) -> Void = { sendBtnFallback, waitedUploadMs in
                     let reportOutcome: (_ sentOk: Bool, _ composerStillHasText: Bool) -> Void = { sentOk, composerStillHasText in
                         let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - pasteStartTs) * 1000)
                         if sentOk {
+                            if autoSend {
+                                self.recordNativeSendSuccess(actualKey)
+                            }
                             self.logPaste("sent ok autoSend=\(autoSend) focusedFast=\(focusedFast) imgs=\(decodedImages.count) textLen=\(text.count) waitedUploadMs=\(waitedUploadMs) elapsedMs=\(elapsedMs)")
                             finishPaste([
                                 "ok": true,
@@ -1043,6 +1156,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                                 "session_title": actualTitle,
                             ])
                         } else {
+                            // Anti-merge Guard 3: if Gemini rejected Return mid-stream, clean up our unsent text so it can't merge later!
+                            if composerStillHasText && decodedImages.isEmpty && hasText {
+                                self.clearUnsentPastedComposerText(text)
+                            }
                             self.logPaste("sent NOT_SUBMITTED composerStillHasText=\(composerStillHasText) textLen=\(text.count) elapsedMs=\(elapsedMs)")
                             finishPaste([
                                 "ok": true,
@@ -1050,11 +1167,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                                 "pasted": false,
                                 "auto_sent": false,
                                 "target_busy": true,
-                                "composer_has_text": composerStillHasText,
+                                "composer_has_text": false,
                                 "elapsed_ms": elapsedMs,
                                 "session_key": actualKey,
                                 "session_title": actualTitle,
-                                "hint": "消息暂留在 Gemini 输入框未发出（可能正在回复中），已阻止下一条拼接",
+                                "hint": "Gemini 刚开始回复，消息已安全退回队列等待本轮回复完成后单独发送",
                             ])
                         }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
@@ -1218,6 +1335,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                         return
                     }
                     if checkBusyAfterSwitch {
+                        if self.isWithinPostSendAntiMergeGrace(actualKey) {
+                            self.logPaste("reqId=\(reqId) antiMergeGrace after switch key=\(actualKey) title=\(actualTitle)")
+                            finishPaste([
+                                "ok": true,
+                                "copied": false,
+                                "pasted": false,
+                                "auto_sent": false,
+                                "target_busy": true,
+                                "session_key": actualKey,
+                                "session_title": actualTitle,
+                                "hint": "上一条消息刚发出，已自动排入队列防止两条消息合并",
+                            ])
+                            return
+                        }
                         let status = self.fastFocusedWindowBusyCheck()
                         if status.busy || status.composerHasText {
                             self.logPaste("reqId=\(reqId) target busy after switch key=\(actualKey) title=\(actualTitle) busy=\(status.busy) hasText=\(status.composerHasText) label=\(status.matchedLabel)")
@@ -1501,6 +1632,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         let sessionTitle = cleanGeminiWindowTitle(rawTitle)
         let sessionKey = makeSessionKey(from: sessionTitle)
         let snap = inspectComposerInWindow(win)
+        if snap.busy {
+            markSessionObservedBusy(sessionKey)
+        }
         return (snap.busy, snap.composerHasText, sessionKey, sessionTitle, snap.matchedLabel)
     }
 
@@ -2108,7 +2242,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         if hasSettingsMarker {
             return true
         }
-        return subrole == "AXDialog" && knownTitles.contains(lower)
+        return (subrole == "AXDialog" || subrole == "AXStandardWindow") && knownTitles.contains(lower)
     }
 
     private func findGeminiSettingsWindow(_ appEl: AXUIElement) -> AXUIElement? {
@@ -2619,8 +2753,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         closeGeminiSettingsWindow(win)
     }
 
+    /// Silently opens Gemini.app Settings via menu bar AXPress WITHOUT activating Gemini.app (zero focus steal!),
+    /// switches it to the Usage pane, and minimizes it into the Dock so Channel B runs 100% invisibly 24/7.
+    private func bootstrapBackgroundSettingsUsageWindow(_ appEl: AXUIElement) -> AXUIElement? {
+        guard openGeminiSettingsViaMenuBar(appEl) else { return nil }
+        var sWin: AXUIElement? = nil
+        for _ in 0..<14 {
+            Thread.sleep(forTimeInterval: 0.06)
+            if let w = findGeminiSettingsWindow(appEl) {
+                sWin = w
+                break
+            }
+        }
+        guard let win = sWin else { return nil }
+        minimizeOrCloseGeminiSettingsWindow(win)
+        if buildGeminiQuotaPayload(tokens: collectSettingsUsageTokens(win)) == nil {
+            _ = clickUsageTabInSettings(win)
+            Thread.sleep(forTimeInterval: 0.35)
+        }
+        minimizeOrCloseGeminiSettingsWindow(win)
+        logPaste("bootstrapped background minimized Usage window silently")
+        return win
+    }
+
     /// Passive zero-flash background read (every 5s): if Gemini.app already has its Usage window open (or minimized),
-    /// silently triggers its Refresh button via AXPress every 15s (or right after a reply completes) without activating!
+    /// or silently bootstraps & minimizes it once in background without stealing focus, then refreshes every 15s!
     private func maybePassiveReadGeminiQuota() {
         let now = Date().timeIntervalSince1970
         if now - lastPassiveQuotaCheckTime < 4.5 { return }
@@ -2634,7 +2791,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             return
         }
         let appEl = AXUIElementCreateApplication(geminiApp.processIdentifier)
-        guard let sWin = findGeminiSettingsWindow(appEl) else { return }
+        var foundWin = findGeminiSettingsWindow(appEl)
+        if foundWin == nil && (now - lastSilentSettingsBootstrapTime >= 45.0) {
+            lastSilentSettingsBootstrapTime = now
+            foundWin = bootstrapBackgroundSettingsUsageWindow(appEl)
+        }
+        guard let sWin = foundWin else { return }
+
+        // If minimized Settings window is on another tab (e.g. "常规"), silently switch it back to "用量限额"
+        if axBoolAttr(sWin, kAXMinimizedAttribute as String, defaultValue: false),
+           buildGeminiQuotaPayload(tokens: collectSettingsUsageTokens(sWin)) == nil {
+            _ = clickUsageTabInSettings(sWin)
+            Thread.sleep(forTimeInterval: 0.35)
+        }
 
         var payload: [String: Any]? = nil
         let shouldAutoRefresh = pendingQuotaRefreshAfterReply || (now - lastPassiveQuotaRefreshClickTime >= 15.0)
@@ -2672,8 +2841,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             return
         }
 
-        // Zero-flash silent path: if Gemini.app already has its Settings/Usage window open (even in background / minimized),
-        // ensure it's on the Usage pane and silently trigger AXPress Refresh without activating or popping any window!
+        // Zero-flash silent path: use existing Settings window OR silently bootstrap & minimize via menu bar AXPress (zero focus steal!)
         let preAppEl = AXUIElementCreateApplication(geminiApp.processIdentifier)
         if let existingSettingsWin = findGeminiSettingsWindow(preAppEl) {
             DispatchQueue.global(qos: .userInteractive).async { [weak self] in
@@ -2695,14 +2863,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             return
         }
 
-        if silentOnly {
-            completion([
-                "ok": false,
-                "silent_skip": true,
-                "hint": "已跳过弹窗：保持 Gemini.app「设置→用量限额」在后台/最小化，或安装 Chrome 扩展 extensions/gemini-web-bridge 即可 100% 无感刷新",
-            ])
-            return
+        // Try zero-focus-steal background menu-bar bootstrap before ever activating Gemini.app!
+        DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+            guard let self else { return }
+            self.lastSilentSettingsBootstrapTime = Date().timeIntervalSince1970
+            if let bgWin = self.bootstrapBackgroundSettingsUsageWindow(preAppEl) {
+                Thread.sleep(forTimeInterval: 0.25)
+                self.lastPassiveQuotaRefreshClickTime = Date().timeIntervalSince1970
+                let res = self.refreshAndReadSettingsUsage(bgWin, maxWaitSeconds: 5.5)
+                if let directPayload = res.payload {
+                    self.logPaste("syncGeminiQuota silentBootstrapHit refreshed=\(res.refreshed) cur=\(directPayload["current_used_pct"] ?? "nil") wk=\(directPayload["weekly_used_pct"] ?? "nil")")
+                    self.postPassiveQuotaDirectlyToServer(directPayload)
+                    completion(directPayload)
+                    return
+                }
+            }
+            if silentOnly {
+                completion([
+                    "ok": false,
+                    "silent_skip": true,
+                    "hint": "已跳过弹窗：请确认 Gemini.app 已登录，或安装 Chrome 扩展 extensions/gemini-web-bridge 无感刷新",
+                ])
+                return
+            }
+            self.fallbackForegroundSyncGeminiQuota(geminiApp: geminiApp, completion: completion)
         }
+    }
+
+    private func fallbackForegroundSyncGeminiQuota(geminiApp: NSRunningApplication, completion: @escaping ([String: Any]) -> Void) {
 
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
@@ -3644,6 +3832,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         // immune to 1000+ node chat histories!
         let snap = inspectComposerInWindow(win)
         if snap.busy {
+            markSessionObservedBusy(sessionKey)
             return [
                 "busy": true,
                 "composer_has_text": snap.composerHasText,
