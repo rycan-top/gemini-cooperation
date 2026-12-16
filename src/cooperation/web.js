@@ -4350,9 +4350,22 @@ flowchart LR
     renderQueueTargetSelect();
   }
 
-  function renderQueueTargetSelect() {
+  let _lastQueueTargetHtml = "";
+  let _lastQueueTargetVal = "";
+  let _queueTargetInteracting = false;
+  let _queueTargetRenderPending = false;
+  let _queueTargetInteractTimer = null;
+
+  function renderQueueTargetSelect(force = false) {
     const sel = document.getElementById("queueTargetSelect");
     if (!sel) return;
+    // Never mutate <select> DOM while user is clicking/opening the native popup menu in WKWebView!
+    if (!force && (_queueTargetInteracting || document.activeElement === sel)) {
+      _queueTargetRenderPending = true;
+      return;
+    }
+    _queueTargetRenderPending = false;
+
     const curTitle = currentGeminiSession.title && !["默认会话", "当前会话", "Gemini", "Google Gemini"].includes(currentGeminiSession.title)
       ? currentGeminiSession.title
       : "";
@@ -4382,10 +4395,10 @@ flowchart LR
       }).join("") + '</optgroup>';
     }
     html += '<option value="new">+ 新建独立 Gemini 会话</option>';
-    sel.innerHTML = html;
 
+    let nextVal = "auto";
     if (selectedQueueTarget.mode === "new") {
-      sel.value = "new";
+      nextVal = "new";
     } else if (selectedQueueTarget.mode === "session") {
       const openVal = "sess:" + selectedQueueTarget.session_key;
       const convMatch = (state.conversations || []).find((c) =>
@@ -4394,15 +4407,23 @@ flowchart LR
         (selectedQueueTarget.session_title && c.title === selectedQueueTarget.session_title)
       );
       if (openKeySet.has(selectedQueueTarget.session_key)) {
-        sel.value = openVal;
+        nextVal = openVal;
       } else if (convMatch) {
-        sel.value = "conv:" + convMatch.id;
+        nextVal = "conv:" + convMatch.id;
       } else {
-        sel.value = "auto";
+        nextVal = "auto";
         selectedQueueTarget = { mode: "auto", session_key: "", session_title: "", gemini_conv_id: "" };
       }
-    } else {
-      sel.value = "auto";
+    }
+
+    if (html !== _lastQueueTargetHtml) {
+      sel.innerHTML = html;
+      _lastQueueTargetHtml = html;
+      _lastQueueTargetVal = "";
+    }
+    if (sel.value !== nextVal || nextVal !== _lastQueueTargetVal) {
+      sel.value = nextVal;
+      _lastQueueTargetVal = nextVal;
     }
     updateSendButtonLabel();
   }
@@ -4430,8 +4451,37 @@ flowchart LR
 
   const queueTargetSelectEl = document.getElementById("queueTargetSelect");
   if (queueTargetSelectEl) {
+    const markQueueTargetInteracting = () => {
+      _queueTargetInteracting = true;
+      if (_queueTargetInteractTimer) clearTimeout(_queueTargetInteractTimer);
+      // Safety unlock in case macOS native NSPopUpButton dismisses without firing blur/change
+      _queueTargetInteractTimer = setTimeout(() => {
+        _queueTargetInteracting = false;
+        if (_queueTargetRenderPending && document.activeElement !== queueTargetSelectEl) {
+          renderQueueTargetSelect(true);
+        }
+      }, 6000);
+    };
+    const releaseQueueTargetInteracting = () => {
+      _queueTargetInteracting = false;
+      if (_queueTargetInteractTimer) {
+        clearTimeout(_queueTargetInteractTimer);
+        _queueTargetInteractTimer = null;
+      }
+      if (_queueTargetRenderPending) {
+        setTimeout(() => {
+          if (!_queueTargetInteracting) renderQueueTargetSelect(true);
+        }, 60);
+      }
+    };
+    queueTargetSelectEl.addEventListener("pointerdown", markQueueTargetInteracting);
+    queueTargetSelectEl.addEventListener("mousedown", markQueueTargetInteracting);
+    queueTargetSelectEl.addEventListener("focus", markQueueTargetInteracting);
+    queueTargetSelectEl.addEventListener("blur", releaseQueueTargetInteracting);
+
     queueTargetSelectEl.onchange = () => {
       const val = queueTargetSelectEl.value || "auto";
+      _lastQueueTargetVal = val;
       if (val === "auto") {
         selectedQueueTarget = { mode: "auto", session_key: "", session_title: "", gemini_conv_id: "" };
       } else if (val === "new") {
@@ -4459,6 +4509,7 @@ flowchart LR
         }
       }
       updateSendButtonLabel();
+      releaseQueueTargetInteracting();
     };
   }
 

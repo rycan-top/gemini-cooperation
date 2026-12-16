@@ -42,16 +42,26 @@ function extractReadOnlyHint(args) {
   return false;
 }
 
+/**
+ * Resolve MCP server display/protocol name from MAC_MCP_SERVER_NAME (or --name CLI flag).
+ * Defaults to "mac-mcp-server".
+ */
+export function getMcpServerName() {
+  const raw = (process.env.MAC_MCP_SERVER_NAME || "").trim();
+  return raw ? raw.slice(0, 80) : "mac-mcp-server";
+}
+
 export function createMacMcpServer() {
   const profile = getToolProfile();
+  const serverName = getMcpServerName();
   const server = new McpServer(
     {
-      name: "mac-mcp-server",
+      name: serverName,
       version: "1.3.0",
     },
     {
       instructions: [
-        "Tool batching best practices for mac-mcp-server:",
+        `Tool batching best practices for ${serverName}:`,
         "1. Prefer `project_tree`, `ripgrep_search`, and `batch_read_files` over many sequential single-file reads.",
         "2. When making multiple edits across one or several files, ALWAYS bundle all changes into a SINGLE `edit_file({ edits: [...] })` call or a single `apply_patch` call instead of calling `edit_file` repeatedly.",
         "3. Every `edit_file`, `write_file`, and `apply_patch` automatically snapshots touched files for 1-click rollback in the Cooperation Changes tab.",

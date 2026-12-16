@@ -3,7 +3,7 @@ import http from "node:http";
 import os from "node:os";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { createMacMcpServer, getToolProfile } from "./server.js";
+import { createMacMcpServer, getToolProfile, getMcpServerName } from "./server.js";
 import { OAuth21Provider, getPublicOrigin } from "./oauth.js";
 import { handleDashboardRequest } from "./dashboard.js";
 import { handleCooperationRequest } from "./cooperation/web.js";
@@ -22,6 +22,7 @@ function parseArgs(argv) {
     port: Number(process.env.MAC_MCP_PORT || 3847),
     localPort: Number.isFinite(envLocalPort) && envLocalPort > 0 ? envLocalPort : null,
     shellTimeoutMs: Number(process.env.MAC_MCP_SHELL_TIMEOUT_MS || 120_000),
+    serverName: (process.env.MAC_MCP_SERVER_NAME || "").trim(),
   };
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -41,9 +42,14 @@ function parseArgs(argv) {
       args.localPort = Number(argv[++i]);
     } else if (flag === "--host" && argv[i + 1]) {
       args.host = argv[++i];
+    } else if (flag === "--name" && argv[i + 1]) {
+      args.serverName = String(argv[++i]).trim();
     } else if (flag === "--shell-timeout-ms" && argv[i + 1]) {
       args.shellTimeoutMs = Number(argv[++i]);
     }
+  }
+  if (args.serverName) {
+    process.env.MAC_MCP_SERVER_NAME = args.serverName;
   }
   if (Number.isFinite(args.shellTimeoutMs) && args.shellTimeoutMs >= 1000) {
     process.env.MAC_MCP_SHELL_TIMEOUT_MS = String(Math.min(300_000, Math.round(args.shellTimeoutMs)));
@@ -115,7 +121,7 @@ async function startStdio() {
   const server = createMacMcpServer();
   const transport = new StdioServerTransport();
   await server.connect(transport);
-  console.error("[mac-mcp-server] Running on stdio transport");
+  console.error(`[${getMcpServerName()}] Running on stdio transport`);
 }
 
 async function startHttp({ host, port, oauth, localPort = null }) {
@@ -152,7 +158,7 @@ async function startHttp({ host, port, oauth, localPort = null }) {
     if (pathname === "/health" && req.method === "GET") {
       sendJson(res, 200, {
         ok: true,
-        server: "mac-mcp-server",
+        server: getMcpServerName(),
         version: "1.4.0",
         role: dualPortIsolated ? "mcp-public" : "combined",
         dualPortIsolated,
@@ -167,7 +173,7 @@ async function startHttp({ host, port, oauth, localPort = null }) {
 
     if (pathname === "/" && req.method === "GET") {
       sendJson(res, 200, {
-        name: "mac-mcp-server",
+        name: getMcpServerName(),
         mcpEndpoint: `${origin}/mcp`,
         oauth: Boolean(oauthProvider),
         dualPortIsolated,
@@ -398,7 +404,7 @@ async function startHttp({ host, port, oauth, localPort = null }) {
       if (pathname === "/health" && req.method === "GET") {
         sendJson(res, 200, {
           ok: true,
-          server: "mac-mcp-server",
+          server: getMcpServerName(),
           version: "1.4.0",
           role: "local-ui",
           dualPortIsolated: true,
