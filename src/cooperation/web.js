@@ -39,6 +39,7 @@ import {
   readQueueItemImagesBase64,
   rebuildSearchIndex,
   reorderQueueItem,
+  reorderQueueItems,
   searchConversationsFullText,
   setSetting,
   syncPull,
@@ -2057,6 +2058,12 @@ function renderCooperationHtml(token) {
     color: var(--text-dim);
     flex-shrink: 0;
   }
+  .queue-item.pending[draggable="true"] .queue-num { cursor: grab; }
+  .queue-item.pending[draggable="true"] .queue-num:active { cursor: grabbing; }
+  .queue-item.dragging { opacity: 0.42; }
+  .queue-item.drop-before { box-shadow: inset 0 2.5px 0 var(--accent); }
+  .queue-item.drop-after { box-shadow: inset 0 -2.5px 0 var(--accent); }
+  .more-item:disabled { opacity: 0.38; cursor: not-allowed; pointer-events: none; }
 </style>
 </head>
 <body>
@@ -2320,26 +2327,6 @@ flowchart LR
       </div>
     </details>
 
-    <details class="settings-advanced-details mcp-fold" id="mcpFoldNotify">
-      <summary class="settings-advanced-summary">回复完成桌面通知（<span id="mcpNotifyStateBadge">已开启</span>）</summary>
-      <div class="settings-advanced-body" style="padding:10px 12px 12px;">
-        <div style="display:flex; flex-direction:column; gap:8px;">
-          <label style="display:flex; align-items:center; justify-content:space-between; gap:8px; cursor:pointer;">
-            <span>回复完成时弹出桌面通知（使用 App 图标）</span>
-            <input id="chkReplyNotifyEnabled" type="checkbox" checked />
-          </label>
-          <label style="display:flex; align-items:center; justify-content:space-between; gap:8px; cursor:pointer;">
-            <span class="card-meta" style="color:var(--text);">Gemini.app 已在前台时免打扰</span>
-            <input id="chkReplyNotifySkipFront" type="checkbox" checked />
-          </label>
-          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:2px;">
-            <span class="card-meta">默认走原生 App 图标通知，不再使用脚本编辑器图标</span>
-            <button id="btnTestReplyNotify" class="btn xs" type="button">测试通知</button>
-          </div>
-        </div>
-      </div>
-    </details>
-
     <details class="settings-advanced-details mcp-fold" id="mcpFoldTunnel" open>
       <summary class="settings-advanced-summary">公网隧道一键选择器（ngrok / Cloudflare / Tailscale）</summary>
       <div class="settings-advanced-body" style="padding:10px 12px 12px;">
@@ -2594,15 +2581,42 @@ flowchart LR
     </div>
   </div>
 
-  <div class="settings-group-title">额度提醒（必要配置）</div>
+  <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;padding-right:4px;">
+    <span>桌面通知</span>
+    <span id="mcpNotifyStateBadge" class="tag-quiet">已开启 · 前台免打扰</span>
+  </div>
   <div class="settings-group">
     <div class="settings-row">
       <div class="settings-row-info">
-        <div class="settings-row-label">低额度 macOS 系统通知</div>
-        <div class="settings-row-desc">当任意活跃模型池剩余额度低于阈值时自动提醒。</div>
+        <div class="settings-row-label">回复完成时弹出桌面通知（使用 App 图标）</div>
+        <div class="settings-row-desc">Gemini 后台生成完毕时通过原生 App 图标推送系统横幅提醒。</div>
       </div>
       <div class="settings-row-actions">
-        <button id="btnOpenQuotaNotifyInSettings" class="btn xs" type="button">通知阈值</button>
+        <label class="hig-switch" aria-label="回复完成时弹出桌面通知">
+          <input id="chkReplyNotifyEnabled" type="checkbox" checked />
+          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+        </label>
+      </div>
+    </div>
+    <div class="settings-row">
+      <div class="settings-row-info">
+        <div class="settings-row-label">Gemini.app 已在前台时免打扰</div>
+        <div class="settings-row-desc">当前正在查看 Gemini.app 窗口时静默跳过横幅提醒。</div>
+      </div>
+      <div class="settings-row-actions">
+        <label class="hig-switch" id="wrapReplyNotifySkipFront" aria-label="Gemini.app 已在前台时免打扰">
+          <input id="chkReplyNotifySkipFront" type="checkbox" checked />
+          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+        </label>
+      </div>
+    </div>
+    <div class="settings-row">
+      <div class="settings-row-info">
+        <div class="settings-row-label">通知通路检测</div>
+        <div class="settings-row-desc">默认走原生 App 图标通知，不再使用脚本编辑器图标；低额度告警请前往「额度」标签页配置。</div>
+      </div>
+      <div class="settings-row-actions">
+        <button id="btnTestReplyNotify" class="btn xs" type="button">测试通知</button>
       </div>
     </div>
   </div>
@@ -5308,9 +5322,10 @@ flowchart LR
           \`;
         }
 
+        const canDrag = isPending && pendingInGroup > 1;
         return \`
-          <div class="queue-item \${esc(st)}">
-            <span class="queue-num">\${badgeNum}</span>
+          <div class="queue-item \${esc(st)}" \${canDrag ? 'draggable="true" data-q-drag-id="' + esc(item.id) + '" data-q-drag-group="' + esc(g.key) + '"' : ''}>
+            <span class="queue-num" \${canDrag ? 'title="按住拖动可上下调整顺序"' : ''}>\${badgeNum}</span>
             <div class="queue-body">
               \${ctxBadgesHtml ? '<div class="card-meta" style="margin-bottom:3px;">' + ctxBadgesHtml + '</div>' : ''}
               <div class="queue-text clamp-2" data-q-expand="\${esc(item.id)}" \${isEditable ? 'data-q-dbl-edit="' + esc(item.id) + '" title="点击展开/收起，双击直接编辑"' : 'title="点击展开/收起全文"'}>\${esc(parsed.displayText || (item.has_image ? "[图片附件]" : ""))}</div>
@@ -5323,8 +5338,8 @@ flowchart LR
               <details class="more-menu" style="position:relative;">
                 <summary class="more-btn" aria-label="更多操作">\${MORE_SVG}</summary>
                 <div class="more-popover" style="right:0;min-width:110px;">
-                  \${isPending && pendingIdx > 1 ? '<button class="more-item" type="button" data-q-move="' + esc(item.id) + '" data-dir="up">上移</button>' : ''}
-                  \${isPending && pendingIdx < pendingInGroup ? '<button class="more-item" type="button" data-q-move="' + esc(item.id) + '" data-dir="down">下移</button>' : ''}
+                  \${isPending && pendingInGroup > 1 ? '<button class="more-item" type="button" data-q-move="' + esc(item.id) + '" data-dir="up"' + (pendingIdx <= 1 ? ' disabled' : '') + '>上移</button>' : ''}
+                  \${isPending && pendingInGroup > 1 ? '<button class="more-item" type="button" data-q-move="' + esc(item.id) + '" data-dir="down"' + (pendingIdx >= pendingInGroup ? ' disabled' : '') + '>下移</button>' : ''}
                   <button class="more-item" type="button" data-q-toggle="\${esc(item.id)}">标为完成</button>
                 </div>
               </details>
@@ -5488,6 +5503,7 @@ flowchart LR
 
     container.querySelectorAll("[data-q-move]").forEach((btn) => {
       btn.onclick = async () => {
+        if (btn.disabled) return;
         try {
           await api("/api/cooperation/queue/" + encodeURIComponent(btn.dataset.qMove) + "/reorder", {
             method: "POST",
@@ -5498,6 +5514,76 @@ flowchart LR
           toast("调序失败：" + err.message);
         }
       };
+    });
+
+    // Drag-and-drop reordering for pending queue items within the same session group
+    let draggedQId = null;
+    let draggedQGroup = null;
+    const clearDropIndicators = () => {
+      container.querySelectorAll(".queue-item.drop-before, .queue-item.drop-after").forEach((el) => {
+        el.classList.remove("drop-before", "drop-after");
+      });
+    };
+    container.querySelectorAll("[data-q-drag-id]").forEach((row) => {
+      row.addEventListener("dragstart", (e) => {
+        if (e.target && e.target.closest("button, details, textarea, input")) {
+          e.preventDefault();
+          return;
+        }
+        draggedQId = row.dataset.qDragId;
+        draggedQGroup = row.dataset.qDragGroup;
+        row.classList.add("dragging");
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", draggedQId);
+        }
+      });
+      row.addEventListener("dragend", () => {
+        row.classList.remove("dragging");
+        draggedQId = null;
+        draggedQGroup = null;
+        clearDropIndicators();
+      });
+      row.addEventListener("dragover", (e) => {
+        if (!draggedQId || draggedQGroup !== row.dataset.qDragGroup || draggedQId === row.dataset.qDragId) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+        clearDropIndicators();
+        const rect = row.getBoundingClientRect();
+        const placeAfter = (e.clientY - rect.top) > rect.height / 2;
+        row.classList.add(placeAfter ? "drop-after" : "drop-before");
+      });
+      row.addEventListener("dragleave", () => {
+        row.classList.remove("drop-before", "drop-after");
+      });
+      row.addEventListener("drop", async (e) => {
+        if (!draggedQId || draggedQGroup !== row.dataset.qDragGroup || draggedQId === row.dataset.qDragId) return;
+        e.preventDefault();
+        const rect = row.getBoundingClientRect();
+        const placeAfter = (e.clientY - rect.top) > rect.height / 2;
+        const targetId = row.dataset.qDragId;
+        const srcId = draggedQId;
+        const grp = draggedQGroup;
+        clearDropIndicators();
+        const groupRows = Array.from(container.querySelectorAll('[data-q-drag-group="' + CSS.escape(grp) + '"]'));
+        const ids = groupRows.map((el) => el.dataset.qDragId).filter(Boolean);
+        const fromIdx = ids.indexOf(srcId);
+        if (fromIdx < 0) return;
+        ids.splice(fromIdx, 1);
+        let toIdx = ids.indexOf(targetId);
+        if (toIdx < 0) return;
+        if (placeAfter) toIdx += 1;
+        ids.splice(toIdx, 0, srcId);
+        try {
+          await api("/api/cooperation/queue/reorder", {
+            method: "POST",
+            body: JSON.stringify({ ordered_ids: ids }),
+          });
+          await loadState();
+        } catch (err) {
+          toast("拖动调序失败：" + err.message);
+        }
+      });
     });
     container.querySelectorAll("[data-q-edit]").forEach((btn) => {
       btn.onclick = () => openInlineEditor(btn.dataset.qEdit);
@@ -6730,6 +6816,7 @@ flowchart LR
 
   const openSyncModal = () => {
     refreshSyncAndSettings();
+    window.__COOPERATION_OPS__?.refreshMcpIdentity?.();
     document.getElementById("syncDialog").showModal();
   };
   document.getElementById("btnOpenSync").onclick = openSyncModal;
@@ -7325,6 +7412,136 @@ flowchart LR
         '</div>';
     }
 
+    // 3.2 Inline Quota Usage Alert Panel (Model Multi-Select + 5h/Weekly Pool + Percentage Threshold)
+    const notifyCfg = (data.quota_config && data.quota_config.notify) || {
+      enabled: true,
+      threshold_pct: 20,
+      selected_pools: [],
+      window_mode: "both",
+    };
+    const alertEnabled = notifyCfg.enabled !== false;
+    const alertThreshold = Number.isFinite(Number(notifyCfg.threshold_pct)) ? Number(notifyCfg.threshold_pct) : 20;
+    const selectedAlertPools = Array.isArray(notifyCfg.selected_pools) ? notifyCfg.selected_pools : [];
+    const selectedAlertSet = new Set(selectedAlertPools);
+    const alertWinMode = notifyCfg.window_mode === "5h" || notifyCfg.window_mode === "weekly" ? notifyCfg.window_mode : "both";
+    const activeLowAlerts = Array.isArray(data.low_alerts) ? data.low_alerts : [];
+
+    const modelOptions = [
+      { id: "agy_gemini_weekly", title: "Gemini 4 双周期池", sub: "Neon / Carbon / Hydrogen" },
+      { id: "agy_claude_5h", title: "Claude 5.5 / OSS 池", sub: "Opus / Sonnet" },
+      { id: "gemini_app", title: "Gemini App", sub: "客户端 / 网页" },
+    ];
+    for (const p of agyPools) {
+      if (p && p.pool && !modelOptions.some((m) => m.id === p.pool)) {
+        modelOptions.push({
+          id: p.pool,
+          title: p.title || p.pool,
+          sub: Array.isArray(p.families) && p.families.length ? p.families.slice(0, 2).join(" / ") : "自定义池",
+        });
+      }
+    }
+
+    const winModeText = alertWinMode === "5h" ? "5h 滚动池" : (alertWinMode === "weekly" ? "Weekly 周池" : "5h + Weekly 双池");
+    const alertSummaryMeta = !alertEnabled
+      ? "已关闭"
+      : (selectedAlertPools.length === 0
+          ? "未选模型 · 不告警"
+          : ("已选 " + selectedAlertPools.length + " 项 · " + winModeText + " · ≤ " + alertThreshold + "%"));
+    const alertHeaderBadge = activeLowAlerts.length > 0
+      ? '<span class="tag-quiet" style="color:var(--danger);border-color:var(--danger-border);background:var(--danger-soft);">当前触发 ' + activeLowAlerts.length + ' 项告警</span>'
+      : '<span class="card-meta">' + esc(alertSummaryMeta) + '</span>';
+
+    const modelChipsHtml = modelOptions.map((m) => {
+      const active = selectedAlertSet.has(m.id);
+      return (
+        '<button type="button" class="quota-alert-model-chip' + (active ? ' active' : '') + '" data-alert-pool="' + esc(m.id) + '" aria-pressed="' + (active ? 'true' : 'false') + '">' +
+          '<span class="quota-alert-model-dot" aria-hidden="true"></span>' +
+          '<span>' + esc(m.title) + '</span>' +
+          '<span class="quota-alert-model-sub">' + esc(m.sub) + '</span>' +
+        '</button>'
+      );
+    }).join("");
+
+    const pctPresets = [10, 15, 20, 30, 50];
+    const pctPresetsHtml = pctPresets.map((v) =>
+      '<button type="button" class="quota-alert-pct-btn' + (alertThreshold === v ? ' active' : '') + '" data-alert-pct="' + v + '">' + v + '%</button>'
+    ).join("");
+
+    let alertFootHtml = "";
+    if (!alertEnabled) {
+      alertFootHtml = '<div class="quota-card-foot">用量告警已关闭，不会推送低额度系统通知。</div>';
+    } else if (selectedAlertPools.length === 0) {
+      alertFootHtml = '<div class="quota-card-foot">未选择任何模型，当前<strong>不会触发任何告警</strong>；点击上方模型胶囊即可仅对所选模型开启监控。</div>';
+    } else if (activeLowAlerts.length > 0) {
+      alertFootHtml =
+        '<div class="quota-alert-active-list">' +
+          activeLowAlerts.map((al) =>
+            '<div><strong>• ' + esc(al.title) + '</strong>：' + esc(al.body) + '</div>'
+          ).join("") +
+        '</div>';
+    } else {
+      alertFootHtml = '<div class="quota-card-foot">仅监控已选的 <strong>' + selectedAlertPools.length + '</strong> 个模型 · <strong>' + esc(winModeText) + '</strong> 剩余比例 ≤ <strong>' + alertThreshold + '%</strong> 时推送原生通知（同池 30 分钟内防重复）。</div>';
+    }
+
+    const alertsOpenAttr = getQuotaFoldOpen("alerts", true) ? " open" : "";
+    const quotaAlertSectionHtml =
+      '<details class="quota-section-fold" data-quota-fold="alerts"' + alertsOpenAttr + '>' +
+        '<summary class="quota-section-head">' +
+          '<span class="quota-section-fold-title"><span class="fold-caret" aria-hidden="true">▸</span><span>用量告警</span></span>' +
+          alertHeaderBadge +
+        '</summary>' +
+        '<div class="quota-section-fold-body">' +
+          '<div class="quota-card quota-alert-card">' +
+            '<div class="quota-alert-row">' +
+              '<div style="min-width:0;flex:1;">' +
+                '<div class="quota-card-title" style="font-size:13.5px;">低额度桌面通知告警</div>' +
+                '<div class="card-meta">按模型与时间窗口独立监控，不选择模型则静默不告警</div>' +
+              '</div>' +
+              '<div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">' +
+                '<button id="btnTestQuotaAlertInline" class="btn xs" type="button">测试告警</button>' +
+                '<label class="hig-switch" aria-label="开启用量低余量桌面告警">' +
+                  '<input id="chkQuotaAlertEnabled" type="checkbox"' + (alertEnabled ? ' checked' : '') + ' />' +
+                  '<span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>' +
+                '</label>' +
+              '</div>' +
+            '</div>' +
+            '<div class="quota-alert-block' + (alertEnabled ? '' : ' is-muted') + '">' +
+              '<div class="quota-alert-subhead">' +
+                '<span>1. 选择告警模型（多选 · 未选则不告警）</span>' +
+                (selectedAlertPools.length > 0
+                  ? '<button id="btnClearAlertModels" class="btn xs" type="button" style="padding:1px 7px;font-size:11px;">清空选择</button>'
+                  : '<span class="card-meta" style="font-weight:400;">当前未选（静默）</span>') +
+              '</div>' +
+              '<div class="quota-alert-models">' + modelChipsHtml + '</div>' +
+            '</div>' +
+            '<div class="quota-alert-block' + (alertEnabled ? '' : ' is-muted') + '">' +
+              '<div class="quota-alert-controls">' +
+                '<div style="display:flex;flex-direction:column;gap:5px;">' +
+                  '<span class="quota-alert-subhead">2. 监控额度池</span>' +
+                  '<div class="style-seg" role="group" aria-label="监控额度池窗口">' +
+                    '<button type="button" class="style-seg-btn' + (alertWinMode === '5h' ? ' active' : '') + '" data-alert-win="5h" style="padding:4px 10px;font-size:12px;">5h 滚动池</button>' +
+                    '<button type="button" class="style-seg-btn' + (alertWinMode === 'weekly' ? ' active' : '') + '" data-alert-win="weekly" style="padding:4px 10px;font-size:12px;">Weekly 周池</button>' +
+                    '<button type="button" class="style-seg-btn' + (alertWinMode === 'both' ? ' active' : '') + '" data-alert-win="both" style="padding:4px 10px;font-size:12px;">5h + Weekly</button>' +
+                  '</div>' +
+                '</div>' +
+                '<div style="display:flex;flex-direction:column;gap:5px;">' +
+                  '<span class="quota-alert-subhead">3. 剩余额度告警比例（≤ 阈值触发）</span>' +
+                  '<div class="quota-alert-pct-presets">' +
+                    pctPresetsHtml +
+                    '<span class="quota-alert-pct-input-wrap">' +
+                      '<input id="inpQuotaAlertThreshold" class="quota-alert-pct-input" type="number" min="5" max="80" step="5" value="' + alertThreshold + '" aria-label="自定义告警比例" />' +
+                      '<span>%</span>' +
+                      '<button id="btnSaveQuotaAlertThreshold" class="btn xs primary" type="button" style="padding:3px 8px;">应用</button>' +
+                    '</span>' +
+                  '</div>' +
+                '</div>' +
+              '</div>' +
+            '</div>' +
+            alertFootHtml +
+          '</div>' +
+        '</div>' +
+      '</details>';
+
     // 3.5 Standalone Section: DeepSeek Official Balance (¥ / $) & Spending Ledger
     const ds = data.deepseek || null;
     let deepseekSectionHtml = "";
@@ -7507,6 +7724,7 @@ flowchart LR
       '</div>' +
       '<div class="quota-grid-2">' + agyCardsHtml + '</div>' +
       gemAppHtml +
+      quotaAlertSectionHtml +
       externalApiHtml +
       commonSectionHtml +
       exclusiveHtml;
@@ -7904,6 +8122,102 @@ flowchart LR
         if (usedInp) usedInp.value = cfg.paid_api_external_used_usd > 0 ? String(cfg.paid_api_external_used_usd) : "";
         dlg.showModal();
         budInp?.focus();
+      };
+    }
+
+    const saveInlineQuotaAlertPatch = async (patch, successMsg) => {
+      try {
+        const res = await api("/api/cooperation/quota/config", {
+          method: "POST",
+          body: JSON.stringify(patch),
+        });
+        if (res?.quota) {
+          latestQuotaData = res.quota;
+          renderQuotaDashboard(res.quota);
+        }
+        if (successMsg) toast(successMsg);
+      } catch (err) {
+        toast("保存告警配置失败：" + err.message);
+      }
+    };
+
+    const chkAlertOn = document.getElementById("chkQuotaAlertEnabled");
+    if (chkAlertOn) {
+      chkAlertOn.onchange = () => {
+        const on = Boolean(chkAlertOn.checked);
+        saveInlineQuotaAlertPatch({ low_quota_notify_enabled: on }, on ? "已开启用量低余量告警" : "已关闭用量低余量告警");
+      };
+    }
+
+    root.querySelectorAll("[data-alert-pool]").forEach((chip) => {
+      chip.onclick = () => {
+        const poolId = chip.dataset.alertPool || "";
+        if (!poolId) return;
+        const curNotify = (latestQuotaData?.quota_config?.notify) || notifyCfg;
+        const nextSet = new Set(Array.isArray(curNotify.selected_pools) ? curNotify.selected_pools : []);
+        const adding = !nextSet.has(poolId);
+        if (adding) nextSet.add(poolId);
+        else nextSet.delete(poolId);
+        const nextArr = Array.from(nextSet);
+        saveInlineQuotaAlertPatch(
+          { low_quota_selected_pools: nextArr },
+          nextArr.length === 0 ? "已取消全部告警模型（当前不告警）" : (adding ? "已加入监控模型" : "已移除监控模型")
+        );
+      };
+    });
+
+    const btnClearAlertModels = document.getElementById("btnClearAlertModels");
+    if (btnClearAlertModels) {
+      btnClearAlertModels.onclick = () => {
+        saveInlineQuotaAlertPatch({ low_quota_selected_pools: [] }, "已清空告警模型（当前不告警）");
+      };
+    }
+
+    root.querySelectorAll("[data-alert-win]").forEach((btn) => {
+      btn.onclick = () => {
+        const mode = btn.dataset.alertWin || "both";
+        const label = mode === "5h" ? "5h 滚动池" : (mode === "weekly" ? "Weekly 周池" : "5h + Weekly 双池");
+        saveInlineQuotaAlertPatch({ low_quota_window_mode: mode }, "告警额度池已设为：" + label);
+      };
+    });
+
+    root.querySelectorAll("[data-alert-pct]").forEach((btn) => {
+      btn.onclick = () => {
+        const pct = Number(btn.dataset.alertPct || 20);
+        saveInlineQuotaAlertPatch({ low_quota_threshold_pct: pct }, "告警剩余比例阈值已设为 ≤ " + pct + "%");
+      };
+    });
+
+    const inpAlertPct = document.getElementById("inpQuotaAlertThreshold");
+    const btnSaveAlertPct = document.getElementById("btnSaveQuotaAlertThreshold");
+    const applyCustomAlertPct = () => {
+      const raw = Number(inpAlertPct?.value || 20);
+      const clamped = Number.isFinite(raw) ? Math.max(5, Math.min(80, Math.round(raw))) : 20;
+      if (inpAlertPct) inpAlertPct.value = String(clamped);
+      saveInlineQuotaAlertPatch({ low_quota_threshold_pct: clamped }, "告警剩余比例阈值已设为 ≤ " + clamped + "%");
+    };
+    if (btnSaveAlertPct) btnSaveAlertPct.onclick = applyCustomAlertPct;
+    if (inpAlertPct) {
+      inpAlertPct.onkeydown = (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          applyCustomAlertPct();
+        }
+      };
+    }
+
+    const btnTestQuotaAlertInline = document.getElementById("btnTestQuotaAlertInline");
+    if (btnTestQuotaAlertInline) {
+      btnTestQuotaAlertInline.onclick = () => {
+        if (window.webkit?.messageHandlers?.notifyLowQuota) {
+          window.webkit.messageHandlers.notifyLowQuota.postMessage({
+            title: "Gemini Cooperation 用量告警测试",
+            body: "通知链路正常：仅对已勾选模型在所选额度池（" + winModeText + "）剩余 ≤ " + alertThreshold + "% 时推送提醒。",
+          });
+          toast("已发送测试告警通知");
+        } else {
+          toast("请在原生 Gemini Cooperation 浮窗中测试系统通知");
+        }
       };
     }
 
@@ -9066,6 +9380,13 @@ export async function handleCooperationRequest(req, res, pathname, url) {
     if (pathname === "/api/cooperation/queue/clear" && req.method === "POST") {
       const body = await readJsonBody(req);
       sendJson(res, 200, { ok: true, ...clearQueueItems(body.mode || "sent") });
+      return true;
+    }
+
+    if (pathname === "/api/cooperation/queue/reorder" && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const result = reorderQueueItems(body.ordered_ids || body.ids || []);
+      sendJson(res, 200, result);
       return true;
     }
 
