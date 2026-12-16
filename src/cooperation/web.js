@@ -1993,20 +1993,21 @@ function renderCooperationHtml(token) {
       border: 1px solid #d0d7de !important;
     }
   }
-  .unified-input-box { position: relative; }
+  .queue-composer-card { overflow: visible !important; position: relative; z-index: 30; }
+  .unified-input-box { position: relative; overflow: visible !important; }
   .composer-cmd-popover {
     display: none;
     position: absolute;
     left: 0;
     right: 0;
-    bottom: calc(100% + 6px);
-    max-height: 240px;
+    top: calc(100% + 6px);
+    max-height: 280px;
     overflow-y: auto;
     background: var(--bg-elevated);
     border: 1px solid var(--border-strong);
     border-radius: 10px;
-    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
-    z-index: 60;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+    z-index: 120;
     padding: 4px;
   }
   .composer-cmd-popover.open { display: block; }
