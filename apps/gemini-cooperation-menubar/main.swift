@@ -2411,25 +2411,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                         finishAndRestore(["ok": false, "deleted_remote": false, "hint": "未在 Gemini 侧边栏找到该会话"])
                         return
                     }
+                    // NOTE: On macOS, AXShowMenu enters NSMenu's modal tracking loop and often returns
+                    // kAXErrorCannotComplete (-25204) on IPC timeout EVEN THOUGH the menu DID open!
+                    AXUIElementSetMessagingTimeout(btn, 0.22)
                     let menuErr = AXUIElementPerformAction(btn, kAXShowMenuAction as CFString)
-                    guard menuErr == .success else {
-                        self.logPaste("deleteRemote showMenuFailed convId=\(targetConvId) err=\(menuErr.rawValue)")
-                        finishAndRestore(["ok": false, "deleted_remote": false, "hint": "无法打开 Gemini 会话右键菜单"])
-                        return
+                    let appEl = AXUIElementCreateApplication(geminiApp.processIdentifier)
+                    if menuErr != .success && menuErr != .cannotComplete {
+                        self.logPaste("deleteRemote showMenuFailed convId=\(targetConvId) err=\(menuErr.rawValue), trying right-click")
                     }
                     Thread.sleep(forTimeInterval: 0.14)
-                    let appEl = AXUIElementCreateApplication(geminiApp.processIdentifier)
-                    guard self.pressDeleteMenuItem(appEl) else {
+                    var clickedDeleteItem = self.pressDeleteMenuItem(appEl)
+                    if !clickedDeleteItem, let f = self.axFrame(btn), f.width > 4 && f.height > 4 {
+                        // Fallback: CGEvent right-click at sidebar button center
+                        let pt = CGPoint(x: f.midX, y: f.midY)
+                        if let down = CGEvent(mouseEventSource: nil, mouseType: .rightMouseDown, mouseCursorPosition: pt, mouseButton: .right),
+                           let up = CGEvent(mouseEventSource: nil, mouseType: .rightMouseUp, mouseCursorPosition: pt, mouseButton: .right) {
+                            down.post(tap: .cghidEventTap)
+                            usleep(25_000)
+                            up.post(tap: .cghidEventTap)
+                            Thread.sleep(forTimeInterval: 0.18)
+                            clickedDeleteItem = self.pressDeleteMenuItem(appEl)
+                        }
+                    }
+                    guard clickedDeleteItem else {
                         self.postKeyPress(keyCode: CGKeyCode(kVK_Escape), flags: [])
-                        self.logPaste("deleteRemote menuItemNotFound convId=\(targetConvId)")
+                        self.logPaste("deleteRemote menuItemNotFound convId=\(targetConvId) showMenuErr=\(menuErr.rawValue)")
                         finishAndRestore(["ok": false, "deleted_remote": false, "hint": "未在菜单中找到「删除」选项"])
                         return
                     }
 
-                    // Wait briefly for confirmation sheet/alert and click confirm
+                    // Wait for confirmation sheet/alert and click confirm
                     var confirmed = false
-                    for _ in 0..<8 {
-                        Thread.sleep(forTimeInterval: 0.08)
+                    for _ in 0..<12 {
+                        Thread.sleep(forTimeInterval: 0.09)
                         if self.pressConfirmDeleteButton(appEl) {
                             confirmed = true
                             break
