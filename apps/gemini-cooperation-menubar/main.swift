@@ -1061,212 +1061,406 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         let proceedWithPaste: (_ actualKey: String, _ actualTitle: String, _ alreadyCheckedBusy: Bool) -> Void = { [weak self] actualKey, actualTitle, alreadyCheckedBusy in
             guard let self else { return }
             let geminiBundleId = "com.google.GeminiMacOS"
-            self.activateGeminiApp()
-            self.waitForFrontmost(bundleId: geminiBundleId, attemptsLeft: 45) { [weak self] becameFront in
+
+            // Anti-merge Guard 1: enforce 2.2s post-send grace window before Gemini mounts its Stop button
+            if checkBusyAfterSwitch && self.isWithinPostSendAntiMergeGrace(actualKey) {
+                self.logPaste("reqId=\(reqId) antiMergeGrace active for key=\(actualKey) title=\(actualTitle)")
+                finishPaste([
+                    "ok": true,
+                    "copied": false,
+                    "pasted": false,
+                    "auto_sent": false,
+                    "target_busy": true,
+                    "session_key": actualKey,
+                    "session_title": actualTitle,
+                    "hint": "上一条消息刚发出，正在等待回复启动，已自动排入队列防止两条消息合并",
+                ])
+                return
+            }
+
+            let runClipboardFallback: (_ alreadyTypedInComposer: Bool) -> Void = { [weak self] alreadyTypedInComposer in
                 guard let self else { return }
-                let frontId = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "nil"
-                if !becameFront {
-                    self.logPaste("afterWait becameFront=false frontmost=\(frontId)")
-                    pb.clearContents()
-                    if let firstImg = decodedImages.first { pb.writeObjects([firstImg]) }
-                    if hasText { pb.setString(text, forType: .string) }
-                    finishPaste([
-                        "ok": true,
-                        "copied": true,
-                        "pasted": false,
-                        "auto_sent": false,
-                        "hint": "已复制到剪贴板，但未能自动切到 Gemini.app（当前前台：\(frontId)）",
-                    ])
-                    return
-                }
+                self.activateGeminiApp()
+                self.waitForFrontmost(bundleId: geminiBundleId, attemptsLeft: 45) { [weak self] becameFront in
+                    guard let self else { return }
+                    let frontId = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "nil"
+                    if !becameFront {
+                        self.logPaste("afterWait becameFront=false frontmost=\(frontId)")
+                        pb.clearContents()
+                        if let firstImg = decodedImages.first { pb.writeObjects([firstImg]) }
+                        if hasText { pb.setString(text, forType: .string) }
+                        finishPaste([
+                            "ok": true,
+                            "copied": true,
+                            "pasted": false,
+                            "auto_sent": false,
+                            "hint": "已复制到剪贴板，但未能自动切到 Gemini.app（当前前台：\(frontId)）",
+                        ])
+                        return
+                    }
 
-                // Anti-merge Guard 1: enforce 2.2s post-send grace window before Gemini mounts its Stop button
-                if checkBusyAfterSwitch && self.isWithinPostSendAntiMergeGrace(actualKey) {
-                    self.logPaste("reqId=\(reqId) antiMergeGrace active for key=\(actualKey) title=\(actualTitle)")
-                    finishPaste([
-                        "ok": true,
-                        "copied": false,
-                        "pasted": false,
-                        "auto_sent": false,
-                        "target_busy": true,
-                        "session_key": actualKey,
-                        "session_title": actualTitle,
-                        "hint": "上一条消息刚发出，正在等待回复启动，已自动排入队列防止两条消息合并",
-                    ])
-                    return
-                }
+                    // Only run pre-paste busy guard if text isn't already typed by us and we haven't JUST verified idle
+                    if !alreadyTypedInComposer && checkBusyAfterSwitch && !alreadyCheckedBusy {
+                        let preCheck = self.fastFocusedWindowBusyCheck()
+                        if preCheck.busy || preCheck.composerHasText {
+                            self.logPaste("reqId=\(reqId) aborted pre-paste busy=\(preCheck.busy) composerHasText=\(preCheck.composerHasText) label=\(preCheck.matchedLabel)")
+                            finishPaste([
+                                "ok": true,
+                                "copied": false,
+                                "pasted": false,
+                                "auto_sent": false,
+                                "target_busy": true,
+                                "composer_has_text": preCheck.composerHasText,
+                                "matched_label": preCheck.matchedLabel,
+                                "session_key": actualKey,
+                                "session_title": actualTitle,
+                                "hint": preCheck.composerHasText ? "Gemini 输入框仍有未发送内容，已暂停下一条防止消息拼接" : "Gemini 正在回复中，已保留在队列等待",
+                            ])
+                            return
+                        }
+                    }
 
-                // Only run pre-paste busy guard if we haven't JUST verified idle right before activation
-                if checkBusyAfterSwitch && !alreadyCheckedBusy {
-                    let preCheck = self.fastFocusedWindowBusyCheck()
-                    if preCheck.busy || preCheck.composerHasText {
-                        self.logPaste("reqId=\(reqId) aborted pre-paste busy=\(preCheck.busy) composerHasText=\(preCheck.composerHasText) label=\(preCheck.matchedLabel)")
+                    let focusedFast = self.focusGeminiComposerIfNeeded()
+
+                    // Anti-merge Guard 2: 1-IPC live AXValue check right after focusing composer — NEVER Cmd+V onto existing text!
+                    if !alreadyTypedInComposer && checkBusyAfterSwitch && !self.readLiveComposerText().isEmpty {
+                        self.logPaste("reqId=\(reqId) aborted right before Cmd+V: composer non-empty key=\(actualKey)")
                         finishPaste([
                             "ok": true,
                             "copied": false,
                             "pasted": false,
                             "auto_sent": false,
                             "target_busy": true,
-                            "composer_has_text": preCheck.composerHasText,
-                            "matched_label": preCheck.matchedLabel,
+                            "composer_has_text": true,
                             "session_key": actualKey,
                             "session_title": actualTitle,
-                            "hint": preCheck.composerHasText ? "Gemini 输入框仍有未发送内容，已暂停下一条防止消息拼接" : "Gemini 正在回复中，已保留在队列等待",
+                            "hint": "检测到 Gemini 输入框已有文字，已自动排队防止两条消息合并",
                         ])
                         return
                     }
-                }
 
-                let focusedFast = self.focusGeminiComposerIfNeeded()
-
-                // Anti-merge Guard 2: 1-IPC live AXValue check right after focusing composer — NEVER Cmd+V onto existing text!
-                if checkBusyAfterSwitch && !self.readLiveComposerText().isEmpty {
-                    self.logPaste("reqId=\(reqId) aborted right before Cmd+V: composer non-empty key=\(actualKey)")
-                    finishPaste([
-                        "ok": true,
-                        "copied": false,
-                        "pasted": false,
-                        "auto_sent": false,
-                        "target_busy": true,
-                        "composer_has_text": true,
-                        "session_key": actualKey,
-                        "session_title": actualTitle,
-                        "hint": "检测到 Gemini 输入框已有文字，已自动排队防止两条消息合并",
-                    ])
-                    return
-                }
-
-                let finishSend: (_ sendBtnFallback: AXUIElement?, _ waitedUploadMs: Int) -> Void = { sendBtnFallback, waitedUploadMs in
-                    let reportOutcome: (_ sentOk: Bool, _ composerStillHasText: Bool) -> Void = { sentOk, composerStillHasText in
-                        let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - pasteStartTs) * 1000)
-                        if sentOk {
-                            if autoSend {
-                                self.recordNativeSendSuccess(actualKey)
+                    let finishSend: (_ sendBtnFallback: AXUIElement?, _ waitedUploadMs: Int) -> Void = { sendBtnFallback, waitedUploadMs in
+                        let reportOutcome: (_ sentOk: Bool, _ composerStillHasText: Bool) -> Void = { sentOk, composerStillHasText in
+                            let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - pasteStartTs) * 1000)
+                            if sentOk {
+                                if autoSend {
+                                    self.recordNativeSendSuccess(actualKey)
+                                }
+                                self.logPaste("sent ok fallback=true autoSend=\(autoSend) focusedFast=\(focusedFast) imgs=\(decodedImages.count) textLen=\(text.count) waitedUploadMs=\(waitedUploadMs) elapsedMs=\(elapsedMs)")
+                                finishPaste([
+                                    "ok": true,
+                                    "copied": true,
+                                    "pasted": true,
+                                    "auto_sent": autoSend,
+                                    "elapsed_ms": elapsedMs,
+                                    "waited_upload_ms": waitedUploadMs,
+                                    "image_count": decodedImages.count,
+                                    "session_key": actualKey,
+                                    "session_title": actualTitle,
+                                ])
+                            } else {
+                                // Anti-merge Guard 3: if Gemini rejected Return mid-stream, clean up our unsent text so it can't merge later!
+                                if composerStillHasText && decodedImages.isEmpty && hasText {
+                                    self.clearUnsentPastedComposerText(text)
+                                }
+                                self.logPaste("sent NOT_SUBMITTED composerStillHasText=\(composerStillHasText) textLen=\(text.count) elapsedMs=\(elapsedMs)")
+                                finishPaste([
+                                    "ok": true,
+                                    "copied": true,
+                                    "pasted": false,
+                                    "auto_sent": false,
+                                    "target_busy": true,
+                                    "composer_has_text": false,
+                                    "elapsed_ms": elapsedMs,
+                                    "session_key": actualKey,
+                                    "session_title": actualTitle,
+                                    "hint": "Gemini 刚开始回复，消息已安全退回队列等待本轮回复完成后单独发送",
+                                ])
                             }
-                            self.logPaste("sent ok autoSend=\(autoSend) focusedFast=\(focusedFast) imgs=\(decodedImages.count) textLen=\(text.count) waitedUploadMs=\(waitedUploadMs) elapsedMs=\(elapsedMs)")
-                            finishPaste([
-                                "ok": true,
-                                "copied": true,
-                                "pasted": true,
-                                "auto_sent": autoSend,
-                                "elapsed_ms": elapsedMs,
-                                "waited_upload_ms": waitedUploadMs,
-                                "image_count": decodedImages.count,
-                                "session_key": actualKey,
-                                "session_title": actualTitle,
-                            ])
-                        } else {
-                            // Anti-merge Guard 3: if Gemini rejected Return mid-stream, clean up our unsent text so it can't merge later!
-                            if composerStillHasText && decodedImages.isEmpty && hasText {
-                                self.clearUnsentPastedComposerText(text)
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                                self.restorePasteboard(pb, snapshot: savedClipboard)
                             }
-                            self.logPaste("sent NOT_SUBMITTED composerStillHasText=\(composerStillHasText) textLen=\(text.count) elapsedMs=\(elapsedMs)")
-                            finishPaste([
-                                "ok": true,
-                                "copied": true,
-                                "pasted": false,
-                                "auto_sent": false,
-                                "target_busy": true,
-                                "composer_has_text": false,
-                                "elapsed_ms": elapsedMs,
-                                "session_key": actualKey,
-                                "session_title": actualTitle,
-                                "hint": "Gemini 刚开始回复，消息已安全退回队列等待本轮回复完成后单独发送",
-                            ])
                         }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                            self.restorePasteboard(pb, snapshot: savedClipboard)
-                        }
-                    }
 
-                    if autoSend {
-                        if !decodedImages.isEmpty {
-                            _ = self.focusGeminiComposerIfNeeded()
+                        // CRITICAL: For text-only sends, verify text ACTUALLY entered the composer before pressing Return
+                        // so we NEVER falsely report `sent ok` when Cmd+V was dropped!
+                        if decodedImages.isEmpty && hasText {
+                            let preSubmitText = self.readLiveComposerText()
+                            if preSubmitText.isEmpty {
+                                let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - pasteStartTs) * 1000)
+                                self.logPaste("fallback ABORTED: composer still empty after paste textLen=\(text.count) elapsedMs=\(elapsedMs)")
+                                finishPaste([
+                                    "ok": true,
+                                    "copied": true,
+                                    "pasted": false,
+                                    "auto_sent": false,
+                                    "elapsed_ms": elapsedMs,
+                                    "session_key": actualKey,
+                                    "session_title": actualTitle,
+                                    "hint": "未能将文字写入 Gemini 输入框，已保留在队列中重试",
+                                ])
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                                    self.restorePasteboard(pb, snapshot: savedClipboard)
+                                }
+                                return
+                            }
                         }
-                        self.postKeyPress(keyCode: CGKeyCode(kVK_Return), flags: [])
-                        // Ultra-fast 1-IPC submission check at 85ms: if cached composer is empty, return immediately!
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.085) { [weak self] in
-                            guard let self else { return }
-                            self.sidebarCacheLock.lock()
-                            let cachedComp = self.cachedComposerElement
-                            self.sidebarCacheLock.unlock()
-                            if let comp = cachedComp {
-                                AXUIElementSetMessagingTimeout(comp, 0.12)
-                                var valRef: CFTypeRef?
-                                if AXUIElementCopyAttributeValue(comp, kAXValueAttribute as CFString, &valRef) == .success,
-                                   let rawVal = valRef as? String,
-                                   rawVal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+
+                        if autoSend {
+                            if !decodedImages.isEmpty {
+                                _ = self.focusGeminiComposerIfNeeded()
+                            }
+                            self.postKeyPress(keyCode: CGKeyCode(kVK_Return), flags: [])
+                            // Ultra-fast 1-IPC submission check at 85ms: if cached composer is empty, return immediately!
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.085) { [weak self] in
+                                guard let self else { return }
+                                self.sidebarCacheLock.lock()
+                                let cachedComp = self.cachedComposerElement
+                                self.sidebarCacheLock.unlock()
+                                if let comp = cachedComp {
+                                    AXUIElementSetMessagingTimeout(comp, 0.12)
+                                    var valRef: CFTypeRef?
+                                    if AXUIElementCopyAttributeValue(comp, kAXValueAttribute as CFString, &valRef) == .success,
+                                       let rawVal = valRef as? String,
+                                       rawVal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                        reportOutcome(true, false)
+                                        return
+                                    }
+                                }
+                                let st1 = self.fastFocusedWindowBusyCheck()
+                                if !st1.composerHasText {
                                     reportOutcome(true, false)
                                     return
                                 }
-                            }
-                            let st1 = self.fastFocusedWindowBusyCheck()
-                            if !st1.composerHasText {
-                                reportOutcome(true, false)
-                                return
-                            }
-                            // Composer still has text: try AXPress Send button once if enabled & not busy
-                            if !st1.busy {
-                                var targetBtn: AXUIElement? = nil
-                                if let btn = sendBtnFallback,
-                                   self.axBoolAttr(btn, kAXEnabledAttribute as String, defaultValue: false) {
-                                    targetBtn = btn
-                                } else {
-                                    let readiness = self.inspectComposerUploadReadiness()
-                                    if readiness.sendEnabled, let liveBtn = readiness.sendButton {
-                                        targetBtn = liveBtn
+                                // Composer still has text: try AXPress Send button once if enabled & not busy
+                                if !st1.busy {
+                                    var targetBtn: AXUIElement? = nil
+                                    if let btn = sendBtnFallback,
+                                       self.axBoolAttr(btn, kAXEnabledAttribute as String, defaultValue: false) {
+                                        targetBtn = btn
+                                    } else {
+                                        let readiness = self.inspectComposerUploadReadiness()
+                                        if readiness.sendEnabled, let liveBtn = readiness.sendButton {
+                                            targetBtn = liveBtn
+                                        }
+                                    }
+                                    if let btn = targetBtn {
+                                        _ = AXUIElementPerformAction(btn, kAXPressAction as CFString)
+                                        self.logPaste("autoSend fallback AXPress sendBtn imgs=\(decodedImages.count)")
                                     }
                                 }
-                                if let btn = targetBtn {
-                                    _ = AXUIElementPerformAction(btn, kAXPressAction as CFString)
-                                    self.logPaste("autoSend fallback AXPress sendBtn imgs=\(decodedImages.count)")
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self] in
+                                    guard let self else { return }
+                                    let st2 = self.fastFocusedWindowBusyCheck()
+                                    if st2.composerHasText {
+                                        reportOutcome(false, true)
+                                    } else {
+                                        reportOutcome(true, false)
+                                    }
                                 }
                             }
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self] in
-                                guard let self else { return }
-                                let st2 = self.fastFocusedWindowBusyCheck()
-                                if st2.composerHasText {
-                                    reportOutcome(false, true)
-                                } else {
-                                    reportOutcome(true, false)
-                                }
-                            }
+                        } else {
+                            reportOutcome(true, false)
                         }
-                    } else {
-                        reportOutcome(true, false)
                     }
-                }
 
-                let triggerAfterPaste: () -> Void = {
-                    if decodedImages.isEmpty || !autoSend {
-                        let returnDelay: TimeInterval = hasText ? 0.045 : 0.02
-                        DispatchQueue.main.asyncAfter(deadline: .now() + returnDelay) {
+                    if alreadyTypedInComposer {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
                             finishSend(nil, 0)
                         }
                         return
                     }
-                    let maxWait = min(25.0, 10.0 + Double(decodedImages.count) * 4.0)
-                    self.waitForImagesReadyThenSend(maxWaitSeconds: maxWait) { sendBtn, waitedMs in
-                        DispatchQueue.main.async {
-                            finishSend(sendBtn, waitedMs)
+
+                    let triggerAfterPaste: () -> Void = {
+                        if decodedImages.isEmpty || !autoSend {
+                            let returnDelay: TimeInterval = hasText ? 0.065 : 0.02
+                            DispatchQueue.main.asyncAfter(deadline: .now() + returnDelay) {
+                                finishSend(nil, 0)
+                            }
+                            return
+                        }
+                        let maxWait = min(25.0, 10.0 + Double(decodedImages.count) * 4.0)
+                        self.waitForImagesReadyThenSend(maxWaitSeconds: maxWait) { sendBtn, waitedMs in
+                            DispatchQueue.main.async {
+                                finishSend(sendBtn, waitedMs)
+                            }
                         }
                     }
-                }
 
-                let focusSettleDelay: TimeInterval = focusedFast ? 0.005 : 0.015
-                DispatchQueue.main.asyncAfter(deadline: .now() + focusSettleDelay) {
-                    self.pasteImagesSequentially(pb: pb, images: decodedImages, index: 0) {
-                        if hasText {
-                            pb.clearContents()
-                            pb.setString(text, forType: .string)
-                            self.postKeyPress(keyCode: CGKeyCode(kVK_ANSI_V), flags: .maskCommand)
-                            triggerAfterPaste()
-                        } else {
-                            triggerAfterPaste()
+                    let focusSettleDelay: TimeInterval = focusedFast ? 0.035 : 0.06
+                    DispatchQueue.main.asyncAfter(deadline: .now() + focusSettleDelay) {
+                        self.pasteImagesSequentially(pb: pb, images: decodedImages, index: 0) {
+                            if hasText {
+                                // Try direct AXValue write first even in fallback path; fall back to Cmd+V if needed
+                                var wroteDirect = false
+                                self.sidebarCacheLock.lock()
+                                let comp = self.cachedComposerElement
+                                self.sidebarCacheLock.unlock()
+                                if let comp = comp {
+                                    AXUIElementSetMessagingTimeout(comp, 0.18)
+                                    if AXUIElementSetAttributeValue(comp, kAXValueAttribute as CFString, text as CFTypeRef) == .success {
+                                        let rb = self.axStringAttr(comp, kAXValueAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
+                                        if !rb.isEmpty {
+                                            wroteDirect = true
+                                        }
+                                    }
+                                }
+                                if !wroteDirect {
+                                    pb.clearContents()
+                                    pb.setString(text, forType: .string)
+                                    self.postKeyPress(keyCode: CGKeyCode(kVK_ANSI_V), flags: .maskCommand)
+                                }
+                                triggerAfterPaste()
+                            } else {
+                                triggerAfterPaste()
+                            }
                         }
                     }
                 }
             }
+
+            // Ultra-fast Direct-AX Path for text-only sends:
+            // Writes directly into Gemini.app's AXTextArea + presses `send_button` via AXPress
+            // with mandatory readback verification (non-empty -> empty). Zero clipboard pollution, zero focus steal!
+            if decodedImages.isEmpty && hasText,
+               let geminiApp = NSRunningApplication.runningApplications(withBundleIdentifier: geminiBundleId).first {
+                let appEl = AXUIElementCreateApplication(geminiApp.processIdentifier)
+                let (focusedWin, allWins) = self.getGeminiWindows(appEl)
+                if let win = focusedWin ?? allWins.first,
+                   !self.axBoolAttr(win, kAXMinimizedAttribute as String, defaultValue: false) {
+                    let snap = self.inspectComposerInWindow(win)
+                    if checkBusyAfterSwitch && (snap.busy || snap.composerHasText) {
+                        self.logPaste("reqId=\(reqId) directAX aborted busy=\(snap.busy) composerHasText=\(snap.composerHasText) label=\(snap.matchedLabel)")
+                        finishPaste([
+                            "ok": true,
+                            "copied": false,
+                            "pasted": false,
+                            "auto_sent": false,
+                            "target_busy": true,
+                            "composer_has_text": snap.composerHasText,
+                            "matched_label": snap.matchedLabel,
+                            "session_key": actualKey,
+                            "session_title": actualTitle,
+                            "hint": snap.composerHasText ? "Gemini 输入框仍有未发送内容，已暂停下一条防止消息拼接" : "Gemini 正在回复中，已保留在队列等待",
+                        ])
+                        return
+                    }
+                    if let composer = snap.composerElement {
+                        AXUIElementSetMessagingTimeout(composer, 0.2)
+                        let setErr = AXUIElementSetAttributeValue(composer, kAXValueAttribute as CFString, text as CFTypeRef)
+                        let readBack = self.axStringAttr(composer, kAXValueAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if setErr == .success && !readBack.isEmpty {
+                            if !autoSend {
+                                let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - pasteStartTs) * 1000)
+                                self.logPaste("sent ok directAX=true autoSend=false textLen=\(text.count) elapsedMs=\(elapsedMs)")
+                                finishPaste([
+                                    "ok": true,
+                                    "copied": false,
+                                    "pasted": true,
+                                    "auto_sent": false,
+                                    "elapsed_ms": elapsedMs,
+                                    "image_count": 0,
+                                    "session_key": actualKey,
+                                    "session_title": actualTitle,
+                                ])
+                                return
+                            }
+                            // Wait 25ms for SwiftUI/AppKit to enable `send_button` after AXValue mutation
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) { [weak self] in
+                                guard let self else { return }
+                                let postSnap = self.inspectComposerInWindow(win)
+                                if postSnap.busy {
+                                    _ = AXUIElementSetAttributeValue(composer, kAXValueAttribute as CFString, "" as CFTypeRef)
+                                    self.logPaste("reqId=\(reqId) directAX aborted: became busy before send_button")
+                                    finishPaste([
+                                        "ok": true,
+                                        "copied": false,
+                                        "pasted": false,
+                                        "auto_sent": false,
+                                        "target_busy": true,
+                                        "session_key": actualKey,
+                                        "session_title": actualTitle,
+                                        "hint": "Gemini 刚开始回复，消息已安全退回队列等待本轮回复完成后单独发送",
+                                    ])
+                                    return
+                                }
+                                guard let sendBtn = postSnap.sendButton, postSnap.sendEnabled else {
+                                    self.logPaste("reqId=\(reqId) directAX sendBtn unavailable (enabled=\(postSnap.sendEnabled)), falling back to Return")
+                                    runClipboardFallback(true)
+                                    return
+                                }
+                                let pressErr = AXUIElementPerformAction(sendBtn, kAXPressAction as CFString)
+                                let verifyCleared: (_ attempt: Int) -> Void = { attempt in
+                                    let afterVal = self.axStringAttr(composer, kAXValueAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
+                                    if afterVal.isEmpty {
+                                        self.recordNativeSendSuccess(actualKey)
+                                        let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - pasteStartTs) * 1000)
+                                        self.logPaste("sent ok directAX=true pressErr=\(pressErr.rawValue) attempt=\(attempt) textLen=\(text.count) elapsedMs=\(elapsedMs)")
+                                        finishPaste([
+                                            "ok": true,
+                                            "copied": false,
+                                            "pasted": true,
+                                            "auto_sent": true,
+                                            "elapsed_ms": elapsedMs,
+                                            "waited_upload_ms": 0,
+                                            "image_count": 0,
+                                            "session_key": actualKey,
+                                            "session_title": actualTitle,
+                                        ])
+                                    } else if attempt == 1 {
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.11) { [weak self] in
+                                            guard let self else { return }
+                                            let afterVal2 = self.axStringAttr(composer, kAXValueAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
+                                            if afterVal2.isEmpty {
+                                                self.recordNativeSendSuccess(actualKey)
+                                                let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - pasteStartTs) * 1000)
+                                                self.logPaste("sent ok directAX=true pressErr=\(pressErr.rawValue) attempt=2 textLen=\(text.count) elapsedMs=\(elapsedMs)")
+                                                finishPaste([
+                                                    "ok": true,
+                                                    "copied": false,
+                                                    "pasted": true,
+                                                    "auto_sent": true,
+                                                    "elapsed_ms": elapsedMs,
+                                                    "waited_upload_ms": 0,
+                                                    "image_count": 0,
+                                                    "session_key": actualKey,
+                                                    "session_title": actualTitle,
+                                                ])
+                                            } else {
+                                                let stCheck = self.inspectComposerInWindow(win)
+                                                if stCheck.busy {
+                                                    _ = AXUIElementSetAttributeValue(composer, kAXValueAttribute as CFString, "" as CFTypeRef)
+                                                    self.logPaste("reqId=\(reqId) directAX NOT_SUBMITTED (busy after press), rolled back text")
+                                                    finishPaste([
+                                                        "ok": true,
+                                                        "copied": false,
+                                                        "pasted": false,
+                                                        "auto_sent": false,
+                                                        "target_busy": true,
+                                                        "session_key": actualKey,
+                                                        "session_title": actualTitle,
+                                                        "hint": "Gemini 刚开始回复，消息已安全退回队列等待本轮回复完成后单独发送",
+                                                    ])
+                                                } else {
+                                                    self.logPaste("reqId=\(reqId) directAX AXPress did not clear composer (pressErr=\(pressErr.rawValue)), activating + Return")
+                                                    runClipboardFallback(true)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.055) {
+                                    verifyCleared(1)
+                                }
+                            }
+                            return
+                        }
+                        self.logPaste("reqId=\(reqId) directAX setValue failed err=\(setErr.rawValue) readBackLen=\(readBack.count), falling back")
+                    }
+                }
+            }
+
+            runClipboardFallback(false)
         }
 
         // Case 1: Explicit new chat, or follow-current when Gemini has no open conversation window
