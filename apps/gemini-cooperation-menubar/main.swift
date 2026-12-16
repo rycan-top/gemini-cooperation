@@ -2202,39 +2202,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         return nil
     }
 
-    private func pressDeleteMenuItem(_ appEl: AXUIElement) -> Bool {
-        let (_, allWins) = getGeminiWindows(appEl, includeDialogs: true)
-        var roots: [AXUIElement] = []
-        // Prioritize active AXMenu / AXPopover / floating overlay children directly under appEl or windows
-        var appChildrenRef: CFTypeRef?
-        if AXUIElementCopyAttributeValue(appEl, kAXChildrenAttribute as CFString, &appChildrenRef) == .success,
-           let appChildren = appChildrenRef as? [AXUIElement] {
-            for ch in appChildren {
-                let r = axStringAttr(ch, kAXRoleAttribute as String)
-                if r == (kAXMenuRole as String) || r == "AXPopover" {
-                    roots.append(ch)
+    private func findMoreButtonInWindow(_ win: AXUIElement) -> AXUIElement? {
+        var stack: [(AXUIElement, Int)] = [(win, 0)]
+        var visited = 0
+        while !stack.isEmpty && visited < 160 {
+            let (el, depth) = stack.removeLast()
+            visited += 1
+            let role = axStringAttr(el, kAXRoleAttribute as String)
+            if role == (kAXButtonRole as String) && axStringAttr(el, "AXIdentifier") == "more_button" {
+                return el
+            }
+            if depth < 5 && role != (kAXStaticTextRole as String) && role != (kAXOutlineRole as String) {
+                var chRef: CFTypeRef?
+                if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &chRef) == .success,
+                   let ch = chRef as? [AXUIElement] {
+                    for c in ch.reversed() { stack.append((c, depth + 1)) }
                 }
             }
         }
-        // Prioritize dialogs/popovers before standard chat windows so DFS never exhausts budget on chat history
-        let dialogWins = allWins.filter {
-            let sr = axStringAttr($0, kAXSubroleAttribute as String)
-            return sr == (kAXDialogSubrole as String) || sr == (kAXSystemDialogSubrole as String) || sr == "AXFloatingWindow" || sr == "AXUnknown"
+        return nil
+    }
+
+    private func pressDeleteMenuItem(_ appEl: AXUIElement, preferredWindow: AXUIElement? = nil) -> Bool {
+        let (_, allWins) = getGeminiWindows(appEl, includeDialogs: true)
+        var roots: [AXUIElement] = []
+        if let pw = preferredWindow {
+            roots.append(pw)
         }
-        let otherWins = allWins.filter { w in !dialogWins.contains(where: { CFEqual($0, w) }) }
-        roots.append(contentsOf: dialogWins)
-        roots.append(contentsOf: otherWins)
+        // Prioritize active AXMenu / AXPopover children directly under preferredWindow or allWins (NEVER menu bar Edit->Delete!)
+        for w in allWins where preferredWindow == nil || !CFEqual(w, preferredWindow!) {
+            roots.append(w)
+        }
 
         for root in roots {
             var stack: [(AXUIElement, Int)] = [(root, 0)]
             var visited = 0
-            while !stack.isEmpty && visited < 500 {
+            while !stack.isEmpty && visited < 300 {
                 let (el, depth) = stack.removeLast()
                 visited += 1
                 let role = axStringAttr(el, kAXRoleAttribute as String)
-                if role == (kAXMenuItemRole as String) || role == (kAXButtonRole as String) {
+                if role == (kAXMenuItemRole as String) {
                     let axId = axStringAttr(el, "AXIdentifier")
-                    if axId.hasPrefix("sidebar.conversation.") { continue }
+                    // Never click the top menu bar's Edit -> Delete (`delete:`)
+                    if axId == "delete:" { continue }
                     let t = axStringAttr(el, kAXTitleAttribute as String)
                     let d = axStringAttr(el, kAXDescriptionAttribute as String)
                     let label = (t.isEmpty ? d : t).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -2254,7 +2264,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                         }
                     }
                 }
-                if depth < 12 && role != (kAXStaticTextRole as String) && role != (kAXOutlineRole as String) {
+                if depth < 7 && role != (kAXStaticTextRole as String) && role != (kAXOutlineRole as String) {
                     var chRef: CFTypeRef?
                     if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &chRef) == .success,
                        let ch = chRef as? [AXUIElement] {
@@ -2411,39 +2421,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                         finishAndRestore(["ok": false, "deleted_remote": false, "hint": "未在 Gemini 侧边栏找到该会话"])
                         return
                     }
-                    // NOTE: On macOS, AXShowMenu enters NSMenu's modal tracking loop and often returns
-                    // kAXErrorCannotComplete (-25204) on IPC timeout EVEN THOUGH the menu DID open!
-                    AXUIElementSetMessagingTimeout(btn, 0.22)
-                    let menuErr = AXUIElementPerformAction(btn, kAXShowMenuAction as CFString)
+                    // Step 1: Select the target conversation in Gemini.app's sidebar via AXPress
+                    let pressConvErr = AXUIElementPerformAction(btn, kAXPressAction as CFString)
+                    self.logPaste("deleteRemote selectedConv convId=\(targetConvId) title=\(targetTitle) err=\(pressConvErr.rawValue)")
+                    Thread.sleep(forTimeInterval: 0.28)
+
                     let appEl = AXUIElementCreateApplication(geminiApp.processIdentifier)
-                    if menuErr != .success && menuErr != .cannotComplete {
-                        self.logPaste("deleteRemote showMenuFailed convId=\(targetConvId) err=\(menuErr.rawValue), trying right-click")
+                    let (focusedWin, allWins) = self.getGeminiWindows(appEl)
+                    guard let chatWin = focusedWin ?? allWins.first else {
+                        self.logPaste("deleteRemote noChatWindow convId=\(targetConvId)")
+                        finishAndRestore(["ok": false, "deleted_remote": false, "hint": "未找到 Gemini 会话窗口"])
+                        return
                     }
-                    Thread.sleep(forTimeInterval: 0.14)
-                    var clickedDeleteItem = self.pressDeleteMenuItem(appEl)
-                    if !clickedDeleteItem, let f = self.axFrame(btn), f.width > 4 && f.height > 4 {
-                        // Fallback: CGEvent right-click at sidebar button center
-                        let pt = CGPoint(x: f.midX, y: f.midY)
-                        if let down = CGEvent(mouseEventSource: nil, mouseType: .rightMouseDown, mouseCursorPosition: pt, mouseButton: .right),
-                           let up = CGEvent(mouseEventSource: nil, mouseType: .rightMouseUp, mouseCursorPosition: pt, mouseButton: .right) {
-                            down.post(tap: .cghidEventTap)
-                            usleep(25_000)
-                            up.post(tap: .cghidEventTap)
-                            Thread.sleep(forTimeInterval: 0.18)
-                            clickedDeleteItem = self.pressDeleteMenuItem(appEl)
-                        }
+
+                    // Step 2: Open the top-right `...` menu (`more_button` at depth 3 of chatWin)
+                    // NOTE: Pressing `more_button` enters NSMenu's modal loop and returns -25204 on timeout
+                    // EVEN THOUGH the AXMenu IS open right under chatWin!
+                    guard let moreBtn = self.findMoreButtonInWindow(chatWin) else {
+                        self.logPaste("deleteRemote moreBtnNotFound convId=\(targetConvId)")
+                        finishAndRestore(["ok": false, "deleted_remote": false, "hint": "未找到 Gemini 右上角更多菜单按钮"])
+                        return
                     }
+                    AXUIElementSetMessagingTimeout(moreBtn, 0.22)
+                    let menuErr = AXUIElementPerformAction(moreBtn, kAXPressAction as CFString)
+                    Thread.sleep(forTimeInterval: 0.16)
+
+                    // Step 3: Click the "删除" (id=performAction) AXMenuItem inside chatWin's AXMenu
+                    let clickedDeleteItem = self.pressDeleteMenuItem(appEl, preferredWindow: chatWin)
                     guard clickedDeleteItem else {
                         self.postKeyPress(keyCode: CGKeyCode(kVK_Escape), flags: [])
-                        self.logPaste("deleteRemote menuItemNotFound convId=\(targetConvId) showMenuErr=\(menuErr.rawValue)")
+                        self.logPaste("deleteRemote menuItemNotFound convId=\(targetConvId) morePressErr=\(menuErr.rawValue)")
                         finishAndRestore(["ok": false, "deleted_remote": false, "hint": "未在菜单中找到「删除」选项"])
                         return
                     }
 
-                    // Wait for confirmation sheet/alert and click confirm
+                    // Step 4: Wait for confirmation sheet/alert (includeDialogs: true) and click confirm "删除"
                     var confirmed = false
-                    for _ in 0..<12 {
-                        Thread.sleep(forTimeInterval: 0.09)
+                    for _ in 0..<15 {
+                        Thread.sleep(forTimeInterval: 0.1)
                         if self.pressConfirmDeleteButton(appEl) {
                             confirmed = true
                             break
