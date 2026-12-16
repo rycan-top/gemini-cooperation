@@ -2006,6 +2006,7 @@ function renderCooperationHtml(token) {
   <section id="view-conversations" class="view">
     <div class="toolbar">
       <input id="convSearch" class="grow" type="search" placeholder="搜索会话…" />
+      <button id="btnToggleAllConvFolds" class="btn" type="button" title="一键折叠或展开全部会话分组">全部折叠</button>
       <button id="btnSyncGeminiConvs" class="btn" type="button" title="从 Gemini.app 与本地存储同步最新会话">同步会话</button>
       <details class="more-menu" style="position:relative;">
         <summary class="btn" type="button" title="筛选与管理">⋯</summary>
@@ -3651,6 +3652,35 @@ flowchart LR
     \`;
   }
 
+  const CONV_FOLD_KEY = "gemini_cooperation_conv_folds_v1";
+  function readConvFoldMap() {
+    try { return JSON.parse(localStorage.getItem(CONV_FOLD_KEY) || "{}") || {}; } catch { return {}; }
+  }
+  function getConvFoldOpen(foldKey, defaultOpen = true) {
+    const m = readConvFoldMap();
+    return Object.prototype.hasOwnProperty.call(m, foldKey) ? Boolean(m[foldKey]) : Boolean(defaultOpen);
+  }
+  function setConvFoldOpen(foldKey, isOpen) {
+    try {
+      const m = readConvFoldMap();
+      m[foldKey] = Boolean(isOpen);
+      localStorage.setItem(CONV_FOLD_KEY, JSON.stringify(m));
+    } catch {}
+  }
+  function updateToggleAllConvFoldsLabel() {
+    const btn = document.getElementById("btnToggleAllConvFolds");
+    if (!btn) return;
+    const folds = Array.from(document.querySelectorAll("#convList details[data-conv-fold]"));
+    if (!folds.length) {
+      btn.textContent = "全部折叠";
+      btn.disabled = true;
+      return;
+    }
+    btn.disabled = false;
+    const anyOpen = folds.some((d) => d.open);
+    btn.textContent = anyOpen ? "全部折叠" : "全部展开";
+  }
+
   function renderConversations() {
     renderConvTagPills();
     updateConvBatchBar();
@@ -3718,9 +3748,10 @@ flowchart LR
       const rowsHtml = g.items.length
         ? g.items.map(renderSingleConvRow).join("")
         : '<div class="conv-group-empty">拖入会话归类到此目录</div>';
-      const openAttr = g.defaultOpen === false ? "" : "open";
+      const isOpen = isFiltering ? true : getConvFoldOpen(g.key, g.defaultOpen !== false);
+      const openAttr = isOpen ? "open" : "";
       return \`
-        <details class="conv-folder-group" \${openAttr} \${g.dropFolder ? 'data-drop-folder="' + esc(g.dropFolder) + '"' : ""}>
+        <details class="conv-folder-group" data-conv-fold="\${esc(g.key)}" \${openAttr} \${g.dropFolder ? 'data-drop-folder="' + esc(g.dropFolder) + '"' : ""}>
           <summary class="conv-folder-summary">
             <span class="conv-folder-label">\${g.icon}<span>\${esc(g.title)}</span><span class="count-badge">\${g.items.length}</span></span>
             \${folderActions}
@@ -3729,6 +3760,14 @@ flowchart LR
         </details>
       \`;
     }).join("");
+
+    container.querySelectorAll("details[data-conv-fold]").forEach((det) => {
+      det.addEventListener("toggle", () => {
+        if (!isFiltering) setConvFoldOpen(det.dataset.convFold, det.open);
+        updateToggleAllConvFoldsLabel();
+      });
+    });
+    updateToggleAllConvFoldsLabel();
 
     container.querySelectorAll("[data-filter-tag]").forEach((btn) => {
       btn.onclick = (e) => {
@@ -3959,6 +3998,22 @@ flowchart LR
         });
       };
     });
+  }
+
+  const toggleAllConvFoldsBtn = document.getElementById("btnToggleAllConvFolds");
+  if (toggleAllConvFoldsBtn) {
+    toggleAllConvFoldsBtn.onclick = () => {
+      const folds = Array.from(document.querySelectorAll("#convList details[data-conv-fold]"));
+      if (!folds.length) return;
+      const shouldOpen = !folds.some((d) => d.open);
+      const map = readConvFoldMap();
+      folds.forEach((d) => {
+        d.open = shouldOpen;
+        if (d.dataset.convFold) map[d.dataset.convFold] = shouldOpen;
+      });
+      try { localStorage.setItem(CONV_FOLD_KEY, JSON.stringify(map)); } catch {}
+      updateToggleAllConvFoldsLabel();
+    };
   }
 
   const syncConvBtn = document.getElementById("btnSyncGeminiConvs");
@@ -6278,6 +6333,29 @@ flowchart LR
     }
   }
 
+  const QUOTA_FOLD_KEY = "gemini_cooperation_quota_folds_v1";
+  function readQuotaFoldMap() {
+    try { return JSON.parse(localStorage.getItem(QUOTA_FOLD_KEY) || "{}") || {}; } catch { return {}; }
+  }
+  function getQuotaFoldOpen(foldId, defaultOpen = false) {
+    const m = readQuotaFoldMap();
+    return Object.prototype.hasOwnProperty.call(m, foldId) ? Boolean(m[foldId]) : Boolean(defaultOpen);
+  }
+  function setQuotaFoldOpen(foldId, isOpen) {
+    try {
+      const m = readQuotaFoldMap();
+      m[foldId] = Boolean(isOpen);
+      localStorage.setItem(QUOTA_FOLD_KEY, JSON.stringify(m));
+    } catch {}
+  }
+
+  const syncHeaderHeightVar = () => {
+    const h = document.querySelector("header")?.getBoundingClientRect()?.height;
+    if (h && h > 20) document.documentElement.style.setProperty("--header-h", Math.ceil(h) + "px");
+  };
+  syncHeaderHeightVar();
+  window.addEventListener("resize", syncHeaderHeightVar);
+
   function renderQuotaDashboard(data) {
     const root = document.getElementById("quotaDashboardRoot");
     if (!root) return;
@@ -6406,10 +6484,11 @@ flowchart LR
           '</div>'
         );
       }).join("");
+      const compareOpenAttr = getQuotaFoldOpen("compare", false) ? " open" : "";
       compareHtml =
-        '<details class="quota-compare-fold" open>' +
+        '<details class="quota-compare-fold" data-quota-fold="compare"' + compareOpenAttr + '>' +
           '<summary>' +
-            '<span>多账号余量对比（' + accountsSummary.length + ' 个账号）</span>' +
+            '<span class="quota-section-fold-title"><span class="fold-caret" aria-hidden="true">▸</span><span>多账号余量对比（' + accountsSummary.length + ' 个账号）</span></span>' +
             '<span class="card-meta">' + (recObj ? ('推荐优先使用：' + esc(recObj.label || recObj.email || recObj.id)) : '点击任意账号切换详情') + '</span>' +
           '</summary>' +
           '<div class="quota-acct-list">' + rowsHtml + '</div>' +
@@ -6543,15 +6622,26 @@ flowchart LR
         ? new Date(gemApp.official_synced_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
         : "";
 
+      const gemCurUsedVal = hasCur ? Number(gemApp.current_used_pct) : null;
+      const gemIsIdle = hasCur && gemCurUsedVal === 0;
+      const gemWakeSt = getActiveWakeupState("__gemini_app__", null);
+      const gemWakeLabel = gemWakeSt?.status === "running"
+        ? ("唤醒中 " + Math.max(0.1, (Date.now() - gemWakeSt.startedAt) / 1000).toFixed(1) + "s…")
+        : (gemWakeSt?.status === "done" ? "✓ 已唤醒" : "一键唤醒");
+      const gemWakeDisabled = Boolean(gemWakeSt && (gemWakeSt.status === "running" || gemWakeSt.status === "done"));
+
       let officialBlocksHtml = "";
       if (officialSynced) {
         if (hasCur) {
-          const curUsed = Number(gemApp.current_used_pct);
+          const curUsed = gemCurUsedVal;
           const curRem = Math.max(0, Math.round((100 - curUsed) * 10) / 10);
+          const gemIdlePill = gemIsIdle
+            ? '<span class="quota-idle-pill" title="点击右上角「一键唤醒」或首次提问后启动 5 小时滚动计时">待唤醒</span>'
+            : '';
           officialBlocksHtml +=
             '<div class="quota-win-block">' +
               '<div class="quota-win-meta">' +
-                '<span>当前用量（5h 滚动窗口）</span>' +
+                '<span>当前用量（5h 滚动窗口）' + gemIdlePill + '</span>' +
                 '<strong class="quota-pct-num">剩余 ' + curRem + '% <span class="card-meta" style="font-weight:500;">(已用 ' + curUsed + '%)</span></strong>' +
               '</div>' +
               renderBar(curRem) +
@@ -6592,7 +6682,10 @@ flowchart LR
         '<div class="quota-card quota-gem-card">' +
           '<div class="quota-card-head">' +
             '<span class="quota-card-title">' + esc(gemApp.title) + '</span>' +
-            '<span class="tag-quiet">' + fmtInkBadge(gemApp.badge || "") + '</span>' +
+            '<div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">' +
+              '<span class="tag-quiet">' + fmtInkBadge(gemApp.badge || "") + '</span>' +
+              '<button id="btnWakeGeminiApp" class="btn xs' + (gemIsIdle && !gemWakeDisabled ? ' primary' : '') + '" type="button" data-wake-pool="__gemini_app__"' + (gemWakeDisabled ? ' disabled' : '') + ' style="font-variant-numeric:tabular-nums;" title="向 Gemini.app 新对话发送极轻消息 Hi，立即启动 5 小时滚动窗口计时并自动刷新额度">' + esc(gemWakeLabel) + '</button>' +
+            '</div>' +
           '</div>' +
           officialBlocksHtml +
           '<div class="card-meta" style="margin-top:4px;padding-top:6px;border-top:1px solid color-mix(in srgb, var(--border) 55%, transparent);">本地提问次数统计（自动统计）</div>' +
@@ -6655,42 +6748,61 @@ flowchart LR
           '</div>';
       }
 
+      const dsSummaryBal = (ds.has_balance && dsBalances.length)
+        ? (dsBalances.map((b) => b.formatted_total).join(" · ") + (dsSyncedAt ? (" · " + dsSyncedAt) : ""))
+        : (dsSyncedAt ? ("余额更新于 " + dsSyncedAt) : (ds.configured ? "已配置 Key" : "未配置 Key"));
+      const dsOpenAttr = getQuotaFoldOpen("deepseek", false) ? " open" : "";
       deepseekSectionHtml =
-        '<div class="quota-section-head"><span>DeepSeek 额度与余额</span><span class="card-meta">' + (dsSyncedAt ? ('余额更新于 ' + esc(dsSyncedAt)) : '官方余额 + 本地花费账本') + '</span></div>' +
-        '<div class="quota-card">' +
-          '<div class="quota-card-head">' +
-            '<span class="quota-card-title">' + esc(ds.title || "DeepSeek · 官方 API 余额与账本") + '</span>' +
-            '<div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">' +
-              '<span class="tag-quiet">' + fmtInkBadge(ds.badge || "") + '</span>' +
-              (ds.configured ? '<button id="btnRefreshDeepseekBal" class="btn xs" type="button" title="直接调用 DeepSeek /user/balance 刷新实时余额">刷新余额</button>' : '') +
-              '<button id="btnOpenDeepseekKey" class="btn xs primary" type="button">' + (ds.configured ? "改 Key" : "配置 Key") + '</button>' +
+        '<details class="quota-section-fold" data-quota-fold="deepseek"' + dsOpenAttr + '>' +
+          '<summary class="quota-section-head">' +
+            '<span class="quota-section-fold-title"><span class="fold-caret" aria-hidden="true">▸</span><span>DeepSeek 额度与余额</span></span>' +
+            '<span class="card-meta">' + esc(dsSummaryBal) + '</span>' +
+          '</summary>' +
+          '<div class="quota-section-fold-body">' +
+            '<div class="quota-card">' +
+              '<div class="quota-card-head">' +
+                '<span class="quota-card-title">' + esc(ds.title || "DeepSeek · 官方 API 余额与账本") + '</span>' +
+                '<div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">' +
+                  '<span class="tag-quiet">' + fmtInkBadge(ds.badge || "") + '</span>' +
+                  (ds.configured ? '<button id="btnRefreshDeepseekBal" class="btn xs" type="button" title="直接调用 DeepSeek /user/balance 刷新实时余额">刷新余额</button>' : '') +
+                  '<button id="btnOpenDeepseekKey" class="btn xs primary" type="button">' + (ds.configured ? "改 Key" : "配置 Key") + '</button>' +
+                '</div>' +
+              '</div>' +
+              dsBalanceHeroHtml +
+              '<div class="quota-ledger-strip">' +
+                '<div class="quota-ledger-cell"><div class="quota-ledger-val">$' + Number(tToday.cost_usd || 0).toFixed(4) + '</div><div class="quota-ledger-lbl">今日花费（' + Number(tToday.calls || 0) + ' 次）</div></div>' +
+                '<div class="quota-ledger-cell"><div class="quota-ledger-val">$' + Number(tD7.cost_usd || 0).toFixed(4) + '</div><div class="quota-ledger-lbl">近 7 天花费</div></div>' +
+                '<div class="quota-ledger-cell"><div class="quota-ledger-val">$' + Number(tAll.cost_usd || 0).toFixed(4) + '</div><div class="quota-ledger-lbl">累计花费 · 缓存 ' + cacheK + 'k</div></div>' +
+              '</div>' +
+              (ds.detail ? '<div class="quota-card-foot">' + esc(ds.detail) + '</div>' : '') +
             '</div>' +
           '</div>' +
-          dsBalanceHeroHtml +
-          '<div class="quota-ledger-strip">' +
-            '<div class="quota-ledger-cell"><div class="quota-ledger-val">$' + Number(tToday.cost_usd || 0).toFixed(4) + '</div><div class="quota-ledger-lbl">今日花费（' + Number(tToday.calls || 0) + ' 次）</div></div>' +
-            '<div class="quota-ledger-cell"><div class="quota-ledger-val">$' + Number(tD7.cost_usd || 0).toFixed(4) + '</div><div class="quota-ledger-lbl">近 7 天花费</div></div>' +
-            '<div class="quota-ledger-cell"><div class="quota-ledger-val">$' + Number(tAll.cost_usd || 0).toFixed(4) + '</div><div class="quota-ledger-lbl">累计花费 · 缓存 ' + cacheK + 'k</div></div>' +
-          '</div>' +
-          (ds.detail ? '<div class="quota-card-foot">' + esc(ds.detail) + '</div>' : '') +
-        '</div>';
+        '</details>';
     }
 
     const gcp = data.gcp_credits || null;
     let gcpSectionHtml = "";
     if (gcp && (gcp.synced || Number(gcp.budget_usd || 0) > 0)) {
       const hasGcpPct = gcp.pct !== null && gcp.pct !== undefined && Number.isFinite(Number(gcp.pct));
+      const gcpOpenAttr = getQuotaFoldOpen("gcp", false) ? " open" : "";
       gcpSectionHtml =
-        '<div class="quota-section-head"><span>Google Cloud / Gemini 赠金池</span><span class="card-meta">后台自动同步</span></div>' +
-        '<div class="quota-card">' +
-          '<div class="quota-card-head">' +
-            '<span class="quota-card-title">' + esc(gcp.title || "Google Cloud / Gemini 赠金池") + '</span>' +
-            '<span class="tag-quiet">' + fmtInkBadge(gcp.badge || "") + '</span>' +
+        '<details class="quota-section-fold" data-quota-fold="gcp"' + gcpOpenAttr + '>' +
+          '<summary class="quota-section-head">' +
+            '<span class="quota-section-fold-title"><span class="fold-caret" aria-hidden="true">▸</span><span>Google Cloud / Gemini 赠金池</span></span>' +
+            '<span class="card-meta">' + esc(gcp.primary || "后台自动同步") + '</span>' +
+          '</summary>' +
+          '<div class="quota-section-fold-body">' +
+            '<div class="quota-card">' +
+              '<div class="quota-card-head">' +
+                '<span class="quota-card-title">' + esc(gcp.title || "Google Cloud / Gemini 赠金池") + '</span>' +
+                '<span class="tag-quiet">' + fmtInkBadge(gcp.badge || "") + '</span>' +
+              '</div>' +
+              '<div class="quota-ent-primary">' + esc(gcp.primary || "") + '</div>' +
+              (hasGcpPct ? renderBar(Number(gcp.pct)) : '') +
+              (gcp.detail ? '<div class="quota-card-foot">' + esc(gcp.detail) + '</div>' : '') +
+            '</div>' +
           '</div>' +
-          '<div class="quota-ent-primary">' + esc(gcp.primary || "") + '</div>' +
-          (hasGcpPct ? renderBar(Number(gcp.pct)) : '') +
-          (gcp.detail ? '<div class="quota-card-foot">' + esc(gcp.detail) + '</div>' : '') +
-        '</div>';
+        '</details>';
     }
     const externalApiHtml = deepseekSectionHtml + gcpSectionHtml;
 
@@ -6716,8 +6828,17 @@ flowchart LR
         '</div>'
       );
     }).join("");
+    const commonOpenAttr = getQuotaFoldOpen("common", false) ? " open" : "";
+    const commonSectionHtml =
+      '<details class="quota-section-fold" data-quota-fold="common"' + commonOpenAttr + '>' +
+        '<summary class="quota-section-head">' +
+          '<span class="quota-section-fold-title"><span class="fold-caret" aria-hidden="true">▸</span><span>Google AI 通用订阅权益（当前：' + esc(acct.tier || "Google AI Pro") + '）</span></span>' +
+          '<span class="card-meta">共 ' + filteredCommonList.length + ' 项</span>' +
+        '</summary>' +
+        '<div class="quota-section-fold-body"><div class="quota-ent-grid">' + commonCardsHtml + '</div></div>' +
+      '</details>';
 
-    // 5. Section 4: Ultra-Exclusive Entitlements (shown active if Ultra, or collapsed/muted if Pro/Free)
+    // 5. Section 4: Ultra-Exclusive Entitlements (collapsible, state persisted)
     let exclusiveHtml = "";
     if (exclusiveList.length) {
       const exCards = exclusiveList.map((item) => (
@@ -6733,21 +6854,19 @@ flowchart LR
           '</div>' +
         '</div>'
       )).join("");
-
-      if (acct.is_ultra) {
-        exclusiveHtml =
-          '<div class="quota-section-head"><span>Google AI Ultra 独享权益（当前已激活）</span><span class="card-meta">' + exclusiveList.length + ' 项专属</span></div>' +
-          '<div class="quota-ent-grid">' + exCards + '</div>';
-      } else {
-        exclusiveHtml =
-          '<details class="quota-exclusive-fold">' +
-            '<summary class="quota-section-head" style="cursor:pointer;list-style:none;">' +
-              '<span>▸ Google AI Ultra 独享权益（当前 ' + esc(acct.tier || "Pro") + ' 方案未包含）</span>' +
-              '<span class="card-meta">' + exclusiveList.length + ' 项差异</span>' +
-            '</summary>' +
-            '<div class="quota-ent-grid" style="margin-top:8px;">' + exCards + '</div>' +
-          '</details>';
-      }
+      const exOpenAttr = getQuotaFoldOpen("exclusive", false) ? " open" : "";
+      const exTitle = acct.is_ultra
+        ? 'Google AI Ultra 独享权益（当前已激活）'
+        : ('Google AI Ultra 独享权益（当前 ' + esc(acct.tier || "Pro") + ' 方案未包含）');
+      const exMeta = acct.is_ultra ? (exclusiveList.length + ' 项专属') : (exclusiveList.length + ' 项差异');
+      exclusiveHtml =
+        '<details class="quota-section-fold quota-exclusive-fold" data-quota-fold="exclusive"' + exOpenAttr + '>' +
+          '<summary class="quota-section-head">' +
+            '<span class="quota-section-fold-title"><span class="fold-caret" aria-hidden="true">▸</span><span>' + exTitle + '</span></span>' +
+            '<span class="card-meta">' + exMeta + '</span>' +
+          '</summary>' +
+          '<div class="quota-section-fold-body"><div class="quota-ent-grid">' + exCards + '</div></div>' +
+        '</details>';
     }
 
     root.innerHTML =
@@ -6762,10 +6881,15 @@ flowchart LR
       '<div class="quota-grid-2">' + agyCardsHtml + '</div>' +
       gemAppHtml +
       externalApiHtml +
-      '<div class="quota-section-head"><span>Google AI 通用订阅权益（当前：' + esc(acct.tier || "Google AI Pro") + '）</span><span class="card-meta">共 ' + filteredCommonList.length + ' 项</span></div>' +
-      '<div class="quota-ent-grid">' + commonCardsHtml + '</div>' +
+      commonSectionHtml +
       exclusiveHtml;
     window.__COOPERATION_NEWS__?.renderQuotaResetSlot?.();
+
+    root.querySelectorAll("details[data-quota-fold]").forEach((det) => {
+      det.addEventListener("toggle", () => {
+        if (det.dataset.quotaFold) setQuotaFoldOpen(det.dataset.quotaFold, det.open);
+      });
+    });
 
     const doSwitchAccount = async (targetId) => {
       if (!targetId || targetId === acct.id) return;
@@ -6856,6 +6980,7 @@ flowchart LR
     }
 
     root.querySelectorAll("[data-wake-pool]").forEach((btn) => {
+      if (btn.id === "btnWakeGeminiApp") return;
       btn.onclick = async () => {
         if (btn.disabled) return;
         const poolId = btn.dataset.wakePool || "";
@@ -6911,6 +7036,78 @@ flowchart LR
       };
     });
     ensureWakeupTicker();
+
+    const wakeGemAppBtn = document.getElementById("btnWakeGeminiApp");
+    if (wakeGemAppBtn) {
+      wakeGemAppBtn.onclick = async () => {
+        if (wakeGemAppBtn.disabled) return;
+        const existing = getActiveWakeupState("__gemini_app__", null);
+        if (existing && (existing.status === "running" || existing.status === "done")) {
+          toast(existing.status === "running" ? "Gemini App 正在唤醒中，请勿重复点击" : "Gemini App 刚刚已唤醒");
+          return;
+        }
+        const now = Date.now();
+        localWakingPools.set("__gemini_app__", { status: "running", startedAt: now, finishedAt: 0, message: "" });
+        wakeGemAppBtn.disabled = true;
+        wakeGemAppBtn.classList.remove("primary");
+        wakeGemAppBtn.textContent = "唤醒中 0.1s…";
+        ensureWakeupTicker();
+        try {
+          const hasNativeBridge = Boolean(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.pasteToGemini);
+          const sendRes = hasNativeBridge
+            ? await callNativePasteGlobal({
+                text: "Hi",
+                autoSend: true,
+                createNewChat: true,
+                checkBusyAfterSwitch: false,
+              })
+            : await api("/api/cooperation/queue/send-to-gemini", {
+                method: "POST",
+                body: JSON.stringify({ text: "Hi", auto_send: true, create_new_chat: true }),
+              });
+          if (sendRes?.needs_accessibility || !sendRes?.pasted) {
+            localWakingPools.delete("__gemini_app__");
+            ensureWakeupTicker();
+            toast(sendRes?.hint || sendRes?.error || "唤醒未完成，请确认 Gemini.app 已打开并已开启辅助功能权限");
+            const curBtn = document.getElementById("btnWakeGeminiApp");
+            if (curBtn) {
+              curBtn.disabled = false;
+              curBtn.textContent = "一键唤醒";
+            }
+            return;
+          }
+          toast("已向 Gemini.app 新对话发送 Hi，约 4 秒后自动刷新额度…");
+          await new Promise((r) => setTimeout(r, 4500));
+          try {
+            await api("/api/cooperation/quota/gemini-app/sync", {
+              method: "POST",
+              body: JSON.stringify({
+                account_id: latestQuotaData?.account?.id || acct.id || "",
+                allow_open_channel_b: true,
+              }),
+            });
+          } catch {}
+          localWakingPools.set("__gemini_app__", {
+            status: "done",
+            startedAt: now,
+            finishedAt: Date.now(),
+            message: "Gemini App 已唤醒",
+          });
+          ensureWakeupTicker();
+          await refreshQuotaPill(true);
+          toast("Gemini App 已唤醒，5 小时滚动窗口已同步");
+        } catch (err) {
+          localWakingPools.delete("__gemini_app__");
+          ensureWakeupTicker();
+          toast("唤醒 Gemini App 失败：" + (err?.message || "请确认 Gemini.app 正在运行"));
+          const curBtn = document.getElementById("btnWakeGeminiApp");
+          if (curBtn) {
+            curBtn.disabled = false;
+            curBtn.textContent = "一键唤醒";
+          }
+        }
+      };
+    }
 
     const acctSel = document.getElementById("quotaAccountSelect");
     if (acctSel) {
@@ -8171,7 +8368,10 @@ export async function handleCooperationRequest(req, res, pathname, url) {
         return true;
       }
 
-      const pasteRes = await pasteToGeminiApp(textToSend, { autoSend: Boolean(body.auto_send) });
+      const pasteRes = await pasteToGeminiApp(textToSend, {
+        autoSend: Boolean(body.auto_send),
+        createNewChat: Boolean(body.create_new_chat),
+      });
       if (item && item.id && !pasteRes.pasted) {
         item = updateQueueItem(item.id, { status: "pending", updated_by: "User" }) || item;
       }

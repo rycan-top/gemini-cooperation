@@ -90,7 +90,7 @@ function writeClipboardRaw(text) {
   });
 }
 
-export async function pasteToGeminiApp(text, { autoSend = false, appName = "Gemini" } = {}) {
+export async function pasteToGeminiApp(text, { autoSend = false, createNewChat = false, appName = "Gemini" } = {}) {
   const payload = String(text ?? "");
   if (!payload.trim()) {
     throw new Error("Text to paste cannot be empty");
@@ -102,6 +102,7 @@ export async function pasteToGeminiApp(text, { autoSend = false, appName = "Gemi
     `tell application "${safeApp}" to activate`,
     `delay 0.35`,
     `tell application "System Events"`,
+    ...(createNewChat ? [`  keystroke "n" using command down`, `  delay 0.45`] : []),
     `  keystroke "v" using command down`,
     ...(autoSend ? [`  delay 0.15`, `  key code 36`] : []),
     `end tell`,
