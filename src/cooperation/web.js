@@ -1993,6 +1993,69 @@ function renderCooperationHtml(token) {
       border: 1px solid #d0d7de !important;
     }
   }
+  .unified-input-box { position: relative; }
+  .composer-cmd-popover {
+    display: none;
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: calc(100% + 6px);
+    max-height: 240px;
+    overflow-y: auto;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-strong);
+    border-radius: 10px;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
+    z-index: 60;
+    padding: 4px;
+  }
+  .composer-cmd-popover.open { display: block; }
+  .composer-cmd-head {
+    font-size: 11px;
+    color: var(--text-dim);
+    padding: 4px 8px 6px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 4px;
+  }
+  .composer-cmd-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 7px;
+    cursor: pointer;
+    font-size: 12.5px;
+    color: var(--text);
+  }
+  .composer-cmd-item:hover,
+  .composer-cmd-item.active {
+    background: var(--accent-soft);
+  }
+  .composer-cmd-item-main {
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .composer-cmd-item-sub {
+    font-size: 11px;
+    color: var(--text-dim);
+    margin-left: 6px;
+  }
+  .composer-cmd-tag {
+    font-size: 10px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    color: var(--text-dim);
+    flex-shrink: 0;
+  }
 </style>
 </head>
 <body>
@@ -2113,7 +2176,8 @@ function renderCooperationHtml(token) {
       </div>
       <div id="composerChipsBar" class="composer-chips-bar"></div>
       <div id="unifiedComposerBox" class="unified-input-box">
-        <textarea id="queueInput" rows="3" placeholder="输入消息，或直接 ⌘V 粘贴 / 拖入多张图片…（↵ 发送，⇧↵ 换行，↑/↓ 回溯历史）"></textarea>
+        <div id="composerCmdPopover" class="composer-cmd-popover" role="listbox" aria-label="快捷指令与 @ 提及补全"></div>
+        <textarea id="queueInput" rows="3" placeholder="输入消息，输入 @ 提及扩展/MCP，输入 / 调用模板，⌘V 粘贴或拖入图片…（↵ 发送，⇧↵ 换行）"></textarea>
         <div id="queueImagePreviewBar" class="unified-img-strip" style="display:none;"></div>
         <div class="unified-composer-footer">
           <div style="display:flex; align-items:center; gap:8px;">
@@ -4311,7 +4375,263 @@ flowchart LR
       for (const f of imgFiles) appendQueueImageFile(f);
     }
   });
+  const RECENT_MENTIONS_KEY = "cooperation_recent_mentions_v1";
+  const BUILTIN_GEMINI_MENTIONS = [
+    { name: "Google Drive", desc: "云端硬盘检索与文件", kind: "扩展" },
+    { name: "Gmail", desc: "邮件查询与草稿", kind: "扩展" },
+    { name: "Google Docs", desc: "文档读写", kind: "扩展" },
+    { name: "YouTube", desc: "视频检索与总结", kind: "扩展" },
+    { name: "Google Calendar", desc: "日程与提醒", kind: "扩展" },
+    { name: "Google Maps", desc: "地点与路线", kind: "扩展" },
+    { name: "Google Workspace", desc: "Workspace 套件", kind: "扩展" },
+    { name: "Antigravity", desc: "本地 Agent 协作", kind: "扩展" },
+  ];
+
+  function loadRecentMentions() {
+    try {
+      const arr = JSON.parse(localStorage.getItem(RECENT_MENTIONS_KEY) || "[]");
+      return Array.isArray(arr) ? arr.map((s) => String(s || "").trim()).filter(Boolean) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function rememberMention(name) {
+    const clean = String(name || "").trim().replace(/^@+/, "");
+    if (!clean || clean.length > 48) return;
+    const prev = loadRecentMentions().filter((x) => x.toLowerCase() !== clean.toLowerCase());
+    prev.unshift(clean);
+    try {
+      localStorage.setItem(RECENT_MENTIONS_KEY, JSON.stringify(prev.slice(0, 20)));
+    } catch {}
+  }
+
+  function getAllKnownMentions() {
+    const out = [];
+    const seen = new Set();
+    const push = (name, desc, kind) => {
+      const clean = String(name || "").trim().replace(/^@+/, "");
+      if (!clean) return;
+      const k = clean.toLowerCase();
+      if (seen.has(k)) return;
+      seen.add(k);
+      out.push({ name: clean, desc: desc || "", kind: kind || "扩展" });
+    };
+    const mcpName = document.getElementById("mcpServerNameBadge")?.textContent?.trim();
+    if (mcpName) push(mcpName, "本机 MCP 服务", "MCP");
+    for (const r of loadRecentMentions()) push(r, "常用 / 最近使用", "常用");
+    for (const b of BUILTIN_GEMINI_MENTIONS) push(b.name, b.desc, b.kind);
+    return out;
+  }
+
+  function detectLeadingMention(text) {
+    const s = String(text || "").trimStart();
+    if (!s.startsWith("@")) return "";
+    // First match longest known multi-word or single-word mention (e.g. "@Ry Mac ", "@Google Drive ")
+    const known = getAllKnownMentions().sort((a, b) => b.name.length - a.name.length);
+    for (const m of known) {
+      const prefix = "@" + m.name;
+      if (s.toLowerCase().startsWith(prefix.toLowerCase())) {
+        const nextCh = s.charAt(prefix.length);
+        if (!nextCh || /\\s/.test(nextCh)) {
+          return s.slice(1, 1 + m.name.length);
+        }
+      }
+    }
+    // Fallback: single-token @mention followed by whitespace (e.g. "@mac-mcp-server 帮我...")
+    const match = s.match(/^@([^\\s@]{1,36})(?=\\s)/);
+    return match ? match[1] : "";
+  }
+
+  const composerCmdPopEl = document.getElementById("composerCmdPopover");
+  let composerCmdState = { open: false, trigger: "", startIdx: -1, endIdx: -1, items: [], activeIdx: 0 };
+
+  function closeComposerCmdPopover() {
+    composerCmdState = { open: false, trigger: "", startIdx: -1, endIdx: -1, items: [], activeIdx: 0 };
+    if (composerCmdPopEl) {
+      composerCmdPopEl.classList.remove("open");
+      composerCmdPopEl.innerHTML = "";
+    }
+  }
+
+  function applyComposerCmdItem(item) {
+    if (!item || !queueInputEl) return;
+    const val = queueInputEl.value || "";
+    const before = val.slice(0, composerCmdState.startIdx);
+    const after = val.slice(composerCmdState.endIdx);
+    closeComposerCmdPopover();
+
+    if (item.action === "new_chat") {
+      queueInputEl.value = (before + after).trimStart();
+      selectedQueueTarget = { mode: "new", session_key: "", session_title: "新会话", gemini_conv_id: "" };
+      renderQueueTargetSelect(true);
+      toast("已切换到：新建独立 Gemini 会话");
+      queueInputEl.focus();
+      return;
+    }
+    if (item.action === "clear_input") {
+      queueInputEl.value = "";
+      clearQueueImages();
+      queueInputEl.focus();
+      return;
+    }
+    if (item.action === "prompt") {
+      const p = item.prompt;
+      const vars = typeof extractTemplateVars === "function" ? extractTemplateVars(p.content || "") : [];
+      queueInputEl.value = before + after;
+      if (vars.length && typeof openVarDialog === "function") {
+        openVarDialog(p);
+      } else {
+        const inserted = String(p.content || "");
+        queueInputEl.value = before + inserted + after;
+        const pos = before.length + inserted.length;
+        queueInputEl.setSelectionRange(pos, pos);
+        queueInputEl.focus();
+      }
+      return;
+    }
+    if (item.action === "mention") {
+      rememberMention(item.name);
+      const inserted = "@" + item.name + " ";
+      queueInputEl.value = before + inserted + after.replace(/^\\s+/, "");
+      const pos = before.length + inserted.length;
+      queueInputEl.setSelectionRange(pos, pos);
+      queueInputEl.focus();
+    }
+  }
+
+  function renderComposerCmdPopover() {
+    if (!composerCmdPopEl) return;
+    const { open, trigger, items, activeIdx } = composerCmdState;
+    if (!open || !items.length) {
+      closeComposerCmdPopover();
+      return;
+    }
+    const headTitle = trigger === "@" ? "@ 提及 MCP / Gemini 扩展（发送时自动联动绑定）" : "/ 提示词模板与快捷指令";
+    composerCmdPopEl.innerHTML =
+      '<div class="composer-cmd-head"><span>' + esc(headTitle) + '</span><span>↑↓ 选择 · ↵/Tab 填入 · Esc 关闭</span></div>' +
+      items.map((it, idx) =>
+        '<div class="composer-cmd-item' + (idx === activeIdx ? " active" : "") + '" data-cmd-idx="' + idx + '" role="option">' +
+          '<div class="composer-cmd-item-main">' +
+            '<strong>' + esc(it.label) + '</strong>' +
+            (it.desc ? '<span class="composer-cmd-item-sub">' + esc(it.desc) + '</span>' : '') +
+          '</div>' +
+          '<span class="composer-cmd-tag">' + esc(it.kind || "") + '</span>' +
+        '</div>'
+      ).join("");
+    composerCmdPopEl.classList.add("open");
+    composerCmdPopEl.querySelectorAll(".composer-cmd-item").forEach((el) => {
+      el.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        const idx = Number(el.getAttribute("data-cmd-idx"));
+        if (composerCmdState.items[idx]) applyComposerCmdItem(composerCmdState.items[idx]);
+      });
+    });
+    const activeEl = composerCmdPopEl.querySelector(".composer-cmd-item.active");
+    activeEl?.scrollIntoView?.({ block: "nearest" });
+  }
+
+  function updateComposerCmdAutocomplete() {
+    if (!queueInputEl || !composerCmdPopEl) return;
+    const cursor = queueInputEl.selectionStart ?? (queueInputEl.value || "").length;
+    const beforeCursor = (queueInputEl.value || "").slice(0, cursor);
+    // Match @query or /query at start of text or after whitespace
+    const m = beforeCursor.match(/(?:^|\\s)([@\\/])([^\\n@\\/]{0,36})$/);
+    if (!m) {
+      if (composerCmdState.open) closeComposerCmdPopover();
+      return;
+    }
+    const trigger = m[1];
+    const query = (m[2] || "").trim();
+    const qLow = query.toLowerCase();
+    const startIdx = beforeCursor.length - m[0].length + (m[0].startsWith(trigger) ? 0 : 1);
+    const items = [];
+
+    if (trigger === "@") {
+      const allMentions = getAllKnownMentions();
+      const filtered = allMentions.filter((x) => !qLow || x.name.toLowerCase().includes(qLow) || x.desc.toLowerCase().includes(qLow));
+      for (const x of filtered.slice(0, 12)) {
+        items.push({ action: "mention", name: x.name, label: "@" + x.name, desc: x.desc, kind: x.kind });
+      }
+      if (query && !query.includes("  ") && !filtered.some((x) => x.name.toLowerCase() === qLow)) {
+        items.push({ action: "mention", name: query, label: "+ 使用并记住 @" + query, desc: "自定义 MCP / 扩展名称", kind: "自定义" });
+      }
+    } else if (trigger === "/") {
+      const builtins = [
+        { action: "new_chat", label: "/new", desc: "新建独立 Gemini 会话", kind: "指令" },
+        { action: "clear_input", label: "/clear", desc: "清空当前输入框与附件", kind: "指令" },
+      ];
+      for (const b of builtins) {
+        if (!qLow || b.label.includes(qLow) || b.desc.toLowerCase().includes(qLow)) items.push(b);
+      }
+      const prompts = (state.prompts || []).filter((p) => {
+        if (!qLow) return true;
+        const hay = ((p.title || "") + " " + (p.category || "") + " " + (p.tags || []).join(" ")).toLowerCase();
+        return hay.includes(qLow);
+      });
+      for (const p of prompts.slice(0, 14)) {
+        items.push({
+          action: "prompt",
+          prompt: p,
+          label: "/" + (p.title || "未命名模板"),
+          desc: p.category || "",
+          kind: "模板",
+        });
+      }
+    }
+
+    if (!items.length) {
+      closeComposerCmdPopover();
+      return;
+    }
+    composerCmdState = {
+      open: true,
+      trigger,
+      startIdx,
+      endIdx: cursor,
+      items,
+      activeIdx: Math.min(composerCmdState.activeIdx || 0, items.length - 1),
+    };
+    renderComposerCmdPopover();
+  }
+
+  queueInputEl.addEventListener("input", () => {
+    updateComposerCmdAutocomplete();
+  });
+  queueInputEl.addEventListener("blur", () => {
+    setTimeout(() => {
+      if (document.activeElement !== queueInputEl) closeComposerCmdPopover();
+    }, 140);
+  });
   queueInputEl.addEventListener("keydown", (e) => {
+    if (composerCmdState.open && composerCmdState.items.length) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        composerCmdState.activeIdx = (composerCmdState.activeIdx + 1) % composerCmdState.items.length;
+        renderComposerCmdPopover();
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        composerCmdState.activeIdx = (composerCmdState.activeIdx - 1 + composerCmdState.items.length) % composerCmdState.items.length;
+        renderComposerCmdPopover();
+        return;
+      }
+      if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey && !e.altKey && !e.isComposing && e.keyCode !== 229) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        applyComposerCmdItem(composerCmdState.items[composerCmdState.activeIdx]);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        closeComposerCmdPopover();
+        return;
+      }
+    }
     if (e.key === "Enter" && !e.shiftKey && !e.altKey && !e.isComposing && e.keyCode !== 229) {
       if (document.getElementById("atFilePopover")?.classList.contains("open")) return;
       e.preventDefault();
@@ -5415,6 +5735,11 @@ flowchart LR
       } else if (opts.imageBase64) {
         msg.imageBase64 = opts.imageBase64;
         msg.imagesBase64 = [opts.imageBase64];
+      }
+      const detectedMention = detectLeadingMention(msg.text);
+      if (detectedMention) {
+        msg.leadingMention = detectedMention;
+        rememberMention(detectedMention);
       }
       if (opts.targetSessionKey) msg.targetSessionKey = opts.targetSessionKey;
       if (opts.targetSessionTitle) msg.targetSessionTitle = opts.targetSessionTitle;

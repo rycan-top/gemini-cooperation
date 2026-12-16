@@ -1079,6 +1079,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         let targetSessionKey = (body["targetSessionKey"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let targetSessionTitle = (body["targetSessionTitle"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let targetConvId = (body["targetConvId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let leadingMention = (body["leadingMention"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let createNewChat = body["createNewChat"] as? Bool ?? false
         let checkBusyAfterSwitch = body["checkBusyAfterSwitch"] as? Bool ?? true
 
@@ -1431,6 +1432,109 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                 }
             }
 
+            // Native @mention chip-binding path: when message starts with `@<leadingMention> <rest>`,
+            // paste `@<mention>` first so Gemini.app pops up its native extension/MCP picker, lock the chip
+            // if the popover appears, then append `<rest>` and send cleanly as ONE message!
+            let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if decodedImages.isEmpty && !leadingMention.isEmpty &&
+               trimmedText.lowercased().hasPrefix("@" + leadingMention.lowercased()) {
+                let mentionToken = "@" + leadingMention
+                let restAfterMention = String(trimmedText.dropFirst(mentionToken.count)).trimmingCharacters(in: .whitespaces)
+                if !restAfterMention.isEmpty {
+                    self.activateGeminiApp()
+                    self.waitForFrontmost(bundleId: geminiBundleId, attemptsLeft: 45) { [weak self] becameFront in
+                        guard let self else { return }
+                        if !becameFront {
+                            runClipboardFallback(false)
+                            return
+                        }
+                        if checkBusyAfterSwitch && !alreadyCheckedBusy {
+                            let preCheck = self.fastFocusedWindowBusyCheck()
+                            if preCheck.busy || preCheck.composerHasText {
+                                finishPaste([
+                                    "ok": true, "copied": false, "pasted": false, "auto_sent": false,
+                                    "target_busy": true, "composer_has_text": preCheck.composerHasText,
+                                    "session_key": actualKey, "session_title": actualTitle,
+                                    "hint": preCheck.composerHasText ? "Gemini 输入框仍有未发送内容，已暂停下一条防止消息拼接" : "Gemini 正在回复中，已保留在队列等待",
+                                ])
+                                return
+                            }
+                        }
+                        _ = self.focusGeminiComposerIfNeeded()
+                        if checkBusyAfterSwitch && !self.readLiveComposerText().isEmpty {
+                            finishPaste([
+                                "ok": true, "copied": false, "pasted": false, "auto_sent": false,
+                                "target_busy": true, "composer_has_text": true,
+                                "session_key": actualKey, "session_title": actualTitle,
+                                "hint": "检测到 Gemini 输入框已有文字，已自动排队防止两条消息合并",
+                            ])
+                            return
+                        }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.045) { [weak self] in
+                            guard let self else { return }
+                            pb.clearContents()
+                            pb.setString(mentionToken, forType: .string)
+                            self.postKeyPress(keyCode: CGKeyCode(kVK_ANSI_V), flags: .maskCommand)
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) { [weak self] in
+                                guard let self else { return }
+                                var lockedChip = false
+                                if let gApp = NSRunningApplication.runningApplications(withBundleIdentifier: geminiBundleId).first {
+                                    let appEl = AXUIElementCreateApplication(gApp.processIdentifier)
+                                    lockedChip = self.selectMentionPopoverItemIfVisible(appEl, mentionName: leadingMention)
+                                }
+                                let appendDelay: TimeInterval = lockedChip ? 0.11 : 0.025
+                                DispatchQueue.main.asyncAfter(deadline: .now() + appendDelay) { [weak self] in
+                                    guard let self else { return }
+                                    let tailToPaste = lockedChip ? restAfterMention : (" " + restAfterMention)
+                                    pb.clearContents()
+                                    pb.setString(tailToPaste, forType: .string)
+                                    self.postKeyPress(keyCode: CGKeyCode(kVK_ANSI_V), flags: .maskCommand)
+                                    self.logPaste("mentionSend token=\(mentionToken) lockedChip=\(lockedChip) restLen=\(restAfterMention.count)")
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.075) { [weak self] in
+                                        guard let self else { return }
+                                        if autoSend {
+                                            self.postKeyPress(keyCode: CGKeyCode(kVK_Return), flags: [])
+                                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                                                guard let self else { return }
+                                                let st = self.fastFocusedWindowBusyCheck()
+                                                if st.composerHasText && !st.busy {
+                                                    let readiness = self.inspectComposerUploadReadiness()
+                                                    if readiness.sendEnabled, let btn = readiness.sendButton {
+                                                        _ = AXUIElementPerformAction(btn, kAXPressAction as CFString)
+                                                    }
+                                                }
+                                                self.recordNativeSendSuccess(actualKey)
+                                                let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - pasteStartTs) * 1000)
+                                                self.logPaste("sent ok mentionChip=\(lockedChip) textLen=\(text.count) elapsedMs=\(elapsedMs)")
+                                                finishPaste([
+                                                    "ok": true, "copied": true, "pasted": true, "auto_sent": true,
+                                                    "mention_chip": lockedChip, "elapsed_ms": elapsedMs,
+                                                    "image_count": 0, "session_key": actualKey, "session_title": actualTitle,
+                                                ])
+                                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                                                    self.restorePasteboard(pb, snapshot: savedClipboard)
+                                                }
+                                            }
+                                        } else {
+                                            let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - pasteStartTs) * 1000)
+                                            finishPaste([
+                                                "ok": true, "copied": true, "pasted": true, "auto_sent": false,
+                                                "mention_chip": lockedChip, "elapsed_ms": elapsedMs,
+                                                "image_count": 0, "session_key": actualKey, "session_title": actualTitle,
+                                            ])
+                                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                                                self.restorePasteboard(pb, snapshot: savedClipboard)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    return
+                }
+            }
+
             // Ultra-fast Direct-AX Path for text-only sends:
             // Writes directly into Gemini.app's AXTextArea + presses `send_button` via AXPress
             // with mandatory readback verification (non-empty -> empty). Zero clipboard pollution, zero focus steal!
@@ -1709,6 +1813,84 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                 )
             }
         }
+    }
+
+    /// Detect if Gemini.app opened an @mention autocomplete popover/list matching `mentionName` and select it to lock the native chip.
+    private func selectMentionPopoverItemIfVisible(_ appEl: AXUIElement, mentionName: String) -> Bool {
+        let needle = mentionName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !needle.isEmpty else { return false }
+        let (focused, all) = getGeminiWindows(appEl, includeDialogs: true)
+        var roots: [AXUIElement] = []
+        // Prioritize floating/popover/dialog windows first
+        for w in all {
+            let sr = axStringAttr(w, kAXSubroleAttribute as String)
+            if sr == (kAXDialogSubrole as String) || sr == "AXFloatingWindow" || sr == "AXUnknown" {
+                roots.append(w)
+            }
+        }
+        if let f = focused, !roots.contains(where: { CFEqual($0, f) }) {
+            roots.append(f)
+        }
+        for root in roots {
+            var stack: [(AXUIElement, Int)] = [(root, 0)]
+            var visited = 0
+            while !stack.isEmpty && visited < 260 {
+                let (el, depth) = stack.removeLast()
+                visited += 1
+                let role = axStringAttr(el, kAXRoleAttribute as String)
+                if role == (kAXOutlineRole as String) { continue }
+                let axId = axStringAttr(el, "AXIdentifier")
+                if axId.hasPrefix("sidebar.") || axId.hasPrefix("tab_stop") { continue }
+
+                if role == "AXPopover" || role == (kAXMenuRole as String) || role == (kAXListRole as String) || role == (kAXTableRole as String) {
+                    // Walk inside the popover/menu/list for a matching item
+                    var pStack: [(AXUIElement, Int)] = [(el, 0)]
+                    var pVisited = 0
+                    while !pStack.isEmpty && pVisited < 120 {
+                        let (pel, pd) = pStack.removeLast()
+                        pVisited += 1
+                        let pRole = axStringAttr(pel, kAXRoleAttribute as String)
+                        if pRole == (kAXButtonRole as String) || pRole == (kAXMenuItemRole as String) || pRole == (kAXRowRole as String) || pRole == (kAXCellRole as String) {
+                            let joined = [
+                                axStringAttr(pel, kAXTitleAttribute as String),
+                                axStringAttr(pel, kAXDescriptionAttribute as String),
+                                axStringAttr(pel, kAXValueAttribute as String),
+                            ].joined(separator: " ").lowercased()
+                            if joined.contains(needle) {
+                                if AXUIElementPerformAction(pel, kAXPressAction as CFString) == .success {
+                                    return true
+                                }
+                                if let f = axFrame(pel), f.width > 6 && f.height > 6 {
+                                    let pt = CGPoint(x: f.midX, y: f.midY)
+                                    if let d = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: pt, mouseButton: .left),
+                                       let u = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: pt, mouseButton: .left) {
+                                        d.post(tap: .cghidEventTap)
+                                        usleep(20_000)
+                                        u.post(tap: .cghidEventTap)
+                                        return true
+                                    }
+                                }
+                            }
+                        }
+                        if pd < 6 {
+                            var chRef: CFTypeRef?
+                            if AXUIElementCopyAttributeValue(pel, kAXChildrenAttribute as CFString, &chRef) == .success,
+                               let ch = chRef as? [AXUIElement] {
+                                for c in ch.reversed() { pStack.append((c, pd + 1)) }
+                            }
+                        }
+                    }
+                }
+                if depth < 7 && role != (kAXStaticTextRole as String) {
+                    var chRef: CFTypeRef?
+                    if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &chRef) == .success,
+                       let ch = chRef as? [AXUIElement] {
+                        for c in ch.reversed() { stack.append((c, depth + 1)) }
+                    }
+                }
+            }
+        }
+        return false
     }
 
     private func pasteImagesSequentially(pb: NSPasteboard, images: [NSImage], index: Int, completion: @escaping () -> Void) {
