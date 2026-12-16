@@ -2819,6 +2819,14 @@ flowchart LR
       fn(payload || { ok: false, deleted_remote: false });
     }
   };
+  const nativeMentionsWaitersGlobal = new Map();
+  window.__onNativeGeminiMentionsResult = (reqId, payload) => {
+    const fn = nativeMentionsWaitersGlobal.get(reqId);
+    if (fn) {
+      nativeMentionsWaitersGlobal.delete(reqId);
+      fn(payload || { ok: false, items: [] });
+    }
+  };
   const nativeGeminiQuotaWaitersGlobal = new Map();
   window.__onNativeGeminiQuotaResult = (reqId, payload) => {
     const fn = nativeGeminiQuotaWaitersGlobal.get(reqId);
@@ -4406,7 +4414,52 @@ flowchart LR
     } catch {}
   }
 
-  function getAllKnownMentions() {
+  const liveGeminiMentionsCache = new Map(); // queryLow -> { ts, items }
+  let liveMentionFetchTimer = null;
+  let liveMentionFetching = false;
+
+  function callNativeFetchGeminiMentions(query = "") {
+    if (!window.webkit?.messageHandlers?.fetchGeminiMentions) {
+      return Promise.resolve({ ok: false, items: [] });
+    }
+    return new Promise((resolve) => {
+      const reqId = "gm_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7);
+      const timer = setTimeout(() => {
+        nativeMentionsWaitersGlobal.delete(reqId);
+        resolve({ ok: false, items: [] });
+      }, 2500);
+      nativeMentionsWaitersGlobal.set(reqId, (res) => {
+        clearTimeout(timer);
+        resolve(res || { ok: false, items: [] });
+      });
+      window.webkit.messageHandlers.fetchGeminiMentions.postMessage({ reqId, query: String(query || "") });
+    });
+  }
+
+  async function refreshLiveGeminiMentions(query = "", force = false) {
+    const qLow = String(query || "").trim().toLowerCase();
+    const cached = liveGeminiMentionsCache.get(qLow);
+    if (!force && cached && Date.now() - cached.ts < 45000 && cached.items.length > 0) {
+      return cached.items;
+    }
+    if (liveMentionFetching) return cached?.items || [];
+    liveMentionFetching = true;
+    try {
+      const res = await callNativeFetchGeminiMentions(query);
+      const items = Array.isArray(res?.items) ? res.items : [];
+      if (items.length > 0) {
+        liveGeminiMentionsCache.set(qLow, { ts: Date.now(), items });
+        if (composerCmdState.open && composerCmdState.trigger === "@") {
+          updateComposerCmdAutocomplete(true);
+        }
+      }
+      return items;
+    } finally {
+      liveMentionFetching = false;
+    }
+  }
+
+  function getAllKnownMentions(query = "") {
     const out = [];
     const seen = new Set();
     const push = (name, desc, kind) => {
@@ -4415,14 +4468,27 @@ flowchart LR
       const k = clean.toLowerCase();
       if (seen.has(k)) return;
       seen.add(k);
-      out.push({ name: clean, desc: desc || "", kind: kind || "扩展" });
+      out.push({ name: clean, desc: desc || "", kind: kind || "Gemini" });
     };
+    const qLow = String(query || "").trim().toLowerCase();
+    // 1. Exact live items mirrored from Gemini.app's real @ popover (query-specific first, then base @ list)
+    const exactLive = liveGeminiMentionsCache.get(qLow)?.items || [];
+    for (const it of exactLive) push(it.name, it.desc, it.kind || "Gemini");
+    const baseLive = liveGeminiMentionsCache.get("")?.items || [];
+    for (const it of baseLive) push(it.name, it.desc, it.kind || "Gemini");
+    // 2. Local custom MCP name & user's recent @ mentions
     const mcpName = document.getElementById("mcpServerNameBadge")?.textContent?.trim();
     if (mcpName) push(mcpName, "本机 MCP 服务", "MCP");
-    for (const r of loadRecentMentions()) push(r, "常用 / 最近使用", "常用");
-    for (const b of BUILTIN_GEMINI_MENTIONS) push(b.name, b.desc, b.kind);
+    for (const r of loadRecentMentions()) push(r, "最近使用", "常用");
+    // 3. Fallback built-ins only if Gemini.app hasn't returned a live list yet
+    if (!exactLive.length && !baseLive.length) {
+      for (const b of BUILTIN_GEMINI_MENTIONS) push(b.name, b.desc, b.kind);
+    }
     return out;
   }
+
+  // Silently prefetch Gemini.app's live @ popover list once after launch (zero focus steal)
+  setTimeout(() => { refreshLiveGeminiMentions("", false).catch(() => {}); }, 2200);
 
   function detectLeadingMention(text) {
     const s = String(text || "").trimStart();
@@ -4531,7 +4597,7 @@ flowchart LR
     activeEl?.scrollIntoView?.({ block: "nearest" });
   }
 
-  function updateComposerCmdAutocomplete() {
+  function updateComposerCmdAutocomplete(skipLiveFetch = false) {
     if (!queueInputEl || !composerCmdPopEl) return;
     const cursor = queueInputEl.selectionStart ?? (queueInputEl.value || "").length;
     const beforeCursor = (queueInputEl.value || "").slice(0, cursor);
@@ -4548,9 +4614,19 @@ flowchart LR
     const items = [];
 
     if (trigger === "@") {
-      const allMentions = getAllKnownMentions();
-      const filtered = allMentions.filter((x) => !qLow || x.name.toLowerCase().includes(qLow) || x.desc.toLowerCase().includes(qLow));
-      for (const x of filtered.slice(0, 12)) {
+      // Trigger live mirror fetch from Gemini.app's real @ popover (debounced) so user sees exact Gemini options
+      if (!skipLiveFetch && window.webkit?.messageHandlers?.fetchGeminiMentions) {
+        const cachedEntry = liveGeminiMentionsCache.get(qLow);
+        if (!cachedEntry || Date.now() - cachedEntry.ts >= 45000) {
+          if (liveMentionFetchTimer) clearTimeout(liveMentionFetchTimer);
+          liveMentionFetchTimer = setTimeout(() => {
+            refreshLiveGeminiMentions(query, false).catch(() => {});
+          }, query ? 180 : 40);
+        }
+      }
+      const allMentions = getAllKnownMentions(query);
+      const filtered = allMentions.filter((x) => !qLow || x.name.toLowerCase().includes(qLow) || x.desc.toLowerCase().includes(qLow) || x.kind.toLowerCase().includes(qLow));
+      for (const x of filtered.slice(0, 16)) {
         items.push({ action: "mention", name: x.name, label: "@" + x.name, desc: x.desc, kind: x.kind });
       }
       if (query && !query.includes("  ") && !filtered.some((x) => x.name.toLowerCase() === qLow)) {

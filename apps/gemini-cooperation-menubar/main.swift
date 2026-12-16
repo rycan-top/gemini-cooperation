@@ -381,6 +381,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         config.userContentController.add(self, name: "notifyLowQuota")
         config.userContentController.add(self, name: "setReplyNotifyConfig")
         config.userContentController.add(self, name: "testReplyNotify")
+        config.userContentController.add(self, name: "fetchGeminiMentions")
         config.userContentController.add(self, name: "registerCooperationToken")
         config.userContentController.add(self, name: "setWindowTheme")
         webView = DragInterceptWebView(frame: panel.contentView!.bounds, configuration: config)
@@ -965,6 +966,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             return
         }
 
+        if message.name == "fetchGeminiMentions" {
+            let body = message.body as? [String: Any] ?? [:]
+            let reqId = body["reqId"] as? String ?? ""
+            let query = (body["query"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+                guard let self else { return }
+                let items = self.readGeminiLiveAtMentions(query: query)
+                self.sendNativeBridgeResult(
+                    callbackName: "__onNativeGeminiMentionsResult",
+                    reqId: reqId,
+                    payload: [
+                        "ok": true,
+                        "query": query,
+                        "items": items,
+                    ]
+                )
+            }
+            return
+        }
+
         if message.name == "openGeminiAccountSwitcher" {
             let body = message.body as? [String: Any] ?? [:]
             let reqId = body["reqId"] as? String ?? ""
@@ -1472,9 +1493,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                         }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.045) { [weak self] in
                             guard let self else { return }
-                            pb.clearContents()
-                            pb.setString(mentionToken, forType: .string)
-                            self.postKeyPress(keyCode: CGKeyCode(kVK_ANSI_V), flags: .maskCommand)
+                            // Write @mention via AXValue first (proven to open Gemini.app's native AXPopover without touching clipboard), fallback to Cmd+V
+                            var wroteMentionDirect = false
+                            self.sidebarCacheLock.lock()
+                            let cachedComp = self.cachedComposerElement
+                            self.sidebarCacheLock.unlock()
+                            if let comp = cachedComp {
+                                AXUIElementSetMessagingTimeout(comp, 0.2)
+                                if AXUIElementSetAttributeValue(comp, kAXValueAttribute as CFString, mentionToken as CFTypeRef) == .success {
+                                    wroteMentionDirect = true
+                                }
+                            }
+                            if !wroteMentionDirect {
+                                pb.clearContents()
+                                pb.setString(mentionToken, forType: .string)
+                                self.postKeyPress(keyCode: CGKeyCode(kVK_ANSI_V), flags: .maskCommand)
+                            }
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) { [weak self] in
                                 guard let self else { return }
                                 var lockedChip = false
@@ -1813,6 +1847,104 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                 )
             }
         }
+    }
+
+    /// Background zero-focus-steal probe of Gemini.app's live `@` AXPopover (borderlessPopoverWindow).
+    /// Only runs when Gemini's composer is currently empty and idle; immediately clears `@query` back to `""`.
+    private func readGeminiLiveAtMentions(query: String) -> [[String: String]] {
+        guard AXIsProcessTrusted(),
+              let geminiApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.GeminiMacOS").first else {
+            return []
+        }
+        sidebarCacheLock.lock()
+        let busyNow = pasteInFlight || activeUserActionCount > 0
+        sidebarCacheLock.unlock()
+        if busyNow { return [] }
+
+        let appEl = AXUIElementCreateApplication(geminiApp.processIdentifier)
+        let (focused, all) = getGeminiWindows(appEl)
+        guard let win = focused ?? all.first,
+              !axBoolAttr(win, kAXMinimizedAttribute as String, defaultValue: false) else {
+            return []
+        }
+        let snap = inspectComposerInWindow(win)
+        guard !snap.busy, !snap.composerHasText, let comp = snap.composerElement else {
+            return []
+        }
+
+        AXUIElementSetMessagingTimeout(comp, 0.22)
+        let probeText = "@" + query
+        guard AXUIElementSetAttributeValue(comp, kAXValueAttribute as CFString, probeText as CFTypeRef) == .success else {
+            return []
+        }
+        Thread.sleep(forTimeInterval: 0.22)
+
+        var results: [[String: String]] = []
+        var seenNames = Set<String>()
+        var stack: [(AXUIElement, Int)] = [(win, 0)]
+        var popover: AXUIElement? = nil
+        var visited = 0
+        while !stack.isEmpty && visited < 160 {
+            let (el, depth) = stack.removeLast()
+            visited += 1
+            let role = axStringAttr(el, kAXRoleAttribute as String)
+            if role == "AXPopover" {
+                popover = el
+                break
+            }
+            if depth < 6 && role != (kAXOutlineRole as String) && role != (kAXStaticTextRole as String) {
+                var chRef: CFTypeRef?
+                if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &chRef) == .success,
+                   let ch = chRef as? [AXUIElement] {
+                    for c in ch.reversed() { stack.append((c, depth + 1)) }
+                }
+            }
+        }
+
+        if let pop = popover {
+            var pStack: [(AXUIElement, Int)] = [(pop, 0)]
+            var pVisited = 0
+            while !pStack.isEmpty && pVisited < 240 {
+                let (el, d) = pStack.removeLast()
+                pVisited += 1
+                let role = axStringAttr(el, kAXRoleAttribute as String)
+                if role == (kAXButtonRole as String) {
+                    let rawDesc = axStringAttr(el, kAXDescriptionAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let rawTitle = axStringAttr(el, kAXTitleAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let source = rawDesc.isEmpty ? rawTitle : rawDesc
+                    if !source.isEmpty {
+                        // Gemini.app formats each AXButton description as: "<name>, <description>, <category>"
+                        let parts = source.components(separatedBy: ", ").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                        let name = parts.first ?? source
+                        let kind = parts.count >= 3 ? (parts.last ?? "Gemini") : "Gemini"
+                        let desc = parts.count >= 3
+                            ? parts[1..<(parts.count - 1)].joined(separator: ", ")
+                            : (parts.count == 2 ? parts[1] : "")
+                        let key = name.lowercased()
+                        if !name.isEmpty && !seenNames.contains(key) {
+                            seenNames.insert(key)
+                            results.append([
+                                "name": name,
+                                "desc": String(desc.prefix(80)),
+                                "kind": kind,
+                            ])
+                        }
+                    }
+                }
+                if d < 10 {
+                    var chRef: CFTypeRef?
+                    if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &chRef) == .success,
+                       let ch = chRef as? [AXUIElement] {
+                        for c in ch.reversed() { pStack.append((c, d + 1)) }
+                    }
+                }
+            }
+        }
+
+        // Always restore composer cleanly back to empty string
+        _ = AXUIElementSetAttributeValue(comp, kAXValueAttribute as CFString, "" as CFTypeRef)
+        logPaste("fetchGeminiMentions query=\(query) count=\(results.count)")
+        return results
     }
 
     /// Detect if Gemini.app opened an @mention autocomplete popover/list matching `mentionName` and select it to lock the native chip.
