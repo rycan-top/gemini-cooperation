@@ -2203,29 +2203,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     }
 
     private func pressDeleteMenuItem(_ appEl: AXUIElement) -> Bool {
-        let (_, wins) = getGeminiWindows(appEl)
-        var roots: [AXUIElement] = [appEl]
-        roots.append(contentsOf: wins)
+        let (_, allWins) = getGeminiWindows(appEl, includeDialogs: true)
+        var roots: [AXUIElement] = []
+        // Prioritize active AXMenu / AXPopover / floating overlay children directly under appEl or windows
+        var appChildrenRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(appEl, kAXChildrenAttribute as CFString, &appChildrenRef) == .success,
+           let appChildren = appChildrenRef as? [AXUIElement] {
+            for ch in appChildren {
+                let r = axStringAttr(ch, kAXRoleAttribute as String)
+                if r == (kAXMenuRole as String) || r == "AXPopover" {
+                    roots.append(ch)
+                }
+            }
+        }
+        // Prioritize dialogs/popovers before standard chat windows so DFS never exhausts budget on chat history
+        let dialogWins = allWins.filter {
+            let sr = axStringAttr($0, kAXSubroleAttribute as String)
+            return sr == (kAXDialogSubrole as String) || sr == (kAXSystemDialogSubrole as String) || sr == "AXFloatingWindow" || sr == "AXUnknown"
+        }
+        let otherWins = allWins.filter { w in !dialogWins.contains(where: { CFEqual($0, w) }) }
+        roots.append(contentsOf: dialogWins)
+        roots.append(contentsOf: otherWins)
+
         for root in roots {
             var stack: [(AXUIElement, Int)] = [(root, 0)]
             var visited = 0
-            while !stack.isEmpty && visited < 400 {
+            while !stack.isEmpty && visited < 500 {
                 let (el, depth) = stack.removeLast()
                 visited += 1
                 let role = axStringAttr(el, kAXRoleAttribute as String)
-                if role == (kAXMenuItemRole as String) {
+                if role == (kAXMenuItemRole as String) || role == (kAXButtonRole as String) {
+                    let axId = axStringAttr(el, "AXIdentifier")
+                    if axId.hasPrefix("sidebar.conversation.") { continue }
                     let t = axStringAttr(el, kAXTitleAttribute as String)
                     let d = axStringAttr(el, kAXDescriptionAttribute as String)
                     let label = (t.isEmpty ? d : t).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                    if label == "删除" || label == "delete" || label.contains("删除对话") || label.contains("delete chat") {
-                        return AXUIElementPerformAction(el, kAXPressAction as CFString) == .success
+                    if label == "删除" || label == "delete" || label == "删除对话" || label == "delete chat" || label == "删除会话" {
+                        if AXUIElementPerformAction(el, kAXPressAction as CFString) == .success {
+                            return true
+                        }
+                        if let f = axFrame(el), f.width > 4 && f.height > 4 {
+                            let pt = CGPoint(x: f.midX, y: f.midY)
+                            if let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: pt, mouseButton: .left),
+                               let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: pt, mouseButton: .left) {
+                                down.post(tap: .cghidEventTap)
+                                usleep(25_000)
+                                up.post(tap: .cghidEventTap)
+                                return true
+                            }
+                        }
                     }
                 }
-                if depth < 10 && role != (kAXStaticTextRole as String) && role != (kAXOutlineRole as String) {
+                if depth < 12 && role != (kAXStaticTextRole as String) && role != (kAXOutlineRole as String) {
                     var chRef: CFTypeRef?
                     if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &chRef) == .success,
                        let ch = chRef as? [AXUIElement] {
-                        for c in ch { stack.append((c, depth + 1)) }
+                        for c in ch.reversed() { stack.append((c, depth + 1)) }
                     }
                 }
             }
@@ -2234,44 +2267,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     }
 
     private func pressConfirmDeleteButton(_ appEl: AXUIElement) -> Bool {
-        let (focused, all) = getGeminiWindows(appEl)
+        // CRITICAL: must pass includeDialogs: true, otherwise Gemini.app's delete confirmation AXDialog/AXSheet is filtered out!
+        let (focused, all) = getGeminiWindows(appEl, includeDialogs: true)
         var roots: [AXUIElement] = []
-        if let f = focused {
-            var sheetsRef: CFTypeRef?
-            if AXUIElementCopyAttributeValue(f, "AXSheets" as CFString, &sheetsRef) == .success,
-               let sheets = sheetsRef as? [AXUIElement] {
-                roots.append(contentsOf: sheets)
-            }
-            roots.append(f)
-        }
-        for w in all where focused == nil || !CFEqual(w, focused!) {
+
+        // 1. Sheets attached to any window come first
+        for w in all {
             var sheetsRef: CFTypeRef?
             if AXUIElementCopyAttributeValue(w, "AXSheets" as CFString, &sheetsRef) == .success,
                let sheets = sheetsRef as? [AXUIElement] {
                 roots.append(contentsOf: sheets)
             }
+        }
+        // 2. Dialog / alert / sheet windows come before standard chat windows
+        for w in all {
+            let sr = axStringAttr(w, kAXSubroleAttribute as String)
+            if sr == (kAXDialogSubrole as String) || sr == (kAXSystemDialogSubrole as String) || sr == "AXSheet" || sr == "AXFloatingWindow" {
+                roots.append(w)
+            }
+        }
+        // 3. Focused window & remaining windows as fallback (e.g. SwiftUI overlay modal inside main window)
+        if let f = focused, !roots.contains(where: { CFEqual($0, f) }) {
+            roots.append(f)
+        }
+        for w in all where !roots.contains(where: { CFEqual($0, w) }) {
             roots.append(w)
         }
-        roots.append(appEl)
 
         for root in roots {
             var stack: [(AXUIElement, Int)] = [(root, 0)]
             var visited = 0
-            while !stack.isEmpty && visited < 400 {
+            while !stack.isEmpty && visited < 600 {
                 let (el, depth) = stack.removeLast()
                 visited += 1
                 let role = axStringAttr(el, kAXRoleAttribute as String)
                 if role == (kAXButtonRole as String) {
                     let axId = axStringAttr(el, "AXIdentifier")
                     if axId.hasPrefix("sidebar.conversation.") { continue }
+                    let enabled = axBoolAttr(el, kAXEnabledAttribute as String, defaultValue: true)
+                    if !enabled { continue }
                     let t = axStringAttr(el, kAXTitleAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                     let d = axStringAttr(el, kAXDescriptionAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                     let label = t.isEmpty ? d : t
                     if !label.isEmpty &&
                        !label.contains("取消") && !label.contains("cancel") &&
-                       (label == "删除" || label == "delete" || label.contains("删除") || label.contains("delete")) {
+                       (label == "删除" || label == "delete" || label == "确认删除" || label == "删除对话" || label == "delete chat") {
                         if AXUIElementPerformAction(el, kAXPressAction as CFString) == .success {
                             return true
+                        }
+                        if let f = axFrame(el), f.width > 4 && f.height > 4 {
+                            let pt = CGPoint(x: f.midX, y: f.midY)
+                            if let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: pt, mouseButton: .left),
+                               let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: pt, mouseButton: .left) {
+                                down.post(tap: .cghidEventTap)
+                                usleep(25_000)
+                                up.post(tap: .cghidEventTap)
+                                return true
+                            }
                         }
                     }
                 }
@@ -2279,7 +2331,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                     var chRef: CFTypeRef?
                     if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &chRef) == .success,
                        let ch = chRef as? [AXUIElement] {
-                        for c in ch { stack.append((c, depth + 1)) }
+                        for c in ch.reversed() { stack.append((c, depth + 1)) }
                     }
                 }
             }
