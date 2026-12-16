@@ -388,9 +388,56 @@ export function getDb() {
     "CREATE INDEX IF NOT EXISTS idx_intel_items_process ON intel_items(tab_group, process_status, day_key DESC, published_at DESC);",
   );
 
+  // Auto-clean any stale Gemini.app Settings/dialog window titles accidentally tracked without a real gemini_conv_id
+  try {
+    const bogusPlaceholders = SYSTEM_WINDOW_TITLES_LIST.map(() => "?").join(", ");
+    db.prepare(
+      `DELETE FROM conversations WHERE (gemini_conv_id IS NULL OR TRIM(gemini_conv_id) = '') AND LOWER(TRIM(title)) IN (${bogusPlaceholders})`,
+    ).run(...SYSTEM_WINDOW_TITLES_LIST);
+  } catch {
+    // non-fatal cleanup
+  }
+
   cachedDb = db;
   cachedDbPath = dbPath;
   return db;
+}
+
+const SYSTEM_WINDOW_TITLES_LIST = [
+  "常规",
+  "快速查看",
+  "扩展程序",
+  "用量限额",
+  "用量",
+  "使用限额",
+  "设置",
+  "偏好设置",
+  "快捷键",
+  "账号",
+  "帐户",
+  "隐私",
+  "关于",
+  "外观",
+  "通知",
+  "通用",
+  "general",
+  "extensions",
+  "quick look",
+  "usage",
+  "usage limits",
+  "settings",
+  "preferences",
+  "shortcuts",
+  "account",
+  "privacy",
+  "about",
+  "appearance",
+  "notifications",
+];
+export const SYSTEM_WINDOW_TITLES = new Set(SYSTEM_WINDOW_TITLES_LIST);
+
+export function isIgnoredSystemWindowTitle(title) {
+  return SYSTEM_WINDOW_TITLES.has(String(title || "").trim().toLowerCase());
 }
 
 export function getDbDataVersion() {

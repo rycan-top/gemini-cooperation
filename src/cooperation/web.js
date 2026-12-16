@@ -8755,7 +8755,13 @@ export async function handleCooperationRequest(req, res, pathname, url) {
 
     if (pathname === "/api/cooperation/conversations/auto-track" && req.method === "POST") {
       const body = await readJsonBody(req);
-      const genericTitles = new Set(["", "默认会话", "当前会话", "Gemini", "Google Gemini", "新会话", "新对话", "New chat", "New Chat"]);
+      const genericTitles = new Set([
+        "", "默认会话", "当前会话", "Gemini", "Google Gemini", "新会话", "新对话", "New chat", "New Chat",
+        "常规", "快速查看", "扩展程序", "用量限额", "用量", "使用限额", "设置", "偏好设置",
+        "快捷键", "账号", "帐户", "隐私", "关于", "外观", "通知", "通用",
+        "general", "extensions", "quick look", "usage", "usage limits", "settings", "preferences",
+        "shortcuts", "account", "privacy", "about", "appearance", "notifications",
+      ]);
       let dismissedSet = new Set();
       try {
         const rawDismissed = getSetting("dismissed_conv_ids", "[]");
