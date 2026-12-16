@@ -438,7 +438,53 @@
     if (input && document.activeElement !== input) {
       input.value = String(control.serverName || effName);
     }
+    const notifyOn = control.replyNotifyEnabled !== undefined ? Boolean(control.replyNotifyEnabled) : true;
+    const skipFront = control.replyNotifySkipFrontmost !== undefined ? Boolean(control.replyNotifySkipFrontmost) : true;
+    const notifyBadge = document.getElementById("mcpNotifyStateBadge");
+    if (notifyBadge) notifyBadge.textContent = notifyOn ? (skipFront ? "已开启 · 前台免打扰" : "已开启") : "已关闭";
+    const chkOn = document.getElementById("chkReplyNotifyEnabled");
+    if (chkOn) chkOn.checked = notifyOn;
+    const chkSkip = document.getElementById("chkReplyNotifySkipFront");
+    if (chkSkip) {
+      chkSkip.checked = skipFront;
+      chkSkip.disabled = !notifyOn;
+    }
+    try {
+      window.webkit?.messageHandlers?.setReplyNotifyConfig?.postMessage({
+        enabled: notifyOn,
+        skipFrontmost: skipFront,
+      });
+    } catch {}
   }
+
+  async function saveReplyNotifyConfig(partial) {
+    try {
+      const res = await api("/api/cooperation/control/reply-notify", {
+        method: "POST",
+        body: JSON.stringify(partial),
+      });
+      applyMcpIdentityUi(res?.control);
+      const on = res?.control?.replyNotifyEnabled !== false;
+      toast(on ? "✓ 已更新回复完成通知设置" : "✓ 已关闭回复完成桌面通知");
+    } catch (err) {
+      toast("保存通知设置失败：" + (err?.message || err));
+    }
+  }
+
+  document.getElementById("chkReplyNotifyEnabled")?.addEventListener("change", (e) => {
+    saveReplyNotifyConfig({ enabled: Boolean(e.currentTarget.checked) });
+  });
+  document.getElementById("chkReplyNotifySkipFront")?.addEventListener("change", (e) => {
+    saveReplyNotifyConfig({ skip_frontmost: Boolean(e.currentTarget.checked) });
+  });
+  document.getElementById("btnTestReplyNotify")?.addEventListener("click", () => {
+    if (window.webkit?.messageHandlers?.testReplyNotify) {
+      window.webkit.messageHandlers.testReplyNotify.postMessage({});
+      toast("已发送 App 图标测试通知");
+    } else {
+      toast("请在原生菜单栏 App 浮窗中测试桌面通知");
+    }
+  });
 
   async function refreshMcpIdentity() {
     try {

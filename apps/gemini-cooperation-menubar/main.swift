@@ -65,6 +65,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     private var hotKeyShotRef: EventHotKeyRef?
     private var isPinnedOnTop = false
     private var replyNotifyEnabled = true
+    private var replyNotifySkipFrontmost = true
+    private var hudBannerPanel: NSPanel?
+    private var hudBannerTimer: Timer?
+    private var hudBannerAction: (() -> Void)?
     private var pinMenuItem: NSMenuItem!
     private var notifyMenuItem: NSMenuItem!
     private var cooperationURL = makeCooperationURL()
@@ -173,6 +177,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         NSApp.setActivationPolicy(.accessory)
         if UserDefaults.standard.object(forKey: "replyNotifyEnabled") != nil {
             replyNotifyEnabled = UserDefaults.standard.bool(forKey: "replyNotifyEnabled")
+        }
+        if UserDefaults.standard.object(forKey: "replyNotifySkipFrontmost") != nil {
+            replyNotifySkipFrontmost = UserDefaults.standard.bool(forKey: "replyNotifySkipFrontmost")
         }
         if UserDefaults.standard.object(forKey: "isPinnedOnTop") != nil {
             isPinnedOnTop = UserDefaults.standard.bool(forKey: "isPinnedOnTop")
@@ -372,6 +379,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         config.userContentController.add(self, name: "syncGeminiAppQuota")
         config.userContentController.add(self, name: "openGeminiAccountSwitcher")
         config.userContentController.add(self, name: "notifyLowQuota")
+        config.userContentController.add(self, name: "setReplyNotifyConfig")
+        config.userContentController.add(self, name: "testReplyNotify")
         config.userContentController.add(self, name: "registerCooperationToken")
         config.userContentController.add(self, name: "setWindowTheme")
         webView = DragInterceptWebView(frame: panel.contentView!.bounds, configuration: config)
@@ -618,7 +627,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                     self.pendingQuotaRefreshAfterReply = true
                     DispatchQueue.main.async {
                         let frontId = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
-                        if frontId != "com.google.GeminiMacOS" {
+                        if !self.replyNotifySkipFrontmost || frontId != "com.google.GeminiMacOS" {
                             self.postReplyCompleteNotification(sessionTitle: finishedTitle)
                         }
                     }
@@ -643,29 +652,116 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         }
     }
 
+    @objc private func hudBannerClicked() {
+        let action = hudBannerAction
+        dismissAppIconBanner()
+        action?()
+    }
+
+    private func dismissAppIconBanner() {
+        hudBannerTimer?.invalidate()
+        hudBannerTimer = nil
+        hudBannerPanel?.orderOut(nil)
+        hudBannerPanel = nil
+        hudBannerAction = nil
+    }
+
+    /// Native macOS floating notification banner using our own App Icon (never falls back to Script Editor white scroll icon).
+    private func showAppIconBanner(title: String, body: String, onClick: @escaping () -> Void) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.dismissAppIconBanner()
+            let width: CGFloat = 340
+            let height: CGFloat = 76
+            let screen = NSScreen.main ?? NSScreen.screens.first
+            let vf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+            let frame = NSRect(x: vf.maxX - width - 16, y: vf.maxY - height - 16, width: width, height: height)
+
+            let banner = NSPanel(
+                contentRect: frame,
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered,
+                defer: false
+            )
+            banner.level = .statusBar
+            banner.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle]
+            banner.isOpaque = false
+            banner.backgroundColor = .clear
+            banner.hasShadow = true
+
+            let effectView = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+            effectView.material = .hudWindow
+            effectView.state = .active
+            effectView.wantsLayer = true
+            effectView.layer?.cornerRadius = 14
+            effectView.layer?.masksToBounds = true
+            effectView.layer?.borderWidth = 0.8
+            effectView.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.35).cgColor
+
+            let iconView = NSImageView(frame: NSRect(x: 14, y: 16, width: 44, height: 44))
+            iconView.image = NSApp.applicationIconImage
+            iconView.imageScaling = .scaleProportionallyUpOrDown
+            effectView.addSubview(iconView)
+
+            let titleField = NSTextField(labelWithString: title)
+            titleField.frame = NSRect(x: 68, y: 42, width: width - 82, height: 20)
+            titleField.font = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
+            titleField.lineBreakMode = .byTruncatingTail
+            effectView.addSubview(titleField)
+
+            let bodyField = NSTextField(labelWithString: body)
+            bodyField.frame = NSRect(x: 68, y: 14, width: width - 82, height: 26)
+            bodyField.font = NSFont.systemFont(ofSize: 12, weight: .regular)
+            bodyField.textColor = .secondaryLabelColor
+            bodyField.lineBreakMode = .byTruncatingTail
+            bodyField.maximumNumberOfLines = 2
+            effectView.addSubview(bodyField)
+
+            let clickBtn = NSButton(frame: NSRect(x: 0, y: 0, width: width, height: height))
+            clickBtn.title = ""
+            clickBtn.isBordered = false
+            clickBtn.isTransparent = true
+            clickBtn.target = self
+            clickBtn.action = #selector(self.hudBannerClicked)
+            effectView.addSubview(clickBtn)
+
+            banner.contentView = effectView
+            banner.alphaValue = 0
+            banner.orderFrontRegardless()
+            self.hudBannerPanel = banner
+            self.hudBannerAction = onClick
+
+            NSSound(named: NSSound.Name("Glass"))?.play()
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.18
+                banner.animator().alphaValue = 1.0
+            }
+            self.hudBannerTimer = Timer.scheduledTimer(withTimeInterval: 4.5, repeats: false) { [weak self] _ in
+                self?.dismissAppIconBanner()
+            }
+        }
+    }
+
     private func postReplyCompleteNotification(sessionTitle: String) {
+        let safeBody = "会话「\(sessionTitle)」已生成完毕，点击返回查看"
         let center = UNUserNotificationCenter.current()
         center.getNotificationSettings { [weak self] settings in
+            guard let self else { return }
             let canUseUN = settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
             if canUseUN {
                 let content = UNMutableNotificationContent()
                 content.title = "Gemini 回复已完成"
-                content.body = "会话「\(sessionTitle)」已生成完毕，点击返回查看"
+                content.body = safeBody
                 content.sound = .default
                 let req = UNNotificationRequest(identifier: "gemini_reply_\(UUID().uuidString)", content: content, trigger: nil)
                 center.add(req, withCompletionHandler: nil)
             } else {
-                // Fallback to AppleScript desktop notification if UNUserNotificationCenter permission isn't granted
-                let escapedTitle = sessionTitle
-                    .replacingOccurrences(of: "\\", with: "\\\\")
-                    .replacingOccurrences(of: "\"", with: "\\\"")
-                let script = "display notification \"会话「\(escapedTitle)」已生成完毕\" with title \"Gemini 回复已完成\" sound name \"Glass\""
-                let proc = Process()
-                proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-                proc.arguments = ["-e", script]
-                try? proc.run()
+                // Use our own native App-Icon floating banner instead of osascript (Script Editor scroll icon)
+                self.showAppIconBanner(title: "Gemini 回复已完成", body: safeBody) { [weak self] in
+                    self?.activateGeminiApp()
+                }
             }
-            self?.logPaste("replyCompleteNotify session=\(sessionTitle) unAuthorized=\(canUseUN)")
+            self.logPaste("replyCompleteNotify session=\(sessionTitle) unAuthorized=\(canUseUN)")
         }
     }
 
@@ -674,6 +770,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         let safeBody = body.isEmpty ? "检测到有模型额度低于预警阈值，请及时切换池或账号。" : body
         let center = UNUserNotificationCenter.current()
         center.getNotificationSettings { [weak self] settings in
+            guard let self else { return }
             let canUseUN = settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
             if canUseUN {
                 let content = UNMutableNotificationContent()
@@ -683,15 +780,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                 let req = UNNotificationRequest(identifier: "quota_alert_\(UUID().uuidString)", content: content, trigger: nil)
                 center.add(req, withCompletionHandler: nil)
             } else {
-                let escT = safeTitle.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-                let escB = safeBody.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-                let script = "display notification \"\(escB)\" with title \"\(escT)\" sound name \"Glass\""
-                let proc = Process()
-                proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-                proc.arguments = ["-e", script]
-                try? proc.run()
+                self.showAppIconBanner(title: safeTitle, body: safeBody) { [weak self] in
+                    self?.showPanel()
+                }
             }
-            self?.logPaste("lowQuotaNotify title=\(safeTitle) unAuthorized=\(canUseUN)")
+            self.logPaste("lowQuotaNotify title=\(safeTitle) unAuthorized=\(canUseUN)")
         }
     }
 
@@ -850,6 +943,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             let title = (body["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let msgBody = (body["body"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             postLowQuotaNotification(title: title, body: msgBody)
+            return
+        }
+
+        if message.name == "setReplyNotifyConfig" {
+            let body = message.body as? [String: Any] ?? [:]
+            if let enabled = body["enabled"] as? Bool {
+                replyNotifyEnabled = enabled
+                UserDefaults.standard.set(enabled, forKey: "replyNotifyEnabled")
+                notifyMenuItem?.state = enabled ? .on : .off
+            }
+            if let skipFront = body["skipFrontmost"] as? Bool {
+                replyNotifySkipFrontmost = skipFront
+                UserDefaults.standard.set(skipFront, forKey: "replyNotifySkipFrontmost")
+            }
+            return
+        }
+
+        if message.name == "testReplyNotify" {
+            postReplyCompleteNotification(sessionTitle: "测试通知")
             return
         }
 

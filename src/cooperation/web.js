@@ -2255,6 +2255,26 @@ flowchart LR
       </div>
     </details>
 
+    <details class="settings-advanced-details mcp-fold" id="mcpFoldNotify">
+      <summary class="settings-advanced-summary">回复完成桌面通知（<span id="mcpNotifyStateBadge">已开启</span>）</summary>
+      <div class="settings-advanced-body" style="padding:10px 12px 12px;">
+        <div style="display:flex; flex-direction:column; gap:8px;">
+          <label style="display:flex; align-items:center; justify-content:space-between; gap:8px; cursor:pointer;">
+            <span>回复完成时弹出桌面通知（使用 App 图标）</span>
+            <input id="chkReplyNotifyEnabled" type="checkbox" checked />
+          </label>
+          <label style="display:flex; align-items:center; justify-content:space-between; gap:8px; cursor:pointer;">
+            <span class="card-meta" style="color:var(--text);">Gemini.app 已在前台时免打扰</span>
+            <input id="chkReplyNotifySkipFront" type="checkbox" checked />
+          </label>
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:2px;">
+            <span class="card-meta">默认走原生 App 图标通知，不再使用脚本编辑器图标</span>
+            <button id="btnTestReplyNotify" class="btn xs" type="button">测试通知</button>
+          </div>
+        </div>
+      </div>
+    </details>
+
     <details class="settings-advanced-details mcp-fold" id="mcpFoldTunnel" open>
       <summary class="settings-advanced-summary">公网隧道一键选择器（ngrok / Cloudflare / Tailscale）</summary>
       <div class="settings-advanced-body" style="padding:10px 12px 12px;">

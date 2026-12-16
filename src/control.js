@@ -28,6 +28,8 @@ export function getControlState(overridePath) {
       reason: typeof raw?.reason === "string" ? raw.reason : "",
       serverName: savedName,
       effectiveServerName: savedName || envName || "mac-mcp-server",
+      replyNotifyEnabled: raw?.replyNotifyEnabled !== undefined ? Boolean(raw.replyNotifyEnabled) : true,
+      replyNotifySkipFrontmost: raw?.replyNotifySkipFrontmost !== undefined ? Boolean(raw.replyNotifySkipFrontmost) : true,
       updatedAt: typeof raw?.updatedAt === "string" ? raw.updatedAt : null,
       statePath: filePath,
     };
@@ -37,6 +39,8 @@ export function getControlState(overridePath) {
       reason: "",
       serverName: "",
       effectiveServerName: envName || "mac-mcp-server",
+      replyNotifyEnabled: true,
+      replyNotifySkipFrontmost: true,
       updatedAt: null,
       statePath: filePath,
     };
@@ -65,6 +69,8 @@ export function setControlPaused(paused, reason = "", overridePath) {
     paused: Boolean(paused),
     reason: String(reason || "").trim(),
     serverName: prev.serverName || "",
+    replyNotifyEnabled: prev.replyNotifyEnabled,
+    replyNotifySkipFrontmost: prev.replyNotifySkipFrontmost,
     updatedAt: new Date().toISOString(),
   };
   writeControlStateAtomic(filePath, next);
@@ -81,6 +87,26 @@ export function setControlServerName(serverName = "", overridePath) {
     paused: Boolean(prev.paused),
     reason: prev.reason || "",
     serverName: sanitizeServerName(serverName),
+    replyNotifyEnabled: prev.replyNotifyEnabled,
+    replyNotifySkipFrontmost: prev.replyNotifySkipFrontmost,
+    updatedAt: new Date().toISOString(),
+  };
+  writeControlStateAtomic(filePath, next);
+  return getControlState(overridePath);
+}
+
+/**
+ * Persist reply-completion desktop notification settings atomically.
+ */
+export function setControlReplyNotify({ enabled, skipFrontmost } = {}, overridePath) {
+  const prev = getControlState(overridePath);
+  const filePath = prev.statePath;
+  const next = {
+    paused: Boolean(prev.paused),
+    reason: prev.reason || "",
+    serverName: prev.serverName || "",
+    replyNotifyEnabled: enabled !== undefined ? Boolean(enabled) : prev.replyNotifyEnabled,
+    replyNotifySkipFrontmost: skipFrontmost !== undefined ? Boolean(skipFrontmost) : prev.replyNotifySkipFrontmost,
     updatedAt: new Date().toISOString(),
   };
   writeControlStateAtomic(filePath, next);
