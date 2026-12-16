@@ -429,8 +429,61 @@
     } catch {}
   }
 
+  function applyMcpIdentityUi(control) {
+    if (!control) return;
+    const effName = String(control.effectiveServerName || control.serverName || "mac-mcp-server").trim() || "mac-mcp-server";
+    const badge = document.getElementById("mcpServerNameBadge");
+    if (badge) badge.textContent = effName;
+    const input = document.getElementById("mcpServerNameInput");
+    if (input && document.activeElement !== input) {
+      input.value = String(control.serverName || effName);
+    }
+  }
+
+  async function refreshMcpIdentity() {
+    try {
+      const res = await api("/api/cooperation/control/status");
+      applyMcpIdentityUi(res?.control);
+    } catch {}
+  }
+
+  async function saveMcpServerName(rawName) {
+    const saveBtn = document.getElementById("btnSaveMcpServerName");
+    if (saveBtn) saveBtn.disabled = true;
+    try {
+      const res = await api("/api/cooperation/control/server-name", {
+        method: "POST",
+        body: JSON.stringify({ server_name: String(rawName || "").trim() }),
+      });
+      applyMcpIdentityUi(res?.control);
+      const eff = res?.control?.effectiveServerName || "mac-mcp-server";
+      toast(rawName ? ("✓ MCP 名称已保存：" + eff) : ("✓ 已恢复默认 MCP 名称：" + eff));
+    } catch (err) {
+      toast("保存 MCP 名称失败：" + (err?.message || err));
+    } finally {
+      if (saveBtn) saveBtn.disabled = false;
+    }
+  }
+
+  document.getElementById("btnSaveMcpServerName")?.addEventListener("click", () => {
+    const input = document.getElementById("mcpServerNameInput");
+    saveMcpServerName(input ? input.value : "");
+  });
+  document.getElementById("btnResetMcpServerName")?.addEventListener("click", () => {
+    const input = document.getElementById("mcpServerNameInput");
+    if (input) input.value = "";
+    saveMcpServerName("");
+  });
+  document.getElementById("mcpServerNameInput")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      saveMcpServerName(e.currentTarget.value);
+    }
+  });
+
   async function refreshAll() {
     await Promise.allSettled([
+      refreshMcpIdentity(),
       refreshTunnelStatus(),
       refreshPinStatus(),
       refreshResearchJobs(),
@@ -445,7 +498,9 @@
     if (typeof prevSse === "function") {
       try { prevSse(evtName, payload); } catch {}
     }
-    if (evtName === "pin_state") {
+    if (evtName === "control_state" && payload?.control) {
+      applyMcpIdentityUi(payload.control);
+    } else if (evtName === "pin_state") {
       pinState = payload;
       renderPinBanner();
       renderPinSettings();
@@ -482,6 +537,7 @@
 
   window.__COOPERATION_OPS__ = {
     refreshAll,
+    refreshMcpIdentity,
     refreshTunnelStatus,
     refreshPinStatus,
     refreshResearchJobs,
@@ -489,6 +545,7 @@
 
   // Initial lightweight checks
   setTimeout(() => {
+    refreshMcpIdentity();
     refreshPinStatus().then(updateMcpTabBadge);
     refreshResearchJobs();
   }, 800);

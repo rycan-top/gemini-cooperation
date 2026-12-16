@@ -10,16 +10,24 @@ export function getControlStatePath(overridePath) {
   return path.join(os.homedir(), ".gemini", "mac-mcp-run", "control-state.json");
 }
 
+function sanitizeServerName(name) {
+  return String(name || "").trim().slice(0, 80);
+}
+
 /**
- * Read current local pause/emergency-stop control state.
+ * Read current local pause/emergency-stop control state and custom MCP server name.
  */
 export function getControlState(overridePath) {
   const filePath = getControlStatePath(overridePath);
+  const envName = sanitizeServerName(process.env.MAC_MCP_SERVER_NAME);
   try {
     const raw = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    const savedName = typeof raw?.serverName === "string" ? sanitizeServerName(raw.serverName) : "";
     return {
       paused: Boolean(raw?.paused),
       reason: typeof raw?.reason === "string" ? raw.reason : "",
+      serverName: savedName,
+      effectiveServerName: savedName || envName || "mac-mcp-server",
       updatedAt: typeof raw?.updatedAt === "string" ? raw.updatedAt : null,
       statePath: filePath,
     };
@@ -27,26 +35,54 @@ export function getControlState(overridePath) {
     return {
       paused: false,
       reason: "",
+      serverName: "",
+      effectiveServerName: envName || "mac-mcp-server",
       updatedAt: null,
       statePath: filePath,
     };
   }
 }
 
-/**
- * Update local pause/emergency-stop control state atomically.
- */
-export function setControlPaused(paused, reason = "", overridePath) {
-  const filePath = getControlStatePath(overridePath);
+export function getEffectiveServerName(overridePath) {
+  return getControlState(overridePath).effectiveServerName;
+}
+
+function writeControlStateAtomic(filePath, next) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const next = {
-    paused: Boolean(paused),
-    reason: String(reason || "").trim(),
-    updatedAt: new Date().toISOString(),
-  };
   const tmpPath = `${filePath}.tmp.${process.pid}`;
   fs.writeFileSync(tmpPath, JSON.stringify(next, null, 2), { encoding: "utf8", mode: 0o600 });
   fs.chmodSync(tmpPath, 0o600);
   fs.renameSync(tmpPath, filePath);
-  return { ...next, statePath: filePath };
+}
+
+/**
+ * Update local pause/emergency-stop control state atomically.
+ */
+export function setControlPaused(paused, reason = "", overridePath) {
+  const prev = getControlState(overridePath);
+  const filePath = prev.statePath;
+  const next = {
+    paused: Boolean(paused),
+    reason: String(reason || "").trim(),
+    serverName: prev.serverName || "",
+    updatedAt: new Date().toISOString(),
+  };
+  writeControlStateAtomic(filePath, next);
+  return getControlState(overridePath);
+}
+
+/**
+ * Persist custom MCP server name atomically (empty string clears override and falls back to env/default).
+ */
+export function setControlServerName(serverName = "", overridePath) {
+  const prev = getControlState(overridePath);
+  const filePath = prev.statePath;
+  const next = {
+    paused: Boolean(prev.paused),
+    reason: prev.reason || "",
+    serverName: sanitizeServerName(serverName),
+    updatedAt: new Date().toISOString(),
+  };
+  writeControlStateAtomic(filePath, next);
+  return getControlState(overridePath);
 }

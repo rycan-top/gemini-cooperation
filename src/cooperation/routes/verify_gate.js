@@ -9,7 +9,7 @@ import {
   upsertQueueRun,
 } from "../db.js";
 import { appendAuditLog, emitToolEvent, getRecentToolEvents } from "../../audit.js";
-import { getControlState, setControlPaused } from "../../control.js";
+import { getControlState, setControlPaused, setControlServerName } from "../../control.js";
 import { interruptActiveShells, runShellCommand } from "../../tools/shell.js";
 import { listTerminalSessions, readTerminalOutput, sendTerminalCommand } from "../../tools/terminal.js";
 import { getEffectiveWorkspaceDir } from "../../tools/workspace.js";
@@ -140,6 +140,7 @@ export async function handleVerifyGateRoutes(req, res, pathname, url, ctx) {
     pathname === "/api/cooperation/queue/import-plan" ||
     pathname === "/api/cooperation/control/estop" ||
     pathname === "/api/cooperation/control/resume" ||
+    pathname === "/api/cooperation/control/server-name" ||
     pathname === "/api/cooperation/terminal/send" ||
     pathname === "/api/cooperation/terminal/quick-run"
   ) {
@@ -399,6 +400,15 @@ export async function handleVerifyGateRoutes(req, res, pathname, url, ctx) {
           status: "ok",
           elapsed_ms: 0,
         });
+        ctx.broadcastSse("control_state", { control, interrupted: 0 });
+        sendJson(res, 200, { ok: true, control });
+        return true;
+      }
+
+      if (pathname === "/api/cooperation/control/server-name" && req.method === "POST") {
+        const body = await readJsonBody(req);
+        const rawName = String(body.server_name ?? body.serverName ?? "").trim();
+        const control = setControlServerName(rawName);
         ctx.broadcastSse("control_state", { control, interrupted: 0 });
         sendJson(res, 200, { ok: true, control });
         return true;

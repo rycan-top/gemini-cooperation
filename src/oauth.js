@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { getEffectiveServerName } from "./control.js";
 
 const DEFAULT_STATE_PATH = path.join(os.homedir(), ".gemini", "mac-mcp-oauth-state.json");
 const DEFAULT_SECRETS_PATH = path.join(os.homedir(), ".gemini", "mac-mcp-secrets.json");
@@ -374,7 +375,7 @@ export class OAuth21Provider {
 <body>
   <div class="card">
     <h1>授权访问本机 Mac MCP</h1>
-    <p>客户端请求连接到你 Mac 上的 <strong>${escapeHtml((process.env.MAC_MCP_SERVER_NAME || "").trim() || "mac-mcp-server")}</strong>（读写代码/配置、执行终端命令及控制 macOS 应用）。请输入你本机生成的审批密码以确认授权。</p>
+    <p>客户端请求连接到你 Mac 上的 <strong>${escapeHtml(getEffectiveServerName())}</strong>（读写代码/配置、执行终端命令及控制 macOS 应用）。请输入你本机生成的审批密码以确认授权。</p>
     <div class="meta">
       <div><span class="label">客户端名称：</span>${escapeHtml(parsed.client.client_name)}</div>
       <div><span class="label">回调域名：</span>${escapeHtml(redirectHost)}</div>

@@ -1,6 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { textResult, withAudit } from "./utils.js";
-import { getControlState } from "./control.js";
+import { getControlState, getEffectiveServerName } from "./control.js";
 import { requestPinApproval } from "./pin_gate.js";
 import { registerFileTools } from "./tools/files.js";
 import { registerShellTools } from "./tools/shell.js";
@@ -47,8 +47,7 @@ function extractReadOnlyHint(args) {
  * Defaults to "mac-mcp-server".
  */
 export function getMcpServerName() {
-  const raw = (process.env.MAC_MCP_SERVER_NAME || "").trim();
-  return raw ? raw.slice(0, 80) : "mac-mcp-server";
+  return getEffectiveServerName();
 }
 
 export function createMacMcpServer() {

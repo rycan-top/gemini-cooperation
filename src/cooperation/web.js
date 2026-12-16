@@ -2239,6 +2239,22 @@ flowchart LR
       </div>
     </details>
 
+    <details class="settings-advanced-details mcp-fold" id="mcpFoldIdentity">
+      <summary class="settings-advanced-summary">MCP 服务名称与标识（<span id="mcpServerNameBadge">mac-mcp-server</span>）</summary>
+      <div class="settings-advanced-body" style="padding:10px 12px 12px;">
+        <div id="mcpIdentityRoot">
+          <div style="display:flex; gap:6px; align-items:center;">
+            <input id="mcpServerNameInput" type="text" maxlength="80" placeholder="mac-mcp-server" style="flex:1; min-width:0;" />
+            <button id="btnSaveMcpServerName" class="btn xs primary" type="button">保存</button>
+            <button id="btnResetMcpServerName" class="btn xs" type="button" title="恢复默认名称">恢复默认</button>
+          </div>
+          <div id="mcpServerNameHint" class="card-meta" style="margin-top:6px;">
+            实时生效于 MCP 协议 <code>serverInfo.name</code>、<code>/health</code> 与 OAuth 授权页，无需改代码或重启（已连接客户端重连后显示新名称）。
+          </div>
+        </div>
+      </div>
+    </details>
+
     <details class="settings-advanced-details mcp-fold" id="mcpFoldTunnel" open>
       <summary class="settings-advanced-summary">公网隧道一键选择器（ngrok / Cloudflare / Tailscale）</summary>
       <div class="settings-advanced-body" style="padding:10px 12px 12px;">
