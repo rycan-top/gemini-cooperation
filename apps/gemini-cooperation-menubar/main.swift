@@ -569,9 +569,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         return Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/server")
     }
 
+    private func resolveNodeBinaryURL() -> URL? {
+        let fm = FileManager.default
+        let bundled = embeddedNodeURL()
+        if fm.isExecutableFile(atPath: bundled.path) {
+            return bundled
+        }
+        // Lite build fallback: automatically discover system Node.js >= 22.5 (nvm / Homebrew / /usr/local)
+        var candidates: [String] = []
+        let env = ProcessInfo.processInfo.environment
+        if let custom = env["COOPERATION_NODE_BIN"], !custom.isEmpty { candidates.append(custom) }
+        if let custom2 = env["MAC_MCP_NODE_BIN"], !custom2.isEmpty { candidates.append(custom2) }
+        let nvmDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".nvm/versions/node").path
+        if let entries = try? fm.contentsOfDirectory(atPath: nvmDir) {
+            let sorted = entries.filter { $0.hasPrefix("v") }.sorted(by: >)
+            for ver in sorted {
+                candidates.append("\(nvmDir)/\(ver)/bin/node")
+            }
+        }
+        candidates.append(contentsOf: [
+            "/opt/homebrew/opt/node@22/bin/node",
+            "/opt/homebrew/bin/node",
+            "/usr/local/bin/node",
+        ])
+        for path in candidates where fm.isExecutableFile(atPath: path) {
+            let check = Process()
+            check.executableURL = URL(fileURLWithPath: path)
+            check.arguments = ["-p", "process.versions.node"]
+            let pipe = Pipe()
+            check.standardOutput = pipe
+            check.standardError = FileHandle.nullDevice
+            if (try? check.run()) != nil {
+                check.waitUntilExit()
+                if check.terminationStatus == 0 {
+                    let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let parts = out.split(separator: ".").compactMap { Int($0) }
+                    if parts.count >= 2 && (parts[0] > 22 || (parts[0] == 22 && parts[1] >= 5)) {
+                        return URL(fileURLWithPath: path)
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
     private func hasEmbeddedServerRuntime() -> Bool {
         let fm = FileManager.default
-        return fm.isExecutableFile(atPath: embeddedNodeURL().path) &&
+        return resolveNodeBinaryURL() != nil &&
                fm.fileExists(atPath: embeddedServerEntryURL().path)
     }
 
@@ -671,10 +716,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                         self.startEmbeddedServer()
                         self.pollUntilServerReady(attemptsRemaining: 55)
                     } else {
-                        self.serverStatusText = "未检测到本地服务 (:\(primaryPort))"
+                        self.serverStatusText = "未检测到 Node 22+ 或本地服务 (:\(primaryPort))"
                         self.webView.loadHTMLString(
                             self.renderBootLoadingHTML(
-                                subtitle: "未检测到运行中的本地服务（端口 \(primaryPort)），请先启动后台服务或使用完整版 App 包。",
+                                subtitle: "轻量版需要本机 Node.js ≥ 22.5（如 brew install node@22），或改用 standalone 独立版安装包。",
                                 showRetry: true
                             ),
                             baseURL: nil
@@ -686,7 +731,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     }
 
     private func startEmbeddedServer() {
-        guard hasEmbeddedServerRuntime() else { return }
+        guard let nodeURL = resolveNodeBinaryURL(),
+              FileManager.default.fileExists(atPath: embeddedServerEntryURL().path) else { return }
         stopEmbeddedServer()
         ensureUserDataSetup()
 
@@ -699,7 +745,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         embeddedServerLogHandle = logHandle
 
         let proc = Process()
-        proc.executableURL = embeddedNodeURL()
+        proc.executableURL = nodeURL
         proc.currentDirectoryURL = userDataDirectoryURL()
 
         let entryPath = embeddedServerEntryURL().path

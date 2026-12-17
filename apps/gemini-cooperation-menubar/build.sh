@@ -13,6 +13,7 @@ APP_ENTITLEMENTS="${APP_SRC_DIR}/entitlements.plist"
 NODE_ENTITLEMENTS="${APP_SRC_DIR}/entitlements-node.plist"
 
 LITE_MODE=0
+DO_BOTH=0
 DO_INSTALL=0
 DO_DMG=0
 DO_NOTARIZE="${COOPERATION_NOTARIZE:-0}"
@@ -23,6 +24,7 @@ VERSION_OVERRIDE=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --lite) LITE_MODE=1; shift ;;
+    --both) DO_BOTH=1; DO_DMG=1; shift ;;
     --install) DO_INSTALL=1; shift ;;
     --dmg) DO_DMG=1; shift ;;
     --notarize) DO_NOTARIZE=1; REQUIRE_DEV_ID=1; shift ;;
@@ -30,12 +32,38 @@ while [[ $# -gt 0 ]]; do
     --universal) DO_UNIVERSAL=1; shift ;;
     --version) VERSION_OVERRIDE="${2:-}"; shift 2 ;;
     -h|--help)
-      echo "Usage: bash apps/gemini-cooperation-menubar/build.sh [--lite] [--install] [--dmg] [--notarize] [--universal] [--version X.Y.Z]"
+      echo "Usage: bash apps/gemini-cooperation-menubar/build.sh [--lite | --both] [--install] [--dmg] [--notarize] [--universal] [--version X.Y.Z]"
       exit 0
       ;;
     *) shift ;;
   esac
 done
+
+if [[ "${DO_BOTH}" -eq 1 ]]; then
+  COMMON_ARGS=(--dmg)
+  [[ "${DO_UNIVERSAL}" -eq 1 ]] && COMMON_ARGS+=(--universal)
+  [[ "${DO_NOTARIZE}" -eq 1 ]] && COMMON_ARGS+=(--notarize)
+  [[ "${REQUIRE_DEV_ID}" -eq 1 ]] && COMMON_ARGS+=(--require-dev-id)
+  [[ -n "${VERSION_OVERRIDE}" ]] && COMMON_ARGS+=(--version "${VERSION_OVERRIDE}")
+
+  echo "============================================================"
+  echo "  [1/2] 构建轻量版 Lite DMG（复用本机 Node 22+，约 4-6 MB）"
+  echo "============================================================"
+  bash "${BASH_SOURCE[0]}" --lite "${COMMON_ARGS[@]}"
+
+  echo "============================================================"
+  echo "  [2/2] 构建独立版 Standalone DMG（内置 Node 22+，LZMA 压缩）"
+  echo "============================================================"
+  bash "${BASH_SOURCE[0]}" "${COMMON_ARGS[@]}"
+
+  DIST_DIR="${REPO_ROOT}/dist"
+  (cd "${DIST_DIR}" && shasum -a 256 Gemini-Cooperation-*.dmg > SHA256SUMS.txt)
+  echo "============================================================"
+  echo "✓ 双包构建完成："
+  ls -lh "${DIST_DIR}"/Gemini-Cooperation-*.dmg
+  echo "✓ 校验文件已更新: ${DIST_DIR}/SHA256SUMS.txt"
+  exit 0
+fi
 
 find_node22() {
   local candidates=()
@@ -194,17 +222,39 @@ else
 fi
 chmod +x "${MACOS_DIR}/GeminiCooperation"
 
-# 4. Bundle standalone Node.js 22+ runtime & server payload (unless --lite)
-if [[ "${LITE_MODE}" -eq 0 ]]; then
-  if [[ -z "${NODE22_BIN}" ]]; then
-    echo "❌ 未检测到 Node.js >= 22.5，无法打包独立自包含 App（如需仅打包轻量壳子，请加 --lite 参数）。" >&2
-    exit 1
-  fi
-  if [[ ! -d "${REPO_ROOT}/node_modules" ]]; then
+# 4. Bundle pruned server payload (always included so even --lite is double-click ready on Node 22+)
+#    and optional embedded Node.js 22+ runtime (standalone mode)
+if [[ ! -d "${REPO_ROOT}/node_modules" ]]; then
+  if [[ -n "${NODE22_BIN}" ]]; then
     echo "→ 未检测到 node_modules，正在安装生产依赖..."
     (cd "${REPO_ROOT}" && PATH="$(dirname "${NODE22_BIN}"):${PATH}" npm install --omit=dev --no-fund --no-audit)
   fi
+fi
 
+mkdir -p "${SERVER_RES_DIR}"
+cp "${REPO_ROOT}/package.json" "${SERVER_RES_DIR}/package.json"
+[[ -f "${REPO_ROOT}/.env.example" ]] && cp "${REPO_ROOT}/.env.example" "${SERVER_RES_DIR}/.env.example"
+rsync -a --exclude='.DS_Store' "${REPO_ROOT}/src/" "${SERVER_RES_DIR}/src/"
+if [[ -d "${REPO_ROOT}/bin" ]]; then
+  rsync -a --exclude='.DS_Store' "${REPO_ROOT}/bin/" "${SERVER_RES_DIR}/bin/"
+  chmod +x "${SERVER_RES_DIR}/bin/"* 2>/dev/null || true
+fi
+if [[ -d "${REPO_ROOT}/node_modules" ]]; then
+  rsync -a --exclude='.DS_Store' --exclude='.cache' "${REPO_ROOT}/node_modules/" "${SERVER_RES_DIR}/node_modules/"
+  # Prune non-runtime bloat (.d.ts, source maps, docs, tests, unused CJS build of ESM-only SDK)
+  find "${SERVER_RES_DIR}/node_modules" -type f \( \
+    -name "*.d.ts" -o -name "*.d.mts" -o -name "*.d.cts" -o -name "*.map" -o -name "*.tsbuildinfo" \
+    -o -name "*.md" -o -name "LICENSE*" -o -name "CHANGELOG*" \
+  \) -delete 2>/dev/null || true
+  rm -rf "${SERVER_RES_DIR}/node_modules/@modelcontextprotocol/sdk/dist/cjs" 2>/dev/null || true
+  find "${SERVER_RES_DIR}/node_modules" -type d \( -name "test" -o -name "tests" -o -name "__tests__" -o -name "docs" -o -name "examples" \) -prune -exec rm -rf {} + 2>/dev/null || true
+fi
+
+if [[ "${LITE_MODE}" -eq 0 ]]; then
+  if [[ -z "${NODE22_BIN}" ]]; then
+    echo "❌ 未检测到 Node.js >= 22.5，无法打包独立自包含 App（如需仅打包轻量版，请加 --lite 参数）。" >&2
+    exit 1
+  fi
   NODE_VER="$("${NODE22_BIN}" -v)"
   NON_SYS_DEPS="$(otool -L "${NODE22_BIN}" | tail -n +2 | awk '{print $1}' | grep -Ev '^(/System/Library/|/usr/lib/)' || true)"
   if [[ -n "${NON_SYS_DEPS}" ]]; then
@@ -213,23 +263,13 @@ if [[ "${LITE_MODE}" -eq 0 ]]; then
     echo "   请改用 nodejs.org 官方 darwin-arm64 预编译包或 nvm 安装的 Node 22，并通过 COOPERATION_NODE_BIN=/path/to/node 指定。" >&2
     exit 1
   fi
-  echo "→ 正在内嵌独立 Node.js ${NODE_VER} 运行时与协作服务端..."
+  echo "→ 正在内嵌独立 Node.js ${NODE_VER} 运行时与裁剪后的协作服务端..."
   cp -L "${NODE22_BIN}" "${MACOS_DIR}/node"
   chmod 755 "${MACOS_DIR}/node"
   "${MACOS_DIR}/node" -v >/dev/null
-
-  mkdir -p "${SERVER_RES_DIR}"
-  cp "${REPO_ROOT}/package.json" "${SERVER_RES_DIR}/package.json"
-  [[ -f "${REPO_ROOT}/.env.example" ]] && cp "${REPO_ROOT}/.env.example" "${SERVER_RES_DIR}/.env.example"
-  rsync -a --exclude='.DS_Store' "${REPO_ROOT}/src/" "${SERVER_RES_DIR}/src/"
-  if [[ -d "${REPO_ROOT}/bin" ]]; then
-    rsync -a --exclude='.DS_Store' "${REPO_ROOT}/bin/" "${SERVER_RES_DIR}/bin/"
-    chmod +x "${SERVER_RES_DIR}/bin/"* 2>/dev/null || true
-  fi
-  rsync -a --exclude='.DS_Store' --exclude='.cache' "${REPO_ROOT}/node_modules/" "${SERVER_RES_DIR}/node_modules/"
-  echo "✓ 已内嵌完整服务端与 Node ${NODE_VER} 运行时"
+  echo "✓ 已内嵌裁剪服务端 + Node ${NODE_VER} 运行时（standalone）"
 else
-  echo "→ 轻量模式 (--lite)：跳过内嵌 Node 运行时，将连接外部已运行的本地服务"
+  echo "✓ 轻量模式 (--lite)：已内嵌裁剪服务端，运行时自动复用本机 Node 22+（不打包 107MB node 二进制）"
 fi
 
 # 5. Resolve code signing identity & Hardened Runtime settings
@@ -365,17 +405,21 @@ if [[ "${DO_DMG}" -eq 1 ]]; then
   fi
   DIST_DIR="${REPO_ROOT}/dist"
   mkdir -p "${DIST_DIR}"
-  DMG_PATH="${DIST_DIR}/Gemini-Cooperation-${APP_VERSION}-${ARCH_TAG}.dmg"
+  VARIANT_TAG="standalone"
+  if [[ "${LITE_MODE}" -eq 1 ]]; then
+    VARIANT_TAG="lite"
+  fi
+  DMG_PATH="${DIST_DIR}/Gemini-Cooperation-${APP_VERSION}-${ARCH_TAG}-${VARIANT_TAG}.dmg"
   DMG_STAGE="$(mktemp -d)"
   cp -R "${OUT_APP}" "${DMG_STAGE}/Gemini Cooperation.app"
   ln -s /Applications "${DMG_STAGE}/Applications"
   rm -f "${DMG_PATH}"
-  echo "→ 正在生成 macOS .dmg 安装镜像..."
+  echo "→ 正在生成 macOS .dmg 安装镜像（${VARIANT_TAG}，ULMO/LZMA 高压缩）..."
   /usr/bin/hdiutil create \
     -volname "Gemini Cooperation" \
     -srcfolder "${DMG_STAGE}" \
     -ov \
-    -format UDZO \
+    -format ULMO \
     "${DMG_PATH}" >/dev/null
   rm -rf "${DMG_STAGE}"
 
