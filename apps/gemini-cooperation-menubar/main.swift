@@ -1901,7 +1901,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                 guard let self else { return }
                 let result = self.detectGeminiGenerating(includeSidebar: includeSidebar, fullScroll: fullScroll)
                 self.sendNativeBridgeResult(callbackName: "__onNativeBusyResult", reqId: reqId, payload: result)
-                self.maybePassiveReadGeminiQuota()
+                if includeSidebar {
+                    self.maybePassiveReadGeminiQuota()
+                }
             }
             return
         }
@@ -2627,8 +2629,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                                 ])
                                 return
                             }
-                            // Wait 25ms for SwiftUI/AppKit to enable `send_button` after AXValue mutation
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) { [weak self] in
+                            // Wait 14ms for SwiftUI/AppKit to enable `send_button` after AXValue mutation
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.014) { [weak self] in
                                 guard let self else { return }
                                 let postSnap = self.inspectComposerInWindow(win)
                                 if postSnap.busy {
@@ -2670,7 +2672,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                                             "session_title": actualTitle,
                                         ])
                                     } else if attempt == 1 {
-                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.11) { [weak self] in
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.075) { [weak self] in
                                             guard let self else { return }
                                             let afterVal2 = self.axStringAttr(composer, kAXValueAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
                                             if afterVal2.isEmpty {
@@ -2730,7 +2732,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                                         }
                                     }
                                 }
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.055) {
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.028) {
                                     verifyCleared(1)
                                 }
                             }

@@ -1474,15 +1474,14 @@ function renderCooperationHtml(token) {
   .preview-folder-group {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
+    gap: 6px;
     flex-shrink: 0;
-    max-width: 240px;
   }
   .preview-folder-btn {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    max-width: 205px;
+    max-width: 155px;
     white-space: nowrap;
   }
   .preview-folder-btn #previewFolderLabel {
@@ -1548,6 +1547,11 @@ function renderCooperationHtml(token) {
   }
   .preview-split.is-dragging * {
     user-select: none;
+  }
+  .preview-split.is-drop-target #mdInput,
+  .preview-split.is-drop-target #mdOutput {
+    border-color: var(--accent) !important;
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent);
   }
   .preview-splitter {
     flex: 0 0 18px;
@@ -2648,14 +2652,19 @@ function renderCooperationHtml(token) {
   <section id="view-preview" class="view">
     <div class="toolbar">
       <div class="preview-folder-group">
-        <button id="btnPickPreviewFolder" class="btn preview-folder-btn" type="button" title="选择本地文件夹，浏览并预览其中的 Markdown / 文本文件">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-          <span id="previewFolderLabel">选择文件夹</span>
+        <button id="btnOpenPreviewFile" class="btn preview-folder-btn" type="button" title="直接选择本地单个文件（Markdown / 文本 / 代码）立即预览">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+          <span>打开文件</span>
         </button>
-        <button id="btnClearPreviewFolder" class="btn xs preview-folder-clear" type="button" style="display:none;" title="取消文件夹筛选，切回默认已导出会话" aria-label="切回默认已导出会话">×</button>
+        <input id="previewFileInput" type="file" style="display:none;" />
+        <button id="btnPickPreviewFolder" class="btn preview-folder-btn" type="button" title="选择本地文件夹，把目录内所有可读文件列到右侧下拉框方便切换">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          <span id="previewFolderLabel">选文件夹</span>
+        </button>
+        <button id="btnClearPreviewFolder" class="btn xs preview-folder-clear" type="button" style="display:none;" title="取消文件夹筛选，切回默认列表" aria-label="取消文件夹筛选">×</button>
       </div>
-      <select id="exportSelect" class="grow" aria-label="选择要预览的文件">
-        <option value="">— 选择文件夹内文件或已导出会话 —</option>
+      <select id="exportSelect" class="grow" aria-label="切换当前预览文件">
+        <option value="">— 打开文件 / 选文件夹，或直接拖入文档 —</option>
       </select>
       <button id="btnReadClipboard" class="btn ok" type="button">剪贴板</button>
       <button id="btnTogglePreviewOutline" class="btn" type="button" title="展开或隐藏右侧大纲导航">大纲</button>
@@ -6589,15 +6598,17 @@ flowchart LR
   let autoDrainTimer = null;
   let autoDrainRunning = false;
   let autoDrainEnabled = false;
+  let autoDrainTurboMode = false;
 
   async function autoDrainStep() {
     if (!autoDrainEnabled || autoDrainRunning || editingQueueItemId) return;
     autoDrainRunning = true;
+    autoDrainTurboMode = false;
     try {
       const pendingItems = (state.queue || []).filter((x) => x.status === "pending");
       if (!pendingItems.length) {
         autoDrainEnabled = false;
-        if (autoDrainTimer) { clearInterval(autoDrainTimer); autoDrainTimer = null; }
+        if (autoDrainTimer) { clearTimeout(autoDrainTimer); autoDrainTimer = null; }
         return;
       }
       const busy = await getDispatchBusyState();
@@ -6663,6 +6674,8 @@ flowchart LR
         if (localRunningForSession || openSess?.busy || openSess?.awaiting_approval || openSess?.composer_has_text || (isDefaultFallback && anySessionBusy)) {
           if (openSess?.busy || openSess?.awaiting_approval || (isDefaultFallback && busy.geminiBusy)) {
             st.seenBusyAfterSend = true;
+            // Turbo-watch at 90ms while waiting for active reply to finish (pause turbo when waiting for manual approval)
+            if (!openSess?.awaiting_approval) autoDrainTurboMode = true;
           }
           st.consecutiveIdle = 0;
           continue;
@@ -6670,17 +6683,20 @@ flowchart LR
 
         if (st.lastSentAt > 0) {
           const elapsed = now - st.lastSentAt;
-          if (!st.seenBusyAfterSend && elapsed < 3200) {
+          if (!st.seenBusyAfterSend && elapsed < 2200) {
+            autoDrainTurboMode = true;
             continue;
           }
-          if (elapsed < 1200) {
+          if (elapsed < 220) {
+            autoDrainTurboMode = true;
             continue;
           }
         }
         if (openSess || isDefaultFallback) {
           st.consecutiveIdle += 1;
-          // Require 2 consecutive idle checks (~1.2s sustained idle) after a send so brief tool-call / approval transitions NEVER double-fire!
+          // 1 quick 90ms re-check after busy->idle transition confirms no approval card popped up (~10x faster than 1200ms!)
           if (st.lastSentAt > 0 && st.consecutiveIdle < 2) {
+            autoDrainTurboMode = true;
             continue;
           }
         }
@@ -6729,20 +6745,38 @@ flowchart LR
     }
   }
 
+  function scheduleNextAutoDrainTick() {
+    if (autoDrainTimer) {
+      clearTimeout(autoDrainTimer);
+      autoDrainTimer = null;
+    }
+    if (!autoDrainEnabled) return;
+    const delayMs = autoDrainTurboMode ? 90 : 550;
+    autoDrainTimer = setTimeout(async () => {
+      autoDrainTimer = null;
+      if (!autoDrainEnabled) return;
+      if (!isSubmittingQueue) {
+        await autoDrainStep();
+      }
+      scheduleNextAutoDrainTick();
+    }, delayMs);
+  }
+
   function startAutoDrainLoop() {
     autoDrainEnabled = true;
-    if (autoDrainTimer) clearInterval(autoDrainTimer);
-    autoDrainTimer = setInterval(() => {
-      if (!autoDrainEnabled) {
-        clearInterval(autoDrainTimer);
-        autoDrainTimer = null;
-        return;
+    autoDrainTurboMode = true;
+    if (autoDrainTimer) {
+      clearTimeout(autoDrainTimer);
+      autoDrainTimer = null;
+    }
+    autoDrainTimer = setTimeout(async () => {
+      autoDrainTimer = null;
+      if (!autoDrainEnabled) return;
+      if (!isSubmittingQueue) {
+        await autoDrainStep();
       }
-      if (!isSubmittingQueue) autoDrainStep();
-    }, 600);
-    setTimeout(() => {
-      if (autoDrainEnabled) autoDrainStep();
-    }, 50);
+      scheduleNextAutoDrainTick();
+    }, 30);
   }
 
   setInterval(() => {
@@ -7058,6 +7092,7 @@ flowchart LR
     name: "",
     files: [],
   };
+  const openedPreviewFiles = []; // [{ id, name, content }]
 
   function updatePreviewFolderUi() {
     const lbl = document.getElementById("previewFolderLabel");
@@ -7069,40 +7104,50 @@ flowchart LR
       if (btn) btn.title = "当前文件夹：" + previewFolderState.dir + "（点击切换其他文件夹）";
       if (clr) clr.style.display = "inline-flex";
     } else {
-      if (lbl) lbl.textContent = "选择文件夹";
-      if (btn) btn.title = "选择本地文件夹，浏览并预览其中的 Markdown / 文本文件";
+      if (lbl) lbl.textContent = "选文件夹";
+      if (btn) btn.title = "选择本地文件夹，把目录内所有可读文件列到右侧下拉框方便切换";
       if (clr) clr.style.display = "none";
     }
   }
 
-  function renderExportSelect() {
+  function renderExportSelect(selectedValue = "") {
     const sel = document.getElementById("exportSelect");
     if (!sel) return;
     const exported = state.conversations.filter((c) => c.export_path);
-    const current = sel.value;
+    const current = selectedValue || sel.value;
     const parts = [];
+    const fList = previewFolderState.dir && Array.isArray(previewFolderState.files) ? previewFolderState.files : [];
+    const shortName = previewFolderState.dir
+      ? (previewFolderState.name || previewFolderState.dir.split("/").filter(Boolean).pop() || "当前文件夹")
+      : "";
+
     if (previewFolderState.dir) {
-      const fList = Array.isArray(previewFolderState.files) ? previewFolderState.files : [];
-      const shortName = previewFolderState.name || previewFolderState.dir.split("/").filter(Boolean).pop() || "当前文件夹";
-      parts.push('<option value="">— ' + esc(shortName) + '（' + fList.length + ' 个可读文件）—</option>');
-      if (fList.length) {
-        parts.push(
-          '<optgroup label="文件夹：' + esc(shortName) + ' (' + fList.length + ')">' +
-            fList.map((f) => '<option value="file::' + esc(f.abs_path) + '">' + esc(f.rel) + '</option>').join("") +
-          '</optgroup>'
-        );
-      }
-      if (exported.length) {
-        parts.push(
-          '<optgroup label="已导出会话 (' + exported.length + ')">' +
-            exported.map((c) => '<option value="' + esc(c.id) + '">' + esc(c.title) + ' (' + esc(c.export_path.split("/").pop()) + ')</option>').join("") +
-          '</optgroup>'
-        );
-      }
+      parts.push('<option value="">— 文件夹：' + esc(shortName) + '（' + fList.length + ' 个文件）—</option>');
+    } else if (openedPreviewFiles.length || exported.length) {
+      parts.push('<option value="">— 切换已打开文件 / 导出会话（或拖入文档）—</option>');
     } else {
-      parts.push('<option value="">— 选择文件夹或已导出会话，也可点右侧「剪贴板」 —</option>');
+      parts.push('<option value="">— 点击左侧「打开文件」「选文件夹」或直接拖入文档 —</option>');
+    }
+
+    if (openedPreviewFiles.length) {
       parts.push(
-        exported.map((c) => '<option value="' + esc(c.id) + '">' + esc(c.title) + ' (' + esc(c.export_path.split("/").pop()) + ')</option>').join("")
+        '<optgroup label="最近打开的本地文件 (' + openedPreviewFiles.length + ')">' +
+          openedPreviewFiles.map((f) => '<option value="mem::' + esc(f.id) + '">' + esc(f.name) + '</option>').join("") +
+        '</optgroup>'
+      );
+    }
+    if (fList.length) {
+      parts.push(
+        '<optgroup label="文件夹：' + esc(shortName) + ' (' + fList.length + ')">' +
+          fList.map((f) => '<option value="file::' + esc(f.abs_path) + '">' + esc(f.rel) + '</option>').join("") +
+        '</optgroup>'
+      );
+    }
+    if (exported.length) {
+      parts.push(
+        '<optgroup label="已导出会话 (' + exported.length + ')">' +
+          exported.map((c) => '<option value="' + esc(c.id) + '">' + esc(c.title) + ' (' + esc(c.export_path.split("/").pop()) + ')</option>').join("") +
+        '</optgroup>'
       );
     }
     sel.innerHTML = parts.join("");
@@ -7110,6 +7155,41 @@ flowchart LR
       sel.value = current;
     }
     updatePreviewFolderUi();
+  }
+
+  async function openDroppedOrPickedFile(file) {
+    if (!file) return;
+    if (file.size > 3 * 1024 * 1024) {
+      toast("文件「" + file.name + "」超过 3 MB，暂不支持直接预览");
+      return;
+    }
+    try {
+      const buf = await file.arrayBuffer();
+      const probe = new Uint8Array(buf.slice(0, Math.min(4096, buf.byteLength)));
+      for (let i = 0; i < probe.length; i += 1) {
+        if (probe[i] === 0) {
+          toast("「" + file.name + "」是二进制文件，暂不支持文本预览");
+          return;
+        }
+      }
+      const text = new TextDecoder("utf-8").decode(buf);
+      const existing = openedPreviewFiles.find((x) => x.name === file.name);
+      let entry;
+      if (existing) {
+        existing.content = text;
+        entry = existing;
+      } else {
+        entry = { id: "local_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6), name: file.name, content: text };
+        openedPreviewFiles.unshift(entry);
+        if (openedPreviewFiles.length > 20) openedPreviewFiles.pop();
+      }
+      document.getElementById("mdInput").value = text;
+      renderExportSelect("mem::" + entry.id);
+      await renderMarkdownPreview();
+      toast("已打开：" + file.name);
+    } catch (err) {
+      toast("读取文件失败：" + (err?.message || err));
+    }
   }
 
   async function loadLocalFileIntoPreview(absPath) {
@@ -7143,15 +7223,10 @@ flowchart LR
         toast("已选择文件夹「" + previewFolderState.name + "」（共 " + previewFolderState.files.length + " 个可读文件）");
       }
       if (autoLoadFirst && previewFolderState.files.length) {
-        const inp = document.getElementById("mdInput");
-        const curText = String(inp?.value || "").trim();
-        const isDefaultSample = !curText || curText.startsWith("# 示例预览");
-        if (isDefaultSample) {
-          const first = previewFolderState.files[0];
-          const sel = document.getElementById("exportSelect");
-          if (sel) sel.value = "file::" + first.abs_path;
-          await loadLocalFileIntoPreview(first.abs_path);
-        }
+        const first = previewFolderState.files[0];
+        const sel = document.getElementById("exportSelect");
+        if (sel) sel.value = "file::" + first.abs_path;
+        await loadLocalFileIntoPreview(first.abs_path);
       }
     } catch (err) {
       if (!silent) toast("读取文件夹失败：" + err.message);
@@ -7174,7 +7249,7 @@ flowchart LR
       if (typeof window.__COOPERATION_HUD__?.pickLocalFolder === "function") {
         picked = await window.__COOPERATION_HUD__.pickLocalFolder({
           initialPath: previewFolderState.dir || "",
-          prompt: "选择要预览 Markdown / 文本文件的文件夹",
+          prompt: "选择文件夹（将其中的 Markdown / 文本 / 代码文件列到下拉框切换）",
           autoActivate: false,
         });
       } else {
@@ -7182,7 +7257,7 @@ flowchart LR
           method: "POST",
           body: JSON.stringify({
             initial_path: previewFolderState.dir || "",
-            prompt: "选择要预览 Markdown / 文本文件的文件夹",
+            prompt: "选择文件夹（将其中的 Markdown / 文本 / 代码文件列到下拉框切换）",
             auto_activate: false,
           }),
         });
@@ -7195,10 +7270,55 @@ flowchart LR
     }
   }
 
+  document.getElementById("btnOpenPreviewFile")?.addEventListener("click", () => {
+    const inp = document.getElementById("previewFileInput");
+    if (inp) {
+      inp.value = "";
+      inp.click();
+    }
+  });
+  document.getElementById("previewFileInput")?.addEventListener("change", (e) => {
+    const f = e.target.files?.[0];
+    if (f) openDroppedOrPickedFile(f);
+    e.target.value = "";
+  });
+
+  // Drag & drop any text/Markdown file directly onto the preview workspace
+  const previewDropZone = document.getElementById("previewSplit");
+  if (previewDropZone) {
+    let dragDepth = 0;
+    previewDropZone.addEventListener("dragenter", (e) => {
+      if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes("Files")) {
+        e.preventDefault();
+        dragDepth += 1;
+        previewDropZone.classList.add("is-drop-target");
+      }
+    });
+    previewDropZone.addEventListener("dragover", (e) => {
+      if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes("Files")) {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "copy";
+      }
+    });
+    previewDropZone.addEventListener("dragleave", () => {
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) previewDropZone.classList.remove("is-drop-target");
+    });
+    previewDropZone.addEventListener("drop", (e) => {
+      dragDepth = 0;
+      previewDropZone.classList.remove("is-drop-target");
+      const files = e.dataTransfer?.files;
+      if (files && files.length > 0) {
+        e.preventDefault();
+        openDroppedOrPickedFile(files[0]);
+      }
+    });
+  }
+
   document.getElementById("btnPickPreviewFolder")?.addEventListener("click", pickPreviewFolder);
   document.getElementById("btnClearPreviewFolder")?.addEventListener("click", () => {
     loadPreviewFolder("");
-    toast("已切回默认已导出会话列表");
+    toast("已取消文件夹筛选");
   });
   updatePreviewFolderUi();
   if (previewFolderState.dir) {
@@ -7220,7 +7340,14 @@ flowchart LR
   document.getElementById("exportSelect").onchange = (e) => {
     const val = e.target.value;
     if (!val) return;
-    if (val.startsWith("file::")) {
+    if (val.startsWith("mem::")) {
+      const id = val.slice("mem::".length);
+      const found = openedPreviewFiles.find((x) => x.id === id);
+      if (found) {
+        document.getElementById("mdInput").value = found.content || "";
+        renderMarkdownPreview();
+      }
+    } else if (val.startsWith("file::")) {
       loadLocalFileIntoPreview(val.slice("file::".length));
     } else {
       loadExportedIntoPreview(val);
