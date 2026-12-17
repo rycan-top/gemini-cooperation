@@ -26,6 +26,8 @@
     "build:app:lite": "bash apps/gemini-cooperation-menubar/build.sh --lite",
     "install:app": "bash apps/gemini-cooperation-menubar/build.sh --install",
     "build:dmg": "bash apps/gemini-cooperation-menubar/build.sh --dmg",
+    "build:notarize": "bash apps/gemini-cooperation-menubar/build.sh --dmg --notarize",
+    "release:appcast": "node scripts/generate-appcast.mjs",
     "doctor": "node src/index.js --doctor",
     "tunnel:start": "./bin/start-gemini-tunnel",
     "tunnel:stop": "./bin/stop-gemini-tunnel",

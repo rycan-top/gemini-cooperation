@@ -13,7 +13,8 @@
 
 ## 核心功能
 
-- **独立 macOS 桌面 App（双击即用）**：内嵌完整协作引擎，自动托管本地后台进程，支持菜单栏常驻 / Dock 图标双形态切换、原生登录项开机自启与全局快捷键（`⌘⇧G` 呼出浮窗、`⌘⇧R` 引用追问、`⌘⇧E` 报错送修、`⌘⇧S` 区域截图提问）。
+- **独立 macOS 桌面 App（双击即用）**：内嵌完整协作引擎，自动托管本地后台进程，支持菜单栏常驻 / Dock 图标双形态切换、原生登录项开机自启、**3 步首次启动权限引导向导**与全局快捷键（`⌘⇧G` 呼出浮窗、`⌘⇧R` 引用追问、`⌘⇧E` 报错送修、`⌘⇧S` 区域截图提问）。
+- **应用内自动更新（Sparkle 2 / Appcast）**：内置更新检查器并支持条件编译接入 Sparkle 2 原生框架，配合 GitHub Releases `appcast.xml` 实现每日静默检测与一键升级。
 - **双美学风格 & 四态主题**：顶栏一键切换「宋代美学 / 水墨风」，设置内自由切换浅色 / 深色与背景意境画卷（宋代月洞框景 / 墨韵双态山水画卷）。
 - **多平台额度监控 & 精细化用量告警（额度 Tab）**：
   - 汇总展示 Antigravity（`5h + 7d` 双周期池）、Gemini App（Chrome 扩展无感同步 + 客户端后台读取）、DeepSeek API 实时余额；
@@ -43,10 +44,12 @@
 2. **双击启动**：
    - 在启动台或 `/Applications` 中双击 **`Gemini Cooperation`** 即可自动拉起内置协作服务并打开桌面面板；
    - 右键菜单栏图标可直接切换「在 Dock 中显示图标」「开机自动启动」「纯协作模式 / 完整协作 + Mac MCP 模式」。
-3. **授予辅助功能权限（用于自动发送与会话同步）**：
-   - 打开「系统设置 → 隐私与安全性 → 辅助功能」；
-   - 点击 `+` 添加 `/Applications/Gemini Cooperation.app` 并打开开关。
+3. **首次启动权限引导向导（Onboarding）**：
+   - 首次打开 `Gemini Cooperation.app` 会弹出 **3 步引导向导**（概览 → 辅助功能 → 系统通知），提供一键跳转开启「辅助功能」与「系统通知」授权并在返回窗口时自动刷新状态；后续也可从「设置 → 应用更新与引导」或菜单栏 **「首次启动向导…」** 重新打开。
    - **（开发者提示）**：若需频繁自行重新编译源码，建议在「钥匙串访问」创建并始终信任自签名代码签名证书，然后通过 `COOPERATION_SIGN_IDENTITY="你的证书名称" npm run install:app` 构建，重编译后无需重新授予辅助功能权限。
+4. **正式发布、Developer ID 公证与 Sparkle 2 自动更新**：
+   - 本仓库已内置 Hardened Runtime 权限配置（`entitlements.plist` / `entitlements-node.plist`）、`xcrun notarytool` 公证装订脚本、`scripts/generate-appcast.mjs` 与 GitHub Actions 自动构建发布工作流（`.github/workflows/release.yml`）。
+   - 完整配置方法见 [`docs/RELEASE_GUIDE.md`](docs/RELEASE_GUIDE.md)；本地运行 `npm run build:notarize` 即可执行签名、公证、装订与 Gatekeeper 校验，推送 `v*` 标签即可自动发布 Release `.dmg`、`appcast.xml` 与 `SHA256SUMS.txt`。
 
 ### 方式二：向导脚本一键部署（CLI / 后台服务模式）
 
@@ -123,16 +126,20 @@ npm run doctor
 ### 目录结构
 
 ```text
-├── apps/gemini-cooperation-menubar/    # macOS 原生 App（Swift）与自包含打包脚本（build.sh）
-├── scripts/setup.sh                  # CLI 一键安装与配置向导
-├── bin/                              # 启动脚本与隧道管理脚本（ngrok / cloudflared / tailscale）
+├── .github/workflows/release.yml       # GitHub Actions 自动构建 Release DMG & appcast.xml
+├── apps/gemini-cooperation-menubar/    # macOS 原生 App（Swift）、entitlements 与签名公证脚本
+├── docs/RELEASE_GUIDE.md               # Developer ID 签名公证与 Sparkle 2 自动更新指南
+├── scripts/
+│   ├── setup.sh                        # CLI 一键安装与配置向导
+│   └── generate-appcast.mjs            # Sparkle 2 appcast.xml 与 SHA256SUMS 生成脚本
+├── bin/                                # 启动脚本与隧道管理脚本（ngrok / cloudflared / tailscale）
 ├── src/
-│   ├── index.js                      # 统一入口（--cooperation-only / --oauth / --http / stdio）
-│   ├── cooperation/                    # 协作核心（web.js、hud/、db.js、quota.js、news.js、routes/）
-│   ├── tools/                        # 可选 Mac MCP 工具集
+│   ├── index.js                        # 统一入口（--cooperation-only / --oauth / --http / stdio）
+│   ├── cooperation/                    # 协作核心（web.js、hud/、db.js、quota.js、news.js、updater.js）
+│   ├── tools/                          # 可选 Mac MCP 工具集
 │   └── oauth.js / audit.js / pin_gate.js
-├── extensions/gemini-web-bridge/     # 可选 Chrome MV3 扩展
-└── test/                             # 单元测试套件
+├── extensions/gemini-web-bridge/       # 可选 Chrome MV3 扩展
+└── test/                               # 单元测试套件
 ```
 
 ---

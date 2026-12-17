@@ -1,0 +1,211 @@
+name: Release macOS DMG & Appcast
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 1.5.1, defaults to package.json)"
+        required: false
+        type: string
+      draft:
+        description: "Publish as draft release"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+env:
+  SPARKLE_VERSION: "2.10.1"
+  REPO_SLUG: ${{ github.repository }}
+
+jobs:
+  build-and-release:
+    name: Build macOS arm64 DMG & Publish Release
+    runs-on: macos-15
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Resolve release version
+        id: meta
+        run: |
+          if [[ -n "${{ inputs.version }}" ]]; then
+            VER="${{ inputs.version }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+          else
+            VER="$(node -p "require('./package.json').version")"
+          fi
+          VER="${VER#v}"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${VER}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release version: v${VER}"
+
+      - name: Install production & test dependencies
+        run: npm ci
+
+      - name: Run core automated tests
+        env:
+          GEMINI_COOPERATION_ENV_FILE: /dev/null
+          MAC_MCP_ALLOWED_DIRS: ""
+        run: |
+          node test/cooperation.test.js
+          node test/cooperation_hud.test.js
+          node test/news.test.js
+
+      - name: Download Sparkle 2 framework (optional auto-update engine)
+        id: sparkle
+        continue-on-error: true
+        run: |
+          TMP_DIR="$(mktemp -d)"
+          SPARKLE_ARCHIVE="${TMP_DIR}/Sparkle-${SPARKLE_VERSION}.tar.xz"
+          curl -fL "https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VERSION}/Sparkle-${SPARKLE_VERSION}.tar.xz" -o "${SPARKLE_ARCHIVE}"
+          tar -xf "${SPARKLE_ARCHIVE}" -C "${TMP_DIR}"
+          mkdir -p apps/gemini-cooperation-menubar/vendor
+          cp -R "${TMP_DIR}/Sparkle.framework" apps/gemini-cooperation-menubar/vendor/Sparkle.framework
+          cp -R "${TMP_DIR}/bin" apps/gemini-cooperation-menubar/vendor/sparkle-bin
+          chmod +x apps/gemini-cooperation-menubar/vendor/sparkle-bin/* 2>/dev/null || true
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+          echo "Sparkle ${SPARKLE_VERSION} prepared."
+
+      - name: Import Apple Developer ID Certificate (if configured in Secrets)
+        id: codesign
+        env:
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+        run: |
+          if [[ -z "${MACOS_CERTIFICATE_P12_BASE64}" || -z "${MACOS_CERTIFICATE_PASSWORD}" ]]; then
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "No Developer ID certificate secrets found; building with ad-hoc signature."
+            exit 0
+          fi
+          KEYCHAIN_PATH="${RUNNER_TEMP}/build.keychain-db"
+          CERT_PATH="${RUNNER_TEMP}/cert.p12"
+          KEYCHAIN_PASS="$(openssl rand -base64 24)"
+          echo -n "${MACOS_CERTIFICATE_P12_BASE64}" | base64 --decode -o "${CERT_PATH}"
+
+          security create-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
+          security unlock-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          security import "${CERT_PATH}" -P "${MACOS_CERTIFICATE_PASSWORD}" -A -t cert -f pkcs12 -k "${KEYCHAIN_PATH}"
+          security list-keychain -d user -s "${KEYCHAIN_PATH}"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+          echo "COOPERATION_SIGN_IDENTITY=${MACOS_SIGN_IDENTITY}" >> "$GITHUB_ENV"
+          echo "Imported Developer ID certificate successfully."
+
+      - name: Prepare Apple Notarization credentials (if configured)
+        id: notary
+        if: steps.codesign.outputs.signed == 'true'
+        env:
+          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          if [[ -n "${ASC_KEY_P8_BASE64}" && -n "${ASC_KEY_ID}" && -n "${ASC_ISSUER_ID}" ]]; then
+            KEY_FILE="${RUNNER_TEMP}/AuthKey_${ASC_KEY_ID}.p8"
+            echo -n "${ASC_KEY_P8_BASE64}" | base64 --decode -o "${KEY_FILE}"
+            chmod 600 "${KEY_FILE}"
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "ASC_KEY_PATH=${KEY_FILE}" >> "$GITHUB_ENV"
+            echo "ASC_KEY_ID=${ASC_KEY_ID}" >> "$GITHUB_ENV"
+            echo "ASC_ISSUER_ID=${ASC_ISSUER_ID}" >> "$GITHUB_ENV"
+            echo "Configured App Store Connect API Key notarization."
+          elif [[ -n "${APPLE_ID}" && -n "${APPLE_TEAM_ID}" && -n "${APPLE_APP_PASSWORD}" ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "APPLE_ID=${APPLE_ID}" >> "$GITHUB_ENV"
+            echo "APPLE_TEAM_ID=${APPLE_TEAM_ID}" >> "$GITHUB_ENV"
+            echo "APPLE_APP_PASSWORD=${APPLE_APP_PASSWORD}" >> "$GITHUB_ENV"
+            echo "Configured Apple ID notarization."
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "No notarization secrets configured; skipping Apple notarization."
+          fi
+
+      - name: Build standalone .app & .dmg
+        env:
+          SPARKLE_PUBLIC_ED_KEY: ${{ secrets.SPARKLE_PUBLIC_ED_KEY }}
+          COOPERATION_SPARKLE_FEED_URL: https://github.com/${{ github.repository }}/releases/latest/download/appcast.xml
+        run: |
+          ARGS=(--dmg --version "${{ steps.meta.outputs.version }}")
+          if [[ "${{ steps.sparkle.outputs.enabled }}" == "true" ]]; then
+            export SPARKLE_FRAMEWORK_PATH="${PWD}/apps/gemini-cooperation-menubar/vendor/Sparkle.framework"
+          fi
+          if [[ "${{ steps.notary.outputs.enabled }}" == "true" ]]; then
+            ARGS+=(--notarize)
+          fi
+          bash apps/gemini-cooperation-menubar/build.sh "${ARGS[@]}"
+
+      - name: Sign DMG with Sparkle EdDSA key (if configured)
+        id: eddsa
+        env:
+          SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
+        run: |
+          DMG_PATH="dist/Gemini-Cooperation-${{ steps.meta.outputs.version }}-arm64.dmg"
+          SIGN_BIN="apps/gemini-cooperation-menubar/vendor/sparkle-bin/sign_update"
+          if [[ -n "${SPARKLE_PRIVATE_ED_KEY}" && -x "${SIGN_BIN}" ]]; then
+            SIG_OUT="$(printf '%s' "${SPARKLE_PRIVATE_ED_KEY}" | "${SIGN_BIN}" --ed-key-file - "${DMG_PATH}")"
+            ED_SIG="$(echo "${SIG_OUT}" | sed -nE 's/.*sparkle:edSignature="([^"]+)".*/\1/p')"
+            if [[ -n "${ED_SIG}" ]]; then
+              echo "signature=${ED_SIG}" >> "$GITHUB_OUTPUT"
+              echo "Sparkle EdDSA signature generated."
+            fi
+          else
+            echo "Skipping Sparkle EdDSA signature (SPARKLE_PRIVATE_ED_KEY not set or sign_update missing)."
+          fi
+
+      - name: Generate appcast.xml & SHA256SUMS.txt
+        env:
+          SPARKLE_ED_SIGNATURE: ${{ steps.eddsa.outputs.signature }}
+        run: |
+          VER="${{ steps.meta.outputs.version }}"
+          DMG_PATH="dist/Gemini-Cooperation-${VER}-arm64.dmg"
+          NOTES="Gemini Cooperation v${VER} macOS 独立安装镜像（arm64）。"
+          if [[ "${{ steps.notary.outputs.enabled }}" == "true" ]]; then
+            NOTES="${NOTES} 已通过 Apple Developer ID 签名与公证。"
+          else
+            NOTES="${NOTES} 当前为社区开源构建；若首次打开提示未验证开发者，可在系统设置 → 隐私与安全性中点击“仍要打开”。"
+          fi
+          node scripts/generate-appcast.mjs \
+            --version "${VER}" \
+            --dmg "${DMG_PATH}" \
+            --repo "${{ github.repository }}" \
+            --output "dist/appcast.xml" \
+            --checksums "dist/SHA256SUMS.txt" \
+            --notes "${NOTES}"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Gemini Cooperation ${{ steps.meta.outputs.tag }}
+          draft: ${{ inputs.draft || false }}
+          generate_release_notes: true
+          files: |
+            dist/Gemini-Cooperation-${{ steps.meta.outputs.version }}-arm64.dmg
+            dist/appcast.xml
+            dist/SHA256SUMS.txt
+
+      - name: Clean temporary keychain & vendor artifacts
+        if: always()
+        run: |
+          rm -f "${RUNNER_TEMP}/build.keychain-db" "${RUNNER_TEMP}/cert.p12" "${RUNNER_TEMP}"/AuthKey_*.p8 || true
+          rm -rf apps/gemini-cooperation-menubar/vendor || true

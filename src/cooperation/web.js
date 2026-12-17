@@ -61,6 +61,7 @@ import { handleNewsRoutes } from "./routes/news.js";
 import { handleTunnelRoutes } from "./routes/tunnel.js";
 import { handlePinRoutes } from "./routes/pin.js";
 import { handleResearchBridgeRoutes } from "./routes/research_bridge.js";
+import { checkForUpdates, getCurrentAppVersion } from "./updater.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const VENDOR_DIR = path.join(__dirname, "vendor");
@@ -2692,6 +2693,42 @@ flowchart LR
     </div>
   </div>
 
+  <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;padding-right:4px;">
+    <span>应用更新与引导</span>
+    <span id="appVersionBadge" class="tag-quiet">v${getCurrentAppVersion()}</span>
+  </div>
+  <div class="settings-group">
+    <div class="settings-row">
+      <div class="settings-row-info">
+        <div class="settings-row-label">自动检查更新（Sparkle 2 / Appcast）</div>
+        <div class="settings-row-desc">每日静默检测 GitHub Releases 新版本（支持 Sparkle 2 原生更新与离线安全降级）。</div>
+      </div>
+      <div class="settings-row-actions">
+        <label class="hig-switch" aria-label="自动检查更新">
+          <input id="chkAutoCheckUpdates" type="checkbox" checked />
+          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+        </label>
+        <button id="btnCheckAppUpdates" class="btn xs" type="button">检查更新</button>
+      </div>
+    </div>
+    <div id="appUpdateStatusBanner" class="update-status-banner" style="display:none;">
+      <div class="update-status-head">
+        <span id="appUpdateStatusText">尚未检查更新</span>
+        <button id="btnOpenUpdateDownload" class="btn xs primary" type="button" style="display:none;">前往下载 ↗</button>
+      </div>
+      <p id="appUpdateStatusNotes" class="update-status-notes" style="display:none;"></p>
+    </div>
+    <div class="settings-row">
+      <div class="settings-row-info">
+        <div class="settings-row-label">首次启动权限引导向导</div>
+        <div class="settings-row-desc">分步检查并一键跳转开启「辅助功能」与「系统通知」授权。</div>
+      </div>
+      <div class="settings-row-actions">
+        <button id="btnReopenOnboarding" class="btn xs" type="button">打开引导向导</button>
+      </div>
+    </div>
+  </div>
+
   <details class="settings-advanced-details" id="settingsAdvancedDetails">
     <summary class="settings-advanced-summary">高级与数据维护（GitHub / Gitee 快照、JSON 备份、本地目录与历史导入）</summary>
     <div class="settings-advanced-body">
@@ -2829,6 +2866,107 @@ flowchart LR
   <div style="display:flex;justify-content:flex-end;gap:8px;">
     <button type="button" id="btnCancelMcpEnable" class="btn">暂不开启</button>
     <button type="button" id="btnConfirmMcpEnable" class="btn primary">确认开启 MCP 能力</button>
+  </div>
+</dialog>
+
+<!-- FIRST-LAUNCH ONBOARDING WIZARD DIALOG (3 STEPS) -->
+<dialog id="onboardingDialog" aria-labelledby="onbDialogTitle">
+  <div class="onb-header">
+    <div>
+      <h3 id="onbDialogTitle" style="margin:0;">欢迎使用 Gemini Cooperation</h3>
+      <p class="onb-subtitle">3 步完成初始配置，让桌面浮窗、快捷键与提醒开箱即用</p>
+    </div>
+    <button type="button" id="btnOnbSkipTop" class="btn xs">稍后配置</button>
+  </div>
+
+  <div class="onb-stepper" role="tablist" aria-label="引导步骤">
+    <button type="button" class="onb-step-pill active" data-onb-step="1" role="tab">
+      <span class="onb-step-num"><span>1</span></span>
+      <span>概览</span>
+    </button>
+    <button type="button" class="onb-step-pill" data-onb-step="2" role="tab">
+      <span class="onb-step-num"><span>2</span></span>
+      <span>辅助功能</span>
+    </button>
+    <button type="button" class="onb-step-pill" data-onb-step="3" role="tab">
+      <span class="onb-step-num"><span>3</span></span>
+      <span>系统通知</span>
+    </button>
+  </div>
+
+  <!-- Step 1: Welcome & Quick Overview -->
+  <div class="onb-panel active" data-onb-panel="1">
+    <div class="onb-card">
+      <div class="onb-card-row">
+        <span class="onb-card-title">本地协作引擎已就绪</span>
+        <span id="onbEngineBadge" class="onb-perm-badge ok"><span class="ink-dot ok"></span><span>v${getCurrentAppVersion()}</span></span>
+      </div>
+      <div class="onb-card-desc">所有提示词、会话归档与额度快照均保存在本机 <code>~/.gemini-cooperation/</code>，默认采用纯净协作模式运行（零公网暴露）。如需 Mac MCP 扩展，可随时在「设置」中开启。</div>
+    </div>
+    <div class="onb-card">
+      <div class="onb-card-title">常用全局快捷键</div>
+      <div class="onb-shortcuts-grid">
+        <div class="onb-shortcut-item"><span>显示 / 隐藏浮窗</span><kbd>⌘⇧G</kbd></div>
+        <div class="onb-shortcut-item"><span>引用选中追问</span><kbd>⌘⇧R</kbd></div>
+        <div class="onb-shortcut-item"><span>报错一键送修</span><kbd>⌘⇧E</kbd></div>
+        <div class="onb-shortcut-item"><span>区域截图提问</span><kbd>⌘⇧S</kbd></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Step 2: Accessibility Permission -->
+  <div class="onb-panel" data-onb-panel="2">
+    <div class="onb-card">
+      <div class="onb-card-row">
+        <span class="onb-card-title">辅助功能权限（推荐）</span>
+        <span id="onbAxBadge" class="onb-perm-badge warn"><span class="ink-dot warn"></span><span>检测中…</span></span>
+      </div>
+      <div class="onb-card-desc">用于与 <strong>Gemini.app</strong> 联动自动切换会话、发送提示词队列、读取官方双周期额度以及全局选区引用。授权后切回本窗口将自动刷新状态。</div>
+      <div class="onb-actions-row">
+        <button type="button" id="btnOnbOpenAx" class="btn sm primary">去系统设置开启辅助功能</button>
+        <button type="button" id="btnOnbRefreshAx" class="btn sm">重新检测</button>
+      </div>
+    </div>
+    <div class="onb-card">
+      <div class="onb-card-title">授权路径说明</div>
+      <div class="onb-card-desc">打开「系统设置 → 隐私与安全性 → 辅助功能」，找到并打开 <strong>Gemini Cooperation</strong> 开关即可；若使用外部浏览器打开，该步骤可跳过。</div>
+    </div>
+  </div>
+
+  <!-- Step 3: System Notifications & Update Preference -->
+  <div class="onb-panel" data-onb-panel="3">
+    <div class="onb-card">
+      <div class="onb-card-row">
+        <span class="onb-card-title">系统通知权限</span>
+        <span id="onbNotifBadge" class="onb-perm-badge warn"><span class="ink-dot warn"></span><span>检测中…</span></span>
+      </div>
+      <div class="onb-card-desc">用于推送 <strong>Gemini 回复完成提醒</strong>（前台免打扰）以及你在「额度」Tab 中自选模型的<strong>低余量告警</strong>（默认使用原生 App 图标横幅）。</div>
+      <div class="onb-actions-row">
+        <button type="button" id="btnOnbReqNotif" class="btn sm primary">授权系统通知</button>
+        <button type="button" id="btnOnbOpenNotifSettings" class="btn sm">打开通知设置</button>
+        <button type="button" id="btnOnbRefreshNotif" class="btn sm">刷新状态</button>
+      </div>
+    </div>
+    <div class="onb-card">
+      <div class="onb-card-row">
+        <div>
+          <div class="onb-card-title">自动检查应用更新</div>
+          <div class="onb-card-desc">启动后每日静默检查 GitHub Releases 新版本（可通过 Sparkle 2 / Appcast 一键升级）。</div>
+        </div>
+        <label class="hig-switch" aria-label="开启自动检查应用更新">
+          <input id="chkOnbAutoUpdate" type="checkbox" checked />
+          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+        </label>
+      </div>
+    </div>
+  </div>
+
+  <div class="onb-footer">
+    <button type="button" id="btnOnbPrev" class="btn" style="visibility:hidden;">上一步</button>
+    <div style="display:flex;align-items:center;gap:8px;">
+      <button type="button" id="btnOnbNext" class="btn primary">下一步</button>
+      <button type="button" id="btnOnbFinish" class="btn ok" style="display:none;">完成并开始使用</button>
+    </div>
   </div>
 </dialog>
 
@@ -6993,6 +7131,281 @@ flowchart LR
     }
   });
 
+  // ===== UPDATES CHECK & 3-STEP ONBOARDING WIZARD =====
+  let onbCurrentStep = 1;
+  let lastUpdateDownloadUrl = "";
+  let onbAutoPromptChecked = false;
+  const nativePermWaiters = new Map();
+  const nativeUpdateWaiters = new Map();
+
+  function renderPermBadge(el, state, label) {
+    if (!el) return;
+    el.className = "onb-perm-badge " + (state === "ok" ? "ok" : (state === "danger" ? "danger" : "warn"));
+    const dotCls = state === "ok" ? "ok" : (state === "danger" ? "danger" : "warn");
+    el.innerHTML = '<span class="ink-dot ' + dotCls + '"></span><span>' + esc(label) + '</span>';
+  }
+
+  function applyPermissionsStatus(payload) {
+    if (!payload || typeof payload !== "object") return;
+    const isNative = Boolean(payload.isNativeApp);
+    if (payload.appVersion) {
+      const verBadge = document.getElementById("appVersionBadge");
+      if (verBadge) verBadge.textContent = "v" + String(payload.appVersion).replace(/^v/, "");
+    }
+    const axBadge = document.getElementById("onbAxBadge");
+    if (!isNative) {
+      renderPermBadge(axBadge, "warn", "浏览器模式");
+    } else if (payload.accessibility) {
+      renderPermBadge(axBadge, "ok", "已授权");
+    } else {
+      renderPermBadge(axBadge, "warn", "未授权");
+    }
+    const axBtn = document.getElementById("btnOnbOpenAx");
+    if (axBtn) axBtn.textContent = payload.accessibility ? "打开辅助功能设置" : "去系统设置开启辅助功能";
+
+    const notifBadge = document.getElementById("onbNotifBadge");
+    const ns = String(payload.notifications || "");
+    if (!isNative) {
+      renderPermBadge(notifBadge, "warn", "浏览器模式");
+    } else if (ns === "authorized" || ns === "provisional") {
+      renderPermBadge(notifBadge, "ok", ns === "provisional" ? "临时授权" : "已授权");
+    } else if (ns === "denied") {
+      renderPermBadge(notifBadge, "danger", "已在系统关闭");
+    } else {
+      renderPermBadge(notifBadge, "warn", "待授权");
+    }
+  }
+
+  window.__onNativePermissionsStatus = (reqId, payload) => {
+    applyPermissionsStatus(payload || {});
+    if (reqId && nativePermWaiters.has(reqId)) {
+      const fn = nativePermWaiters.get(reqId);
+      nativePermWaiters.delete(reqId);
+      fn(payload || {});
+    }
+  };
+
+  function requestNativePermissionsRefresh() {
+    const handler = window.webkit?.messageHandlers?.getPermissionsStatus;
+    if (!handler) {
+      applyPermissionsStatus({ isNativeApp: false });
+      return Promise.resolve({ isNativeApp: false });
+    }
+    const reqId = "perm_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        nativePermWaiters.delete(reqId);
+        resolve({ ok: false });
+      }, 4000);
+      nativePermWaiters.set(reqId, (p) => {
+        clearTimeout(timer);
+        resolve(p);
+      });
+      handler.postMessage({ reqId });
+    });
+  }
+
+  function renderUpdateCheckResult(res) {
+    const banner = document.getElementById("appUpdateStatusBanner");
+    const txt = document.getElementById("appUpdateStatusText");
+    const notes = document.getElementById("appUpdateStatusNotes");
+    const dlBtn = document.getElementById("btnOpenUpdateDownload");
+    if (!banner || !txt) return;
+    banner.style.display = "flex";
+    const hasUpdate = Boolean(res?.has_update);
+    banner.classList.toggle("has-update", hasUpdate);
+    txt.textContent = String(res?.message || (hasUpdate ? "发现新版本" : "已是最新版本"));
+    const noteStr = String(res?.notes || "").trim();
+    if (notes) {
+      if (noteStr && hasUpdate) {
+        notes.textContent = noteStr;
+        notes.style.display = "block";
+      } else {
+        notes.style.display = "none";
+      }
+    }
+    const targetUrl = String(res?.download_url || res?.releases_url || "").trim();
+    lastUpdateDownloadUrl = targetUrl;
+    if (dlBtn) {
+      dlBtn.style.display = hasUpdate && targetUrl ? "" : "none";
+      dlBtn.textContent = hasUpdate ? ("下载 v" + String(res?.latest_version || "").replace(/^v/, "") + " ↗") : "前往 Releases ↗";
+    }
+  }
+
+  window.__onNativeUpdateCheckResult = (reqId, payload) => {
+    renderUpdateCheckResult(payload || {});
+    if (reqId && nativeUpdateWaiters.has(reqId)) {
+      const fn = nativeUpdateWaiters.get(reqId);
+      nativeUpdateWaiters.delete(reqId);
+      fn(payload || {});
+    }
+  };
+
+  async function runCheckAppUpdates() {
+    const btn = document.getElementById("btnCheckAppUpdates");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "检查中…";
+    }
+    try {
+      const nativeHandler = window.webkit?.messageHandlers?.checkForUpdates;
+      if (nativeHandler) {
+        const reqId = "upd_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7);
+        const res = await new Promise((resolve) => {
+          const timer = setTimeout(() => {
+            nativeUpdateWaiters.delete(reqId);
+            resolve(null);
+          }, 12000);
+          nativeUpdateWaiters.set(reqId, (p) => {
+            clearTimeout(timer);
+            resolve(p);
+          });
+          nativeHandler.postMessage({ reqId });
+        });
+        if (res) {
+          renderUpdateCheckResult(res);
+          if (res.message) toast(res.message);
+          return;
+        }
+      }
+      const res = await api("/api/cooperation/updates/check");
+      renderUpdateCheckResult(res);
+      toast(res?.message || "检查更新完成");
+    } catch (err) {
+      renderUpdateCheckResult({ has_update: false, message: "检查更新失败：" + (err?.message || err) });
+      toast("检查更新失败：" + (err?.message || err));
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "检查更新";
+      }
+    }
+  }
+
+  function applyAutoUpdateSettingUi(enabled) {
+    const on = enabled !== false;
+    const c1 = document.getElementById("chkAutoCheckUpdates");
+    const c2 = document.getElementById("chkOnbAutoUpdate");
+    if (c1) c1.checked = on;
+    if (c2) c2.checked = on;
+  }
+
+  async function saveAutoUpdateSetting(enabled) {
+    const on = Boolean(enabled);
+    applyAutoUpdateSettingUi(on);
+    try {
+      window.webkit?.messageHandlers?.checkForUpdates?.postMessage({ setAutoCheck: on });
+    } catch {}
+    try {
+      await api("/api/cooperation/settings", {
+        method: "POST",
+        body: JSON.stringify({ auto_check_updates: on }),
+      });
+      toast(on ? "✓ 已开启自动检查更新" : "✓ 已关闭自动检查更新");
+    } catch (err) {
+      toast("保存更新设置失败：" + (err?.message || err));
+    }
+  }
+
+  function setOnboardingStep(step) {
+    onbCurrentStep = Math.max(1, Math.min(3, Number(step) || 1));
+    document.querySelectorAll(".onb-step-pill").forEach((pill) => {
+      const s = Number(pill.dataset.onbStep);
+      pill.classList.toggle("active", s === onbCurrentStep);
+      pill.classList.toggle("done", s < onbCurrentStep);
+    });
+    document.querySelectorAll(".onb-panel").forEach((panel) => {
+      const s = Number(panel.dataset.onbPanel);
+      panel.classList.toggle("active", s === onbCurrentStep);
+    });
+    const prevBtn = document.getElementById("btnOnbPrev");
+    const nextBtn = document.getElementById("btnOnbNext");
+    const finBtn = document.getElementById("btnOnbFinish");
+    if (prevBtn) prevBtn.style.visibility = onbCurrentStep > 1 ? "visible" : "hidden";
+    if (nextBtn) nextBtn.style.display = onbCurrentStep < 3 ? "" : "none";
+    if (finBtn) finBtn.style.display = onbCurrentStep === 3 ? "" : "none";
+  }
+
+  function openOnboardingWizard(step = 1) {
+    const dlg = document.getElementById("onboardingDialog");
+    if (!dlg) return;
+    document.getElementById("syncDialog")?.close?.();
+    setOnboardingStep(step);
+    requestNativePermissionsRefresh();
+    if (!dlg.open) dlg.showModal();
+  }
+  window.__openOnboardingWizard = () => openOnboardingWizard(1);
+
+  async function completeOnboarding({ silent = false } = {}) {
+    document.getElementById("onboardingDialog")?.close?.();
+    try {
+      await api("/api/cooperation/settings", {
+        method: "POST",
+        body: JSON.stringify({ onboarding_completed: true }),
+      });
+    } catch {}
+    if (!silent) toast("✓ 初始引导已完成，按 ⌘⇧G 可随时呼出浮窗");
+  }
+
+  document.querySelectorAll(".onb-step-pill").forEach((pill) => {
+    pill.addEventListener("click", () => {
+      setOnboardingStep(Number(pill.dataset.onbStep) || 1);
+      requestNativePermissionsRefresh();
+    });
+  });
+  document.getElementById("btnOnbPrev")?.addEventListener("click", () => setOnboardingStep(onbCurrentStep - 1));
+  document.getElementById("btnOnbNext")?.addEventListener("click", () => {
+    setOnboardingStep(onbCurrentStep + 1);
+    requestNativePermissionsRefresh();
+  });
+  document.getElementById("btnOnbSkipTop")?.addEventListener("click", () => completeOnboarding({ silent: true }));
+  document.getElementById("btnOnbFinish")?.addEventListener("click", () => completeOnboarding({ silent: false }));
+  document.getElementById("btnReopenOnboarding")?.addEventListener("click", () => openOnboardingWizard(1));
+
+  document.getElementById("btnOnbOpenAx")?.addEventListener("click", () => {
+    if (window.webkit?.messageHandlers?.openAccessibilitySettings) {
+      window.webkit.messageHandlers.openAccessibilitySettings.postMessage({});
+      toast("已打开系统设置 → 辅助功能，开启后切回自动更新状态");
+    } else {
+      toast("请在系统设置 → 隐私与安全性 → 辅助功能中勾选 Gemini Cooperation");
+    }
+  });
+  document.getElementById("btnOnbRefreshAx")?.addEventListener("click", () => requestNativePermissionsRefresh());
+
+  document.getElementById("btnOnbReqNotif")?.addEventListener("click", () => {
+    if (window.webkit?.messageHandlers?.requestNotificationPermission) {
+      const reqId = "notif_" + Date.now();
+      window.webkit.messageHandlers.requestNotificationPermission.postMessage({ reqId });
+      toast("已请求系统通知授权");
+    } else {
+      toast("请在原生 Gemini Cooperation.app 中授权系统通知");
+    }
+  });
+  document.getElementById("btnOnbOpenNotifSettings")?.addEventListener("click", () => {
+    if (window.webkit?.messageHandlers?.openNotificationSettings) {
+      window.webkit.messageHandlers.openNotificationSettings.postMessage({});
+    } else {
+      toast("请在系统设置 → 通知中开启 Gemini Cooperation 通知");
+    }
+  });
+  document.getElementById("btnOnbRefreshNotif")?.addEventListener("click", () => requestNativePermissionsRefresh());
+
+  document.getElementById("chkAutoCheckUpdates")?.addEventListener("change", (e) => {
+    saveAutoUpdateSetting(Boolean(e.currentTarget.checked));
+  });
+  document.getElementById("chkOnbAutoUpdate")?.addEventListener("change", (e) => {
+    saveAutoUpdateSetting(Boolean(e.currentTarget.checked));
+  });
+  document.getElementById("btnCheckAppUpdates")?.addEventListener("click", () => runCheckAppUpdates());
+  document.getElementById("btnOpenUpdateDownload")?.addEventListener("click", () => {
+    if (!lastUpdateDownloadUrl) return;
+    if (window.webkit?.messageHandlers?.openExternalUrl) {
+      window.webkit.messageHandlers.openExternalUrl.postMessage({ url: lastUpdateDownloadUrl });
+    } else {
+      window.open(lastUpdateDownloadUrl, "_blank", "noopener");
+    }
+  });
+
   async function refreshSyncAndSettings() {
     updateLiveSyncUi(sseConnected);
     try {
@@ -7001,6 +7414,7 @@ flowchart LR
         api("/api/cooperation/settings"),
       ]);
       applyMcpFeatureUi(Boolean(settings.mcp_enabled));
+      applyAutoUpdateSettingUi(settings.auto_check_updates !== false);
       const gitUrl = info.git_repo_url || info.github_repo_url || "";
       const isGitMode = info.mode === "github" || info.mode === "gitee";
       const providerLabel = info.mode === "gitee" ? "Gitee" : "GitHub";
@@ -8992,7 +9406,15 @@ flowchart LR
   // Gemini official quota updates 100% silently via:
   //   (1) Chrome extension extensions/gemini-web-bridge background sync (/api/cooperation/quota/web-sync), or
   //   (2) Passive zero-focus AXPress when Gemini.app's Usage window is already open/minimized in background.
-  loadState();
+  loadState().then(() => {
+    if (state?.settings) {
+      applyAutoUpdateSettingUi(state.settings.auto_check_updates !== false);
+      if (!onbAutoPromptChecked && !state.settings.onboarding_completed && window.webkit?.messageHandlers?.getPermissionsStatus) {
+        onbAutoPromptChecked = true;
+        setTimeout(() => openOnboardingWizard(1), 550);
+      }
+    }
+  }).catch(() => {});
   syncMcpFeatureSetting();
   connectSse();
   refreshQuotaPill();
@@ -9226,6 +9648,21 @@ export async function handleCooperationRequest(req, res, pathname, url) {
     return true;
   }
 
+  if (pathname === "/api/cooperation/updates/check" && req.method === "GET") {
+    try {
+      const result = await checkForUpdates();
+      sendJson(res, 200, result);
+    } catch (err) {
+      sendJson(res, 500, {
+        ok: false,
+        has_update: false,
+        current_version: getCurrentAppVersion(),
+        message: err?.message || "检查更新失败",
+      });
+    }
+    return true;
+  }
+
   if (pathname === "/api/cooperation/queue" && req.method === "GET") {
     sendJson(res, 200, { ok: true, items: listQueueItems() });
     return true;
@@ -9337,6 +9774,12 @@ export async function handleCooperationRequest(req, res, pathname, url) {
       if (body.export_dir !== undefined) setSetting("export_dir", body.export_dir);
       if (body.sync_path !== undefined) setSetting("sync_path", body.sync_path);
       if (body.mcp_enabled !== undefined) setSetting("mcp_enabled", body.mcp_enabled ? "1" : "0");
+      if (body.onboarding_completed !== undefined) {
+        setSetting("onboarding_completed", body.onboarding_completed ? "1" : "0");
+      }
+      if (body.auto_check_updates !== undefined) {
+        setSetting("auto_check_updates", body.auto_check_updates ? "1" : "0");
+      }
       sendJson(res, 200, { ok: true, settings: getAllSettings() });
       return true;
     }

@@ -4,6 +4,9 @@ import Cocoa
 import ServiceManagement
 import UserNotifications
 import WebKit
+#if SPARKLE_ENABLED
+import Sparkle
+#endif
 
 private func makeCooperationURL(portOverride: String? = nil) -> URL {
     let env = ProcessInfo.processInfo.environment
@@ -74,6 +77,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     private var notifyMenuItem: NSMenuItem!
     private var dockMenuItem: NSMenuItem!
     private var launchAtLoginMenuItem: NSMenuItem!
+    private var autoCheckUpdatesEnabled = true
+    private var appDidBecomeActiveObserver: NSObjectProtocol?
+    #if SPARKLE_ENABLED
+    private var sparkleUpdaterController: SPUStandardUpdaterController?
+    #endif
     private var cooperationURL = makeCooperationURL()
     private let fallbackCooperationURL = makeCooperationURL(
         portOverride: ProcessInfo.processInfo.environment["MAC_MCP_PORT"] ?? "3847"
@@ -204,20 +212,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         if UserDefaults.standard.object(forKey: "isPinnedOnTop") != nil {
             isPinnedOnTop = UserDefaults.standard.bool(forKey: "isPinnedOnTop")
         }
+        if UserDefaults.standard.object(forKey: "autoCheckUpdatesEnabled") != nil {
+            autoCheckUpdatesEnabled = UserDefaults.standard.bool(forKey: "autoCheckUpdatesEnabled")
+        }
+        setupUpdater()
         setupNotifications()
         setupMainMenu()
         setupMenuBar()
         setupFloatingPanel()
         registerGlobalHotKeys()
         startReplyCompletionMonitor()
+        appDidBecomeActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.pushPermissionsStatusToWeb(reqId: "")
+        }
         bootstrapServerAndLoadUI()
         if !CommandLine.arguments.contains("--background") {
             showPanel()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8.0) { [weak self] in
+            self?.maybeAutoCheckForUpdates()
         }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         isTerminatingApp = true
+        if let obs = appDidBecomeActiveObserver {
+            NotificationCenter.default.removeObserver(obs)
+            appDidBecomeActiveObserver = nil
+        }
         retryLoadTimer?.invalidate()
         monitorTimer?.invalidate()
         quotaPassiveTimer?.invalidate()
@@ -229,10 +255,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         return true
     }
 
+    private func setupUpdater() {
+        #if SPARKLE_ENABLED
+        let controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
+        controller.updater.automaticallyChecksForUpdates = autoCheckUpdatesEnabled
+        sparkleUpdaterController = controller
+        #endif
+    }
+
     private func setupNotifications() {
         let center = UNUserNotificationCenter.current()
         center.delegate = self
-        center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        // Only auto-prompt system notifications once onboarding is completed; first launch uses the Onboarding wizard.
+        if UserDefaults.standard.bool(forKey: "onboardingPromptedOnce") {
+            center.getNotificationSettings { settings in
+                if settings.authorizationStatus == .notDetermined {
+                    center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+                }
+            }
+        }
     }
 
     private func setupMainMenu() {
@@ -243,6 +284,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         let aboutItem = NSMenuItem(title: "关于 Gemini Cooperation", action: #selector(showAboutPanel), keyEquivalent: "")
         aboutItem.target = self
         appMenu.addItem(aboutItem)
+        let updateItem = NSMenuItem(title: "检查更新…", action: #selector(checkForUpdatesAction), keyEquivalent: "")
+        updateItem.target = self
+        appMenu.addItem(updateItem)
+        let onbItem = NSMenuItem(title: "首次启动向导…", action: #selector(openOnboardingWizardAction), keyEquivalent: "")
+        onbItem.target = self
+        appMenu.addItem(onbItem)
         appMenu.addItem(NSMenuItem.separator())
         let toggleWinItem = NSMenuItem(title: "显示 / 隐藏主窗口", action: #selector(togglePanel), keyEquivalent: "")
         toggleWinItem.target = self
@@ -382,6 +429,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         axItem.target = self
         menu.addItem(axItem)
 
+        let onbMenuItem = NSMenuItem(title: "首次启动向导…", action: #selector(openOnboardingWizardAction), keyEquivalent: "")
+        onbMenuItem.target = self
+        menu.addItem(onbMenuItem)
+
+        let checkUpdItem = NSMenuItem(title: "检查更新…", action: #selector(checkForUpdatesAction), keyEquivalent: "")
+        checkUpdItem.target = self
+        menu.addItem(checkUpdItem)
+
         menu.addItem(NSMenuItem.separator())
 
         let aboutMenuItem = NSMenuItem(title: "关于 Gemini Cooperation", action: #selector(showAboutPanel), keyEquivalent: "")
@@ -475,6 +530,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         config.userContentController.add(self, name: "fetchGeminiMentions")
         config.userContentController.add(self, name: "registerCooperationToken")
         config.userContentController.add(self, name: "setWindowTheme")
+        config.userContentController.add(self, name: "getPermissionsStatus")
+        config.userContentController.add(self, name: "requestNotificationPermission")
+        config.userContentController.add(self, name: "openNotificationSettings")
+        config.userContentController.add(self, name: "checkForUpdates")
+        config.userContentController.add(self, name: "openExternalUrl")
         webView = DragInterceptWebView(frame: panel.contentView!.bounds, configuration: config)
         webView.autoresizingMask = [.width, .height]
         webView.uiDelegate = self
@@ -1301,6 +1361,147 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         }
     }
 
+    @objc private func openNotificationSettings() {
+        let primary = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")
+        let fallback = URL(string: "x-apple.systempreferences:com.apple.preference.notifications")
+        if let primary, NSWorkspace.shared.open(primary) {
+            return
+        }
+        if let fallback {
+            NSWorkspace.shared.open(fallback)
+        }
+    }
+
+    @objc private func openOnboardingWizardAction() {
+        showPanel()
+        webView?.evaluateJavaScript("window.__openOnboardingWizard && window.__openOnboardingWizard();", completionHandler: nil)
+    }
+
+    private func appShortVersion() -> String {
+        return (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.5.0"
+    }
+
+    private func isSparkleAvailable() -> Bool {
+        #if SPARKLE_ENABLED
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    private func pushPermissionsStatusToWeb(reqId: String) {
+        let axTrusted = AXIsProcessTrusted()
+        let center = UNUserNotificationCenter.current()
+        center.getNotificationSettings { [weak self] settings in
+            guard let self else { return }
+            let notifStatus: String
+            switch settings.authorizationStatus {
+            case .authorized: notifStatus = "authorized"
+            case .provisional: notifStatus = "provisional"
+            case .denied: notifStatus = "denied"
+            case .notDetermined: notifStatus = "notDetermined"
+            @unknown default: notifStatus = "unknown"
+            }
+            let payload: [String: Any] = [
+                "ok": true,
+                "isNativeApp": true,
+                "accessibility": axTrusted,
+                "notifications": notifStatus,
+                "launchAtLogin": self.isLaunchAtLoginEnabled(),
+                "serverMode": self.serverMode,
+                "appVersion": self.appShortVersion(),
+                "sparkleEnabled": self.isSparkleAvailable(),
+                "autoCheckUpdates": self.autoCheckUpdatesEnabled,
+            ]
+            if !reqId.isEmpty {
+                self.sendNativeBridgeResult(callbackName: "__onNativePermissionsStatus", reqId: reqId, payload: payload)
+            } else {
+                DispatchQueue.main.async {
+                    guard let data = try? JSONSerialization.data(withJSONObject: payload),
+                          let jsonStr = String(data: data, encoding: .utf8) else { return }
+                    self.webView?.evaluateJavaScript("window.__onNativePermissionsStatus && window.__onNativePermissionsStatus('', \(jsonStr));", completionHandler: nil)
+                }
+            }
+        }
+    }
+
+    private func maybeAutoCheckForUpdates() {
+        guard autoCheckUpdatesEnabled else { return }
+        #if SPARKLE_ENABLED
+        return // Sparkle manages scheduled checks automatically
+        #else
+        let lastTs = UserDefaults.standard.double(forKey: "lastUpdateCheckEpoch")
+        let nowTs = Date().timeIntervalSince1970
+        if nowTs - lastTs < 86400 { return }
+        performFallbackUpdateCheck(interactive: false, reqId: "")
+        #endif
+    }
+
+    @objc private func checkForUpdatesAction() {
+        #if SPARKLE_ENABLED
+        if let controller = sparkleUpdaterController {
+            NSApp.activate(ignoringOtherApps: true)
+            controller.checkForUpdates(nil)
+            return
+        }
+        #endif
+        performFallbackUpdateCheck(interactive: true, reqId: "")
+    }
+
+    private func performFallbackUpdateCheck(interactive: Bool, reqId: String) {
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "lastUpdateCheckEpoch")
+        var comps = URLComponents(url: cooperationURL, resolvingAgainstBaseURL: false)
+        comps?.path = "/api/cooperation/updates/check"
+        comps?.query = nil
+        guard let url = comps?.url else { return }
+
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 10.0)
+        req.httpMethod = "GET"
+        URLSession.shared.dataTask(with: req) { [weak self] data, _, error in
+            guard let self else { return }
+            var result: [String: Any] = [
+                "ok": false,
+                "status": "offline",
+                "has_update": false,
+                "current_version": self.appShortVersion(),
+                "message": error?.localizedDescription ?? "无法连接本地服务检查更新",
+            ]
+            if let data,
+               let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                result = parsed
+            }
+            if !reqId.isEmpty {
+                self.sendNativeBridgeResult(callbackName: "__onNativeUpdateCheckResult", reqId: reqId, payload: result)
+            }
+            let hasUpdate = (result["has_update"] as? Bool) ?? false
+            let msg = (result["message"] as? String) ?? "检查更新完成"
+            let latestVer = (result["latest_version"] as? String) ?? ""
+            let dlUrlStr = (result["download_url"] as? String) ?? (result["releases_url"] as? String) ?? ""
+            let notes = (result["notes"] as? String) ?? ""
+
+            DispatchQueue.main.async {
+                if hasUpdate {
+                    NSApp.activate(ignoringOtherApps: true)
+                    let alert = NSAlert()
+                    alert.messageText = "发现新版本 v\(latestVer)"
+                    alert.informativeText = notes.isEmpty ? msg : "\(msg)\n\n\(notes)"
+                    alert.addButton(withTitle: "前往下载安装包")
+                    alert.addButton(withTitle: "稍后提醒")
+                    if alert.runModal() == .alertFirstButtonReturn, let u = URL(string: dlUrlStr) {
+                        NSWorkspace.shared.open(u)
+                    }
+                } else if interactive && reqId.isEmpty {
+                    NSApp.activate(ignoringOtherApps: true)
+                    let alert = NSAlert()
+                    alert.messageText = "检查更新"
+                    alert.informativeText = msg
+                    alert.addButton(withTitle: "好")
+                    alert.runModal()
+                }
+            }
+        }.resume()
+    }
+
     @objc private func quitApp() {
         NSApp.terminate(nil)
     }
@@ -1310,6 +1511,76 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         if message.name == "openAccessibilitySettings" {
             DispatchQueue.main.async { [weak self] in
                 self?.openAccessibilitySettings()
+            }
+            return
+        }
+
+        if message.name == "openNotificationSettings" {
+            DispatchQueue.main.async { [weak self] in
+                self?.openNotificationSettings()
+            }
+            return
+        }
+
+        if message.name == "getPermissionsStatus" {
+            let body = message.body as? [String: Any] ?? [:]
+            let reqId = body["reqId"] as? String ?? ""
+            pushPermissionsStatusToWeb(reqId: reqId)
+            return
+        }
+
+        if message.name == "requestNotificationPermission" {
+            let body = message.body as? [String: Any] ?? [:]
+            let reqId = body["reqId"] as? String ?? ""
+            UserDefaults.standard.set(true, forKey: "onboardingPromptedOnce")
+            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { [weak self] _, _ in
+                self?.pushPermissionsStatusToWeb(reqId: reqId)
+            }
+            return
+        }
+
+        if message.name == "checkForUpdates" {
+            let body = message.body as? [String: Any] ?? [:]
+            let reqId = body["reqId"] as? String ?? ""
+            if let auto = body["setAutoCheck"] as? Bool {
+                autoCheckUpdatesEnabled = auto
+                UserDefaults.standard.set(auto, forKey: "autoCheckUpdatesEnabled")
+                #if SPARKLE_ENABLED
+                sparkleUpdaterController?.updater.automaticallyChecksForUpdates = auto
+                #endif
+                return
+            }
+            #if SPARKLE_ENABLED
+            if let controller = sparkleUpdaterController {
+                DispatchQueue.main.async {
+                    NSApp.activate(ignoringOtherApps: true)
+                    controller.checkForUpdates(nil)
+                }
+                if !reqId.isEmpty {
+                    sendNativeBridgeResult(
+                        callbackName: "__onNativeUpdateCheckResult",
+                        reqId: reqId,
+                        payload: [
+                            "ok": true,
+                            "status": "sparkle_opened",
+                            "sparkle_enabled": true,
+                            "current_version": appShortVersion(),
+                            "message": "已唤起 Sparkle 2 原生更新窗口",
+                        ]
+                    )
+                }
+                return
+            }
+            #endif
+            performFallbackUpdateCheck(interactive: true, reqId: reqId)
+            return
+        }
+
+        if message.name == "openExternalUrl" {
+            let body = message.body as? [String: Any] ?? [:]
+            let raw = (body["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if let url = URL(string: raw), (url.scheme == "https" || url.scheme == "http") {
+                NSWorkspace.shared.open(url)
             }
             return
         }
