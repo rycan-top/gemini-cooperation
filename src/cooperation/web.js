@@ -2796,13 +2796,37 @@ flowchart LR
     <div class="settings-row">
       <div class="settings-row-info">
         <div class="settings-row-label">首次启动权限引导向导</div>
-        <div class="settings-row-desc">分步检查并一键跳转开启「辅助功能」与「系统通知」授权。</div>
+        <div class="settings-row-desc">分步检查「辅助功能」「额度 A/B 双通道」「系统通知与合规说明」。</div>
       </div>
       <div class="settings-row-actions">
         <button id="btnReopenOnboarding" class="btn xs" type="button">打开引导向导</button>
       </div>
     </div>
   </div>
+
+  <details class="settings-advanced-details" id="settingsQuotaChannelGuide">
+    <summary class="settings-advanced-summary">Gemini App 额度 A/B 双通道说明与合规使用提示</summary>
+    <div class="settings-advanced-body" style="display:flex;flex-direction:column;gap:10px;font-size:12px;line-height:1.6;">
+      <div>
+        <strong>自动切换优先级（A → B）</strong>：系统优先使用 <strong>通道 A（Chrome 扩展）</strong>，当通道 A 离线时自动回退至 <strong>通道 B（原生客户端最小化保活）</strong>，无需手动切换。
+      </div>
+      <div>
+        <strong>通道 A（推荐 · Chrome 扩展无感同步）</strong>：<br />
+        • 扩展目录：源码版为 <code>extensions/gemini-web-bridge</code>；DMG 安装版已内置于 <code>/Applications/Gemini Cooperation.app/Contents/Resources/extensions/gemini-web-bridge</code>
+        <button type="button" class="btn xs" data-copy-ext-path style="margin-left:6px;">复制路径</button><br />
+        • 加载步骤：Chrome 打开 <code>chrome://extensions/</code> → 开启右上角「开发者模式」→「加载已解压的扩展程序」选中上述目录 → 保持任意一个已登录 <code>gemini.google.com/app</code> 标签页即可。
+      </div>
+      <div>
+        <strong>通道 B（原生客户端只读保活）注意点</strong>：<br />
+        • 首次同步会自动打开 <code>Gemini.app</code> 的「设置 → 用量限额」并立即<strong>最小化到程序坞</strong>，随后每 2 分钟及每次回复结束时静默刷新；<br />
+        • 请保持 <code>Gemini.app</code> 运行、已授予「辅助功能」权限，且<strong>不要关闭最小化的用量窗口</strong>（若关闭，后台会按需重新静默打开）；<br />
+        • <strong>零注入 / 零 Hook</strong>：仅调用 macOS 官方无障碍只读 API，不修改客户端二进制/内存，也不抓包或盗用 Cookie。
+      </div>
+      <div style="padding:8px 10px;border-radius:8px;background:var(--surface-2);border:1px solid var(--border-subtle);">
+        <strong>合规与安全使用提示</strong>：本工具仅面向个人本地效率辅助，请按正常人工节奏使用队列发送；<strong>请勿用于</strong>多账号批量刷量、无人值守高频抓取或将个人订阅二次转售/中转给第三方。
+      </div>
+    </div>
+  </details>
 
   <details class="settings-advanced-details" id="settingsAdvancedDetails">
     <summary class="settings-advanced-summary">高级与数据维护（GitHub / Gitee 快照、JSON 备份、本地目录与历史导入）</summary>
@@ -2944,12 +2968,12 @@ flowchart LR
   </div>
 </dialog>
 
-<!-- FIRST-LAUNCH ONBOARDING WIZARD DIALOG (3 STEPS) -->
+<!-- FIRST-LAUNCH ONBOARDING WIZARD DIALOG (4 STEPS) -->
 <dialog id="onboardingDialog" aria-labelledby="onbDialogTitle">
   <div class="onb-header">
     <div>
       <h3 id="onbDialogTitle" style="margin:0;">欢迎使用 Gemini Cooperation</h3>
-      <p class="onb-subtitle">3 步完成初始配置，让桌面浮窗、快捷键与提醒开箱即用</p>
+      <p class="onb-subtitle">4 步完成初始配置，了解权限、额度双通道与安全规范</p>
     </div>
     <button type="button" id="btnOnbSkipTop" class="btn xs">稍后配置</button>
   </div>
@@ -2965,7 +2989,11 @@ flowchart LR
     </button>
     <button type="button" class="onb-step-pill" data-onb-step="3" role="tab">
       <span class="onb-step-num"><span>3</span></span>
-      <span>系统通知</span>
+      <span>额度通道</span>
+    </button>
+    <button type="button" class="onb-step-pill" data-onb-step="4" role="tab">
+      <span class="onb-step-num"><span>4</span></span>
+      <span>通知与合规</span>
     </button>
   </div>
 
@@ -3008,8 +3036,39 @@ flowchart LR
     </div>
   </div>
 
-  <!-- Step 3: System Notifications & Update Preference -->
+  <!-- Step 3: Gemini App Quota Channel A/B Guide -->
   <div class="onb-panel" data-onb-panel="3">
+    <div class="onb-card">
+      <div class="onb-card-row">
+        <span class="onb-card-title">Gemini App 额度 A/B 双通道（自动优先级：A → B）</span>
+        <span class="onb-perm-badge ok"><span class="ink-dot ok"></span><span>自动切换</span></span>
+      </div>
+      <div class="onb-card-desc">系统优先采用 <strong>通道 A（Chrome 扩展）</strong>，通道 A 离线时自动回退至 <strong>通道 B（原生客户端最小化保活）</strong>，无需手动切换。</div>
+    </div>
+    <div class="onb-card">
+      <div class="onb-card-row">
+        <span class="onb-card-title">通道 A（推荐 · Chrome 扩展无感同步）</span>
+        <button type="button" class="btn xs" data-copy-ext-path>复制扩展路径</button>
+      </div>
+      <div class="onb-card-desc">
+        1. Chrome 打开 <code>chrome://extensions/</code> 并开启右上角「开发者模式」；<br />
+        2. 点击「加载已解压的扩展程序」，选择：<br />
+        <code>/Applications/Gemini Cooperation.app/Contents/Resources/extensions/gemini-web-bridge</code>（源码运行则选项目内 <code>extensions/gemini-web-bridge</code>）；<br />
+        3. 保持任意一个已登录 <code>gemini.google.com/app</code> 标签页即可自动同步。
+      </div>
+    </div>
+    <div class="onb-card">
+      <div class="onb-card-title">通道 B（原生客户端后台只读）注意点</div>
+      <div class="onb-card-desc">
+        • <strong>最小化保活</strong>：首次读取会自动打开 <code>Gemini.app</code> 的「设置 → 用量限额」并立即最小化到程序坞，之后每 2 分钟及回复完成后静默更新；<br />
+        • <strong>使用注意</strong>：需保持 <code>Gemini.app</code> 运行且开启辅助功能权限，请保留最小化的用量窗口（若手动关闭，后台将按需静默重建）；<br />
+        • <strong>零注入安全</strong>：纯 macOS 无障碍只读读取，不修改二进制/内存，也不抓包或盗用 Cookie。
+      </div>
+    </div>
+  </div>
+
+  <!-- Step 4: System Notifications, Update Preference & Compliance -->
+  <div class="onb-panel" data-onb-panel="4">
     <div class="onb-card">
       <div class="onb-card-row">
         <span class="onb-card-title">系统通知权限</span>
@@ -3032,6 +3091,12 @@ flowchart LR
           <input id="chkOnbAutoUpdate" type="checkbox" checked />
           <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
         </label>
+      </div>
+    </div>
+    <div class="onb-card">
+      <div class="onb-card-title">合规与安全使用提示</div>
+      <div class="onb-card-desc">
+        本工具仅用于<strong>个人本地效率辅助</strong>（提示词队列、会话归档与额度观测）。请按正常人工节奏使用，<strong>切勿用于</strong>多账号批量刷量、无人值守高频并发抓取或将个人订阅账号二次转售/中转给第三方；所有本地数据仅保存在 <code>~/.gemini-cooperation/</code>，绝不上传第三方服务器。
       </div>
     </div>
   </div>
@@ -6138,7 +6203,7 @@ flowchart LR
     if (qView && qView.classList.contains("active") && !document.hidden) {
       refreshDispatchStatusIndicator();
     }
-  }, 2500);
+  }, 5000);
 
   function callNativePasteGlobal(opts) {
     return new Promise((resolve) => {
@@ -7465,7 +7530,8 @@ flowchart LR
   }
 
   function setOnboardingStep(step) {
-    onbCurrentStep = Math.max(1, Math.min(3, Number(step) || 1));
+    const MAX_ONB_STEP = 4;
+    onbCurrentStep = Math.max(1, Math.min(MAX_ONB_STEP, Number(step) || 1));
     document.querySelectorAll(".onb-step-pill").forEach((pill) => {
       const s = Number(pill.dataset.onbStep);
       pill.classList.toggle("active", s === onbCurrentStep);
@@ -7479,9 +7545,21 @@ flowchart LR
     const nextBtn = document.getElementById("btnOnbNext");
     const finBtn = document.getElementById("btnOnbFinish");
     if (prevBtn) prevBtn.style.visibility = onbCurrentStep > 1 ? "visible" : "hidden";
-    if (nextBtn) nextBtn.style.display = onbCurrentStep < 3 ? "" : "none";
-    if (finBtn) finBtn.style.display = onbCurrentStep === 3 ? "" : "none";
+    if (nextBtn) nextBtn.style.display = onbCurrentStep < MAX_ONB_STEP ? "" : "none";
+    if (finBtn) finBtn.style.display = onbCurrentStep === MAX_ONB_STEP ? "" : "none";
   }
+
+  document.querySelectorAll("[data-copy-ext-path]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const extPath = "/Applications/Gemini Cooperation.app/Contents/Resources/extensions/gemini-web-bridge";
+      try {
+        await navigator.clipboard.writeText(extPath);
+        toast("已复制 Chrome 扩展目录路径（DMG 安装版），可直接粘贴到访达前往文件夹 ⌘⇧G");
+      } catch {
+        toast("扩展路径：" + extPath);
+      }
+    });
+  });
 
   function openOnboardingWizard(step = 1) {
     const dlg = document.getElementById("onboardingDialog");
@@ -9605,18 +9683,18 @@ flowchart LR
   document.querySelector('.tab-btn[data-tab="conversations"]')?.addEventListener("click", () => {
     getDispatchBusyState({ includeSidebar: true }).catch(() => {});
   });
-  // Auto-refresh Quota dashboard every 5s while visible (strictly silent, zero popups)
+  // Auto-refresh Quota dashboard every 30s while visible (SSE pushes instant updates; strictly silent, zero popups)
   setInterval(() => {
     if (!document.hidden && document.getElementById("view-quota")?.classList.contains("active")) {
       refreshQuotaPill(false);
       window.__COOPERATION_NEWS__?.refreshQuotaResetBanner?.(false)?.catch?.(() => {});
     }
-  }, 5000);
+  }, 30000);
   setInterval(() => {
     if (!document.hidden) {
       getDispatchBusyState({ includeSidebar: true }).catch(() => {});
     }
-  }, 20000);
+  }, 60000);
 })();
 </script>
 <script src="/cooperation/hud/hud.js"></script>

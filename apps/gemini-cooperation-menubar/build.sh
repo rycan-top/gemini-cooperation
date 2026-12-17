@@ -239,6 +239,10 @@ if [[ -d "${REPO_ROOT}/bin" ]]; then
   rsync -a --exclude='.DS_Store' "${REPO_ROOT}/bin/" "${SERVER_RES_DIR}/bin/"
   chmod +x "${SERVER_RES_DIR}/bin/"* 2>/dev/null || true
 fi
+if [[ -d "${REPO_ROOT}/extensions/gemini-web-bridge" ]]; then
+  mkdir -p "${RESOURCES_DIR}/extensions"
+  rsync -a --exclude='.DS_Store' "${REPO_ROOT}/extensions/gemini-web-bridge/" "${RESOURCES_DIR}/extensions/gemini-web-bridge/"
+fi
 if [[ -d "${REPO_ROOT}/node_modules" ]]; then
   rsync -a --exclude='.DS_Store' --exclude='.cache' "${REPO_ROOT}/node_modules/" "${SERVER_RES_DIR}/node_modules/"
   # Prune non-runtime bloat (.d.ts, source maps, docs, tests, unused CJS build of ESM-only SDK)

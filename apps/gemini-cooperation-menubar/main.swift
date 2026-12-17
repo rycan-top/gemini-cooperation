@@ -1130,11 +1130,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                 _ = self.collectVisibleSidebarConversationButtons(win)
             }
         }
-        monitorTimer = Timer.scheduledTimer(withTimeInterval: 4.0, repeats: true) { [weak self] _ in
+        monitorTimer = Timer.scheduledTimer(withTimeInterval: 6.0, repeats: true) { [weak self] _ in
             self?.pollGeminiReplyCompletion()
         }
         quotaPassiveTimer?.invalidate()
-        quotaPassiveTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
+        quotaPassiveTimer = Timer.scheduledTimer(withTimeInterval: 30.0, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.monitorQueue.async {
                 self.maybePassiveReadGeminiQuota()
@@ -2855,7 +2855,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             let (el, depth) = stack.removeLast()
             visited += 1
             let role = axStringAttr(el, kAXRoleAttribute as String)
-            if role == (kAXOutlineRole as String) { continue }
+            if role == (kAXOutlineRole as String) || role == (kAXTableRole as String) || role == (kAXListRole as String) || role == "AXWebArea" { continue }
 
             if role == (kAXButtonRole as String) || role == "AXCheckBox" {
                 let enabled = axBoolAttr(el, kAXEnabledAttribute as String, defaultValue: true)
@@ -4299,7 +4299,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     /// or silently bootstraps & minimizes it once in background without stealing focus, then refreshes every 15s!
     private func maybePassiveReadGeminiQuota() {
         let now = Date().timeIntervalSince1970
-        if now - lastPassiveQuotaCheckTime < 4.5 { return }
+        if now - lastPassiveQuotaCheckTime < 25.0 { return }
         lastPassiveQuotaCheckTime = now
         sidebarCacheLock.lock()
         let userBusy = activeUserActionCount > 0
@@ -4311,7 +4311,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         }
         let appEl = AXUIElementCreateApplication(geminiApp.processIdentifier)
         var foundWin = findGeminiSettingsWindow(appEl)
-        if foundWin == nil && (now - lastSilentSettingsBootstrapTime >= 45.0) {
+        if foundWin == nil && (now - lastSilentSettingsBootstrapTime >= 300.0) {
             lastSilentSettingsBootstrapTime = now
             foundWin = bootstrapBackgroundSettingsUsageWindow(appEl)
         }
@@ -4325,7 +4325,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         }
 
         var payload: [String: Any]? = nil
-        let shouldAutoRefresh = pendingQuotaRefreshAfterReply || (now - lastPassiveQuotaRefreshClickTime >= 15.0)
+        let shouldAutoRefresh = pendingQuotaRefreshAfterReply || (now - lastPassiveQuotaRefreshClickTime >= 120.0)
         if shouldAutoRefresh {
             lastPassiveQuotaRefreshClickTime = now
             pendingQuotaRefreshAfterReply = false
@@ -5146,14 +5146,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
 
         var rows: [AXUIElement] = []
         var rowsRef: CFTypeRef?
-        if AXUIElementCopyAttributeValue(outline, kAXRowsAttribute as CFString, &rowsRef) == .success,
+        // IMPORTANT: prefer kAXVisibleRowsAttribute so macOS does NOT instantiate offscreen NSTableView rows & trigger AutoLayout CPU spikes in Gemini.app!
+        if AXUIElementCopyAttributeValue(outline, kAXVisibleRowsAttribute as CFString, &rowsRef) == .success,
+           let rArr = rowsRef as? [AXUIElement], !rArr.isEmpty {
+            rows = Array(rArr.prefix(32))
+        } else if AXUIElementCopyAttributeValue(outline, kAXRowsAttribute as CFString, &rowsRef) == .success,
            let rArr = rowsRef as? [AXUIElement] {
-            rows = rArr
+            rows = Array(rArr.prefix(32))
         } else {
             var chRef: CFTypeRef?
             if AXUIElementCopyAttributeValue(outline, kAXChildrenAttribute as CFString, &chRef) == .success,
                let cArr = chRef as? [AXUIElement] {
-                rows = cArr
+                rows = Array(cArr.prefix(32))
             }
         }
 

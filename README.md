@@ -32,7 +32,7 @@ curl -fsSL https://raw.githubusercontent.com/rycan-top/gemini-cooperation/main/s
 
 ## 核心功能
 
-- **独立 macOS 桌面 App（双击即用）**：内嵌完整协作引擎，自动托管本地后台进程，支持菜单栏常驻 / Dock 图标双形态切换、原生登录项开机自启、**3 步首次启动权限引导向导**与全局快捷键（`⌘⇧G` 呼出浮窗、`⌘⇧R` 引用追问、`⌘⇧E` 报错送修、`⌘⇧S` 区域截图提问）。
+- **独立 macOS 桌面 App（双击即用）**：内嵌完整协作引擎，自动托管本地后台进程，支持菜单栏常驻 / Dock 图标双形态切换、原生登录项开机自启、**4 步首次启动引导向导**与全局快捷键（`⌘⇧G` 呼出浮窗、`⌘⇧R` 引用追问、`⌘⇧E` 报错送修、`⌘⇧S` 区域截图提问）。
 - **应用内自动更新（Sparkle 2 / Appcast）**：内置更新检查器并支持条件编译接入 Sparkle 2 原生框架，配合 GitHub Releases `appcast.xml` 实现每日静默检测与一键升级。
 - **双美学风格 & 四态主题**：顶栏一键切换「宋代美学 / 水墨风」，设置内自由切换浅色 / 深色与背景意境画卷（宋代月洞框景 / 墨韵双态山水画卷）。
 - **多平台额度监控 & 精细化用量告警（额度 Tab）**：
@@ -68,7 +68,7 @@ curl -fsSL https://raw.githubusercontent.com/rycan-top/gemini-cooperation/main/s
    - *平台说明*：Releases 预编译 `.dmg` 默认面向 **Apple Silicon（M 系列芯片）+ macOS 13+**；Intel Mac 用户请使用上方源码命令 `npm run install:app` 本地构建。
    - 右键菜单栏图标可直接切换「在 Dock 中显示图标」「开机自动启动」「纯协作模式 / 完整协作 + Mac MCP 模式」。
 3. **首次启动权限引导向导（Onboarding）**：
-   - 首次打开 `Gemini Cooperation.app` 会弹出 **3 步引导向导**（概览 → 辅助功能 → 系统通知），提供一键跳转开启「辅助功能」与「系统通知」授权并在返回窗口时自动刷新状态；后续也可从「设置 → 应用更新与引导」或菜单栏 **「首次启动向导…」** 重新打开。
+   - 首次打开 `Gemini Cooperation.app` 会弹出 **4 步引导向导**（概览 → 辅助功能 → 额度通道 A/B 说明 → 系统通知与合规提示），提供一键跳转开启「辅助功能」与「系统通知」授权、一键复制 Chrome 扩展目录路径并在返回窗口时自动刷新状态；后续也可从「设置 → 应用更新与引导」或菜单栏 **「首次启动向导…」** 重新打开。
    - **（开发者提示）**：若需频繁自行重新编译源码，建议在「钥匙串访问」创建并始终信任自签名代码签名证书，然后通过 `COOPERATION_SIGN_IDENTITY="你的证书名称" npm run install:app` 构建，重编译后无需重新授予辅助功能权限。
 4. **正式发布、Developer ID 公证与 Sparkle 2 自动更新**：
    - 本仓库已内置 Hardened Runtime 权限配置（`entitlements.plist` / `entitlements-node.plist`）、`xcrun notarytool` 公证装订脚本、`scripts/generate-appcast.mjs` 与 GitHub Actions 自动构建发布工作流（`.github/workflows/release.yml`）。
@@ -103,11 +103,19 @@ bash scripts/setup.sh
    - **远程网络前置**：若需通过网页版 `gemini.google.com` 或外部网络访问本机 MCP，**必须先配置公网 HTTPS 域名 / 隧道**（ngrok 固定域名 / Cloudflare Tunnel / Tailscale Funnel），并以双端口 OAuth 模式运行（`:3847` 对外 MCP，`:3848` 本机协作面板物理隔离绝不暴露公网）。
 3. 确认开启后，顶部标签栏即显示 **`MCP`** 标签页，可一键启停公网隧道、审批 6 位本地 PIN 写操作及查看实时工具审计日志。
 
-### 2. 安装 Chrome 扩展（可选 · 网页额度无感同步）
+### 2. Gemini App 额度 A/B 双通道说明（优先级、扩展路径与 B 方案注意点）
 
-1. 打开 Chrome 地址栏输入 `chrome://extensions/`，开启右上角 **「开发者模式」**；
-2. 点击 **「加载已解压的扩展程序」**，选择本项目的 `extensions/gemini-web-bridge` 目录；
-3. 保持一个已登录的 `https://gemini.google.com/app` 标签页即可自动同步。
+系统内置 **A → B 自动回退双通道**，无需手动切换：优先读取通道 A（Chrome 扩展），通道 A 离线时自动切至通道 B（原生客户端最小化保活）。
+
+- **通道 A（推荐 · Chrome 扩展无感同步）**：
+  - **扩展目录位置**：
+    - 通过 `.dmg` / 一键脚本安装：`/Applications/Gemini Cooperation.app/Contents/Resources/extensions/gemini-web-bridge`（可在引导页或设置中一键复制）
+    - 通过 `git clone` 源码运行：项目根目录下的 `extensions/gemini-web-bridge`
+  - **加载方法**：打开 Chrome 访问 `chrome://extensions/` → 开启右上角 **「开发者模式」** → 点击 **「加载已解压的扩展程序」** 并选中上述目录 → 保持任意一个已登录 `https://gemini.google.com/app` 标签页即可自动同步。
+- **通道 B（原生客户端后台只读）及注意点**：
+  - **工作机制**：首次同步时通过 macOS 无障碍 API 自动打开 `Gemini.app` 的「设置 → 用量限额」窗口，读取后立即**最小化到程序坞**后台保活，后续每 2 分钟及每次回复完成时静默刷新（手动点刷新立即生效）。
+  - **注意事项**：需保持 `Gemini.app` 处于运行状态并已授予「辅助功能」权限；建议保留最小化的「用量限额」窗口（若手动关闭，后台会按需重新静默打开并最小化）。
+  - **零注入安全说明**：通道 B 仅调用 macOS 系统公开的无障碍只读接口，**不注入代码、不修改 `Gemini.app` 二进制或内存、不拦截网络包、也不读取或盗用 Cookie**。
 
 ### 3. 外部账号与 API 配置（可选）
 
@@ -128,6 +136,12 @@ bash scripts/setup.sh
 - **防跨站请求保护**：所有协作写接口同时校验 `isLoopback ∧ validOrigin ∧ X-Cooperation-Token`（动态内存随机令牌）。
 - **双端口物理隔离**：开启公网隧道时，协作 UI 与审计面板仅绑定 `127.0.0.1:3848`，与公网 MCP 端口彻底隔离。
 - **Secret Shield 脱敏**：MCP 工具输出层自动掩码常见私钥块与 API Key 前缀，防止凭据意外泄漏。
+
+### 合规与安全使用提示
+
+- 本项目定位为**个人本地效率辅助工具**（提示词管理、本地会话归档、官方界面只读额度观测与人工队列编排），遵循 Google 服务条款中关于个人合理使用的边界；
+- **请勿将本项目用于**：多账号矩阵批量刷量、无人值守高频并发循环请求、自动化绕过平台限流，或将个人订阅账号二次封装转售/中转给第三方；
+- 队列发送请按正常人工问答节奏使用，所有本地状态与数据仅保存在 `~/.gemini-cooperation/`，绝不上传任何第三方服务器。
 
 ---
 
