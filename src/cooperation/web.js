@@ -3827,15 +3827,63 @@ flowchart LR
     return data;
   }
 
-  async function loadState() {
-    state = await api("/api/cooperation/state");
-    renderPrompts();
-    renderFolderTree();
-    renderConversations();
-    renderQueueTargetSelect();
-    renderQueue();
-    renderExportSelect();
-    updateFolderDatalist();
+  let _loadStateInFlight = null;
+  let _loadStateQueued = false;
+  let _sseChangeTimer = null;
+
+  async function loadQueueOnly() {
+    try {
+      const res = await api("/api/cooperation/queue");
+      if (Array.isArray(res?.items)) {
+        state.queue = res.items;
+        renderQueue();
+      }
+    } catch {}
+  }
+
+  async function loadState({ queueOnly = false } = {}) {
+    if (queueOnly) {
+      await loadQueueOnly();
+      return;
+    }
+    if (_loadStateInFlight) {
+      _loadStateQueued = true;
+      return _loadStateInFlight;
+    }
+    _loadStateInFlight = (async () => {
+      try {
+        state = await api("/api/cooperation/state");
+        const activeTabEl = document.querySelector(".view.active");
+        const activeId = activeTabEl ? activeTabEl.id : "";
+        // Render the visible tab immediately so typing stays 60fps; defer hidden tabs out of the current frame
+        if (activeId === "view-queue") {
+          renderQueue();
+          renderQueueTargetSelect();
+          setTimeout(() => {
+            renderPrompts();
+            renderFolderTree();
+            renderConversations();
+            renderExportSelect();
+            updateFolderDatalist();
+          }, 0);
+        } else {
+          renderPrompts();
+          renderFolderTree();
+          renderConversations();
+          renderQueueTargetSelect();
+          renderQueue();
+          renderExportSelect();
+          updateFolderDatalist();
+        }
+      } finally {
+        _loadStateInFlight = null;
+        if (_loadStateQueued) {
+          _loadStateQueued = false;
+          setTimeout(() => { loadState().catch(() => {}); }, 80);
+        }
+      }
+    })();
+    return _loadStateInFlight;
   }
 
   // Tabs
@@ -5443,8 +5491,24 @@ flowchart LR
     renderComposerCmdPopover();
   }
 
-  queueInputEl.addEventListener("input", () => {
-    updateComposerCmdAutocomplete();
+  let _composerInputRaf = 0;
+  queueInputEl.addEventListener("input", (e) => {
+    // Never block Chinese/Japanese IME composition keystrokes
+    if (e && e.isComposing) return;
+    // Ultra-fast path: when popover is closed and text has neither / nor @, skip autocomplete completely
+    const val = queueInputEl.value || "";
+    if (!composerCmdState.open && !val.includes("@") && !val.trimStart().startsWith("/")) return;
+    if (_composerInputRaf) cancelAnimationFrame(_composerInputRaf);
+    _composerInputRaf = requestAnimationFrame(() => {
+      _composerInputRaf = 0;
+      updateComposerCmdAutocomplete();
+    });
+  });
+  queueInputEl.addEventListener("compositionend", () => {
+    const val = queueInputEl.value || "";
+    if (composerCmdState.open || val.includes("@") || val.trimStart().startsWith("/")) {
+      updateComposerCmdAutocomplete();
+    }
   });
   queueInputEl.addEventListener("blur", () => {
     setTimeout(() => {
@@ -5993,6 +6057,7 @@ flowchart LR
     return { badges, displayText: cleaned, firstLine: firstLine.slice(0, 120) };
   }
 
+  let _lastQueueRenderSig = "";
   function renderQueue(forceRender = false) {
     const items = state.queue || [];
     const activeCount = items.filter((x) => x.status === "pending" || x.status === "in_progress").length;
@@ -6007,6 +6072,21 @@ flowchart LR
       editingQueueItemId = null;
       editingQueueDraft = null;
     }
+
+    // Fast signature diff: skip full DOM rebuild when queue & session badges haven't changed
+    const openSig = [...openGeminiSessions.entries()]
+      .map(([k, v]) => k + ":" + (v?.awaiting_approval ? "A" : v?.busy ? "B" : "I"))
+      .join(",");
+    const renderSig = [
+      editingQueueItemId || "",
+      currentGeminiSession?.key || "",
+      openSig,
+      items.map((x) => x.id + "|" + x.status + "|" + (x.sort_order ?? "") + "|" + (x.updated_at || "") + "|" + (x.image_count || 0) + "|" + (x.session_key || "") + "|" + (x.content || "").length).join(";"),
+    ].join("#");
+    if (!forceRender && renderSig === _lastQueueRenderSig) {
+      return;
+    }
+    _lastQueueRenderSig = renderSig;
 
     if (!items.length) {
       container.innerHTML = '<div class="empty">空闲 · 忙时自动按会话排队</div>';
@@ -6628,7 +6708,7 @@ flowchart LR
               ? (sessLabel + "已自动发送下一条（本会话剩余 " + remaining + " 条）")
               : (sessLabel + "已自动发送本会话最后一条排队消息"),
           );
-          await loadState();
+          await loadQueueOnly();
           await refreshDispatchStatusIndicator();
           break;
         } else if (res && res.target_busy) {
@@ -10392,9 +10472,16 @@ flowchart LR
       sseHadConnectedOnce = true;
       sseWasDisconnected = false;
     };
-    es.addEventListener("change", () => {
-      loadState();
-      syncMcpFeatureSetting();
+    es.addEventListener("change", (e) => {
+      let entity = "";
+      try { entity = JSON.parse(e?.data || "{}")?.entity || ""; } catch {}
+      const queueOnly = entity === "queue";
+      if (_sseChangeTimer) clearTimeout(_sseChangeTimer);
+      _sseChangeTimer = setTimeout(() => {
+        _sseChangeTimer = null;
+        loadState({ queueOnly }).catch(() => {});
+        if (!queueOnly) syncMcpFeatureSetting();
+      }, 120);
     });
     es.addEventListener("quota_updated", () => {
       refreshQuotaPill(false);
