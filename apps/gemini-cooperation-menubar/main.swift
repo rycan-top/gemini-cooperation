@@ -2690,9 +2690,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                                                 ])
                                             } else {
                                                 let stCheck = self.inspectComposerInWindow(win)
-                                                if stCheck.busy {
+                                                if stCheck.busy && !stCheck.awaitingApproval && pressErr == .success {
+                                                    // We already verified Gemini was IDLE before AXPress(send_button).
+                                                    // Transitioning to busy (generating) right after pressErr=0 proves the message WAS submitted
+                                                    // even if SwiftUI's AXTextArea value attribute lags behind clearing.
                                                     _ = AXUIElementSetAttributeValue(composer, kAXValueAttribute as CFString, "" as CFTypeRef)
-                                                    self.logPaste("reqId=\(reqId) directAX NOT_SUBMITTED (busy after press), rolled back text")
+                                                    self.recordNativeSendSuccess(actualKey)
+                                                    let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - pasteStartTs) * 1000)
+                                                    self.logPaste("sent ok directAX=true confirmedByBusy=true pressErr=\(pressErr.rawValue) textLen=\(text.count) elapsedMs=\(elapsedMs)")
+                                                    finishPaste([
+                                                        "ok": true,
+                                                        "copied": false,
+                                                        "pasted": true,
+                                                        "auto_sent": true,
+                                                        "elapsed_ms": elapsedMs,
+                                                        "waited_upload_ms": 0,
+                                                        "image_count": 0,
+                                                        "session_key": actualKey,
+                                                        "session_title": actualTitle,
+                                                    ])
+                                                } else if stCheck.busy {
+                                                    _ = AXUIElementSetAttributeValue(composer, kAXValueAttribute as CFString, "" as CFTypeRef)
+                                                    self.logPaste("reqId=\(reqId) directAX NOT_SUBMITTED (busy/approval after pressErr=\(pressErr.rawValue)), rolled back text")
                                                     finishPaste([
                                                         "ok": true,
                                                         "copied": false,
@@ -2701,7 +2720,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                                                         "target_busy": true,
                                                         "session_key": actualKey,
                                                         "session_title": actualTitle,
-                                                        "hint": "Gemini 刚开始回复，消息已安全退回队列等待本轮回复完成后单独发送",
+                                                        "hint": "Gemini 当前正忙或等待确认，消息已退回队列等待",
                                                     ])
                                                 } else {
                                                     self.logPaste("reqId=\(reqId) directAX AXPress did not clear composer (pressErr=\(pressErr.rawValue)), activating + Return")
