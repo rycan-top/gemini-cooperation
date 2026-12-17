@@ -5675,8 +5675,8 @@ flowchart LR
     if (syncedConvs.length) {
       html += '<optgroup label="已同步会话">' + syncedConvs.slice(0, 50).map((c) => {
         const val = "conv:" + c.id;
-        return '<option value="' + esc(val) + '" data-key="' + esc(c.session_key || "") + '" data-title="' + esc(c.title) + '" data-conv-id="' + esc(c.gemini_conv_id || "") + '">' +
-          esc(c.title) + (c.gemini_conv_id ? " ✓" : "") + '</option>';
+        return '<option value="' + esc(val) + '" data-key="' + esc(c.session_key || "") + '" data-title="' + esc(c.title) + '" data-conv-id="' + esc(c.gemini_conv_id || "") + '"' + (c.gemini_conv_id ? ' data-badge="已同步"' : '') + '>' +
+          esc(c.title) + '</option>';
       }).join("") + '</optgroup>';
     }
     html += '<option value="new">+ 新建独立 Gemini 会话</option>';

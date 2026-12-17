@@ -1561,6 +1561,7 @@
 
     clearAllLocalDrafts();
     bindQueueInputEnhancements();
+    initCustomSelectSystem();
     refreshWorkspaceBar();
     loadInitialControlAndTools();
     if (window.__COOPERATION_HUD__) {
@@ -1576,6 +1577,415 @@
         renderBottomBar();
       }
     }, 15000);
+  }
+
+  // ===== 9. UNIFIED CUSTOM SELECT (REPLACES ALL NATIVE <select> WITH PORTAL + AUTO-FLIP + SCROLL) =====
+  function initCustomSelectSystem() {
+    if (window.__COOPERATION_CUSTOM_SELECT_INIT__) return;
+    window.__COOPERATION_CUSTOM_SELECT_INIT__ = true;
+
+    const MAX_POPOVER_HEIGHT = 240;
+    const VIEWPORT_MARGIN = 12;
+    const POPOVER_GAP = 6;
+    const CHEVRON_SVG =
+      '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>';
+
+    const nativeValueDesc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value");
+    const nativeSelectedIndexDesc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "selectedIndex");
+
+    const enhancedMap = new WeakMap();
+    let activeCtx = null; // { sel, trigger, popover, optionEls, activeIdx }
+
+    function closeActivePopover({ restoreFocus = false } = {}) {
+      if (!activeCtx) return;
+      const { sel, trigger, popover } = activeCtx;
+      activeCtx = null;
+      trigger.setAttribute("aria-expanded", "false");
+      popover.remove();
+      sel.dispatchEvent(new Event("blur", { bubbles: false }));
+      if (restoreFocus && trigger.isConnected) {
+        trigger.focus();
+      }
+    }
+
+    function positionActivePopover() {
+      if (!activeCtx) return;
+      const { trigger, popover } = activeCtx;
+      if (!trigger.isConnected) {
+        closeActivePopover();
+        return;
+      }
+      const rect = trigger.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) {
+        closeActivePopover();
+        return;
+      }
+      const spaceBelow = window.innerHeight - rect.bottom - VIEWPORT_MARGIN;
+      const spaceAbove = rect.top - VIEWPORT_MARGIN;
+      const openUpward = spaceBelow < Math.min(MAX_POPOVER_HEIGHT, 180) && spaceAbove > spaceBelow;
+      const availableHeight = openUpward ? spaceAbove - POPOVER_GAP : spaceBelow - POPOVER_GAP;
+      const finalMaxHeight = Math.max(120, Math.min(MAX_POPOVER_HEIGHT, availableHeight));
+      const width = Math.min(Math.max(rect.width, 190), 360, window.innerWidth - VIEWPORT_MARGIN * 2);
+      const left = Math.min(Math.max(rect.left, VIEWPORT_MARGIN), window.innerWidth - width - VIEWPORT_MARGIN);
+
+      popover.style.left = Math.round(left) + "px";
+      popover.style.width = Math.round(width) + "px";
+      popover.style.maxHeight = Math.round(finalMaxHeight) + "px";
+      if (openUpward) {
+        popover.style.top = "";
+        popover.style.bottom = Math.round(window.innerHeight - rect.top + POPOVER_GAP) + "px";
+      } else {
+        popover.style.bottom = "";
+        popover.style.top = Math.round(rect.bottom + POPOVER_GAP) + "px";
+      }
+    }
+
+    function syncTriggerFromSelect(sel) {
+      const ctx = enhancedMap.get(sel);
+      if (!ctx) return;
+      const { trigger, labelEl } = ctx;
+
+      // Sync visibility with native select inline display/hidden
+      const isHidden = sel.hidden || sel.style.display === "none";
+      trigger.style.display = isHidden ? "none" : "";
+      if (isHidden && activeCtx && activeCtx.sel === sel) {
+        closeActivePopover();
+      }
+
+      // Sync disabled & accessibility attributes
+      trigger.disabled = Boolean(sel.disabled);
+      const ariaLbl = sel.getAttribute("aria-label");
+      if (ariaLbl) trigger.setAttribute("aria-label", ariaLbl);
+
+      // Sync sizing / typography inline hints if present
+      if (sel.style.maxWidth) trigger.style.maxWidth = sel.style.maxWidth;
+      if (sel.style.width) trigger.style.width = sel.style.width;
+      if (sel.style.fontSize) trigger.style.fontSize = sel.style.fontSize;
+      if (sel.style.padding) trigger.style.padding = sel.style.padding;
+
+      // Sync selected option label
+      const selectedOpt = sel.selectedOptions?.[0] || sel.options?.[sel.selectedIndex] || sel.options?.[0] || null;
+      const text = selectedOpt ? String(selectedOpt.textContent || "").trim() : "请选择";
+      labelEl.textContent = text || "请选择";
+      trigger.title = text || sel.title || "";
+    }
+
+    function buildPopoverOptions(sel, popover) {
+      popover.innerHTML = "";
+      const optionEls = [];
+      const currentVal = sel.value;
+
+      const appendOption = (opt) => {
+        const rawText = String(opt.textContent || "").trim();
+        const badge = opt.dataset?.badge || "";
+        const isSelected = opt.value === currentVal && !opt.disabled;
+
+        const row = document.createElement("div");
+        row.className = "app-select-option";
+        row.setAttribute("role", "option");
+        row.setAttribute("aria-selected", isSelected ? "true" : "false");
+        if (opt.disabled) row.setAttribute("aria-disabled", "true");
+        row.dataset.value = opt.value;
+        row.title = badge ? (rawText + " (" + badge + ")") : rawText;
+
+        const textSpan = document.createElement("span");
+        textSpan.className = "app-select-option-text";
+        textSpan.textContent = rawText;
+        row.appendChild(textSpan);
+
+        const rightSlot = document.createElement("span");
+        rightSlot.className = "app-select-option-right";
+        if (badge) {
+          const badgeEl = document.createElement("span");
+          badgeEl.className = "app-select-option-badge";
+          badgeEl.textContent = badge;
+          rightSlot.appendChild(badgeEl);
+        }
+        const checkEl = document.createElement("span");
+        checkEl.className = "app-select-option-check";
+        checkEl.setAttribute("aria-hidden", "true");
+        checkEl.textContent = isSelected ? "✓" : "";
+        rightSlot.appendChild(checkEl);
+        row.appendChild(rightSlot);
+
+        row.addEventListener("mouseenter", () => {
+          if (opt.disabled || !activeCtx) return;
+          setActiveOptionIndex(optionEls.indexOf(row));
+        });
+        row.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (opt.disabled) return;
+          selectOptionValue(sel, opt.value);
+        });
+
+        popover.appendChild(row);
+        if (!opt.disabled) optionEls.push(row);
+      };
+
+      const children = Array.from(sel.children || []);
+      if (!children.length) {
+        const empty = document.createElement("div");
+        empty.className = "app-select-empty";
+        empty.textContent = "暂无可选项";
+        popover.appendChild(empty);
+        return optionEls;
+      }
+
+      for (const child of children) {
+        if (child.tagName === "OPTGROUP") {
+          const grpOpts = Array.from(child.children || []).filter((c) => c.tagName === "OPTION");
+          if (!grpOpts.length) continue;
+          const grpLbl = document.createElement("div");
+          grpLbl.className = "app-select-group-label";
+          grpLbl.textContent = child.label || "";
+          grpLbl.title = child.label || "";
+          popover.appendChild(grpLbl);
+          for (const opt of grpOpts) appendOption(opt);
+        } else if (child.tagName === "OPTION") {
+          appendOption(child);
+        }
+      }
+      return optionEls;
+    }
+
+    function setActiveOptionIndex(nextIdx) {
+      if (!activeCtx || !activeCtx.optionEls.length) return;
+      const len = activeCtx.optionEls.length;
+      const clamped = ((nextIdx % len) + len) % len;
+      activeCtx.optionEls.forEach((el, i) => {
+        if (i === clamped) el.setAttribute("data-active", "true");
+        else el.removeAttribute("data-active");
+      });
+      activeCtx.activeIdx = clamped;
+      activeCtx.optionEls[clamped]?.scrollIntoView({ block: "nearest" });
+    }
+
+    function selectOptionValue(sel, val) {
+      const changed = sel.value !== val;
+      if (nativeValueDesc?.set) {
+        nativeValueDesc.set.call(sel, val);
+      } else {
+        sel.value = val;
+      }
+      syncTriggerFromSelect(sel);
+      closeActivePopover({ restoreFocus: true });
+      if (changed) {
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    }
+
+    function openPopoverForSelect(sel) {
+      const ctx = enhancedMap.get(sel);
+      if (!ctx) return;
+      const { trigger } = ctx;
+      if (trigger.disabled) return;
+
+      if (activeCtx && activeCtx.sel === sel) {
+        closeActivePopover({ restoreFocus: true });
+        return;
+      }
+      closeActivePopover();
+
+      sel.dispatchEvent(new Event("focus", { bubbles: false }));
+
+      const popover = document.createElement("div");
+      popover.className = "app-select-popover";
+      popover.setAttribute("role", "listbox");
+      popover.addEventListener("mousedown", (e) => e.stopPropagation());
+      popover.addEventListener("click", (e) => e.stopPropagation());
+
+      const optionEls = buildPopoverOptions(sel, popover);
+      const hostDialog = trigger.closest("dialog[open]");
+      const portalRoot = hostDialog || document.body;
+      portalRoot.appendChild(popover);
+
+      trigger.setAttribute("aria-expanded", "true");
+      const selectedIdx = optionEls.findIndex((el) => el.getAttribute("aria-selected") === "true");
+      activeCtx = { sel, trigger, popover, optionEls, activeIdx: selectedIdx >= 0 ? selectedIdx : 0 };
+      positionActivePopover();
+
+      if (selectedIdx >= 0) {
+        setActiveOptionIndex(selectedIdx);
+      }
+    }
+
+    function enhanceSelect(sel) {
+      if (!sel || sel.tagName !== "SELECT") return;
+      if (sel.dataset.appSelect === "1" || sel.dataset.nativeSelect === "1" || sel.multiple || Number(sel.size) > 1) return;
+      if (enhancedMap.has(sel)) return;
+
+      sel.dataset.appSelect = "1";
+
+      const trigger = document.createElement("button");
+      trigger.type = "button";
+      trigger.className = "app-select-trigger";
+      // Preserve layout-relevant classes from the original <select>
+      sel.classList.forEach((cls) => {
+        if (cls && cls !== "app-select-native") trigger.classList.add(cls);
+      });
+      trigger.setAttribute("aria-haspopup", "listbox");
+      trigger.setAttribute("aria-expanded", "false");
+      if (sel.id) trigger.dataset.forSelect = sel.id;
+
+      const labelEl = document.createElement("span");
+      labelEl.className = "app-select-trigger-label";
+      const chevEl = document.createElement("span");
+      chevEl.className = "app-select-chevron";
+      chevEl.innerHTML = CHEVRON_SVG;
+      trigger.appendChild(labelEl);
+      trigger.appendChild(chevEl);
+
+      sel.classList.add("app-select-native");
+      sel.insertAdjacentElement("afterend", trigger);
+
+      enhancedMap.set(sel, { trigger, labelEl });
+      syncTriggerFromSelect(sel);
+
+      // Intercept programmatic sel.value / sel.selectedIndex writes so trigger stays 100% in sync
+      if (nativeValueDesc?.get && nativeValueDesc?.set) {
+        try {
+          Object.defineProperty(sel, "value", {
+            configurable: true,
+            get() {
+              return nativeValueDesc.get.call(this);
+            },
+            set(v) {
+              nativeValueDesc.set.call(this, v);
+              syncTriggerFromSelect(this);
+            },
+          });
+        } catch {}
+      }
+      if (nativeSelectedIndexDesc?.get && nativeSelectedIndexDesc?.set) {
+        try {
+          Object.defineProperty(sel, "selectedIndex", {
+            configurable: true,
+            get() {
+              return nativeSelectedIndexDesc.get.call(this);
+            },
+            set(v) {
+              nativeSelectedIndexDesc.set.call(this, v);
+              syncTriggerFromSelect(this);
+            },
+          });
+        } catch {}
+      }
+
+      trigger.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openPopoverForSelect(sel);
+      });
+
+      trigger.addEventListener("keydown", (e) => {
+        if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          if (!activeCtx || activeCtx.sel !== sel) {
+            openPopoverForSelect(sel);
+          } else if (e.key === "ArrowDown") {
+            setActiveOptionIndex(activeCtx.activeIdx + 1);
+          } else if (e.key === "ArrowUp") {
+            setActiveOptionIndex(activeCtx.activeIdx - 1);
+          } else if (e.key === "Enter" || e.key === " ") {
+            const cur = activeCtx.optionEls[activeCtx.activeIdx];
+            if (cur) selectOptionValue(sel, cur.dataset.value ?? "");
+          }
+        } else if (e.key === "Escape" && activeCtx && activeCtx.sel === sel) {
+          e.preventDefault();
+          e.stopPropagation();
+          closeActivePopover({ restoreFocus: true });
+        }
+      });
+
+      sel.addEventListener("change", () => syncTriggerFromSelect(sel));
+
+      const optObserver = new MutationObserver(() => {
+        syncTriggerFromSelect(sel);
+        if (activeCtx && activeCtx.sel === sel) {
+          activeCtx.optionEls = buildPopoverOptions(sel, activeCtx.popover);
+          positionActivePopover();
+        }
+      });
+      optObserver.observe(sel, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: ["style", "class", "disabled", "hidden", "aria-label", "selected", "label"],
+      });
+    }
+
+    function enhanceAllSelects(root = document) {
+      if (!root || !root.querySelectorAll) return;
+      root.querySelectorAll("select").forEach(enhanceSelect);
+    }
+
+    // Global outside-click, keyboard, resize, and scroll listeners
+    document.addEventListener("mousedown", (e) => {
+      if (!activeCtx) return;
+      if (activeCtx.trigger.contains(e.target) || activeCtx.popover.contains(e.target)) return;
+      closeActivePopover();
+    }, true);
+
+    document.addEventListener("keydown", (e) => {
+      if (!activeCtx) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeActivePopover({ restoreFocus: true });
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setActiveOptionIndex(activeCtx.activeIdx + 1);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setActiveOptionIndex(activeCtx.activeIdx - 1);
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        const cur = activeCtx.optionEls[activeCtx.activeIdx];
+        if (cur) selectOptionValue(activeCtx.sel, cur.dataset.value ?? "");
+      }
+    });
+
+    window.addEventListener("resize", () => {
+      if (activeCtx) positionActivePopover();
+    }, { passive: true });
+
+    window.addEventListener("scroll", (e) => {
+      if (!activeCtx) return;
+      if (e.target && activeCtx.popover.contains(e.target)) return;
+      positionActivePopover();
+    }, { passive: true, capture: true });
+
+    // Auto-enhance dynamically injected <select> elements (e.g. quotaAccountSelect, pinGateTtlSel)
+    const bodyObserver = new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        if (m.addedNodes && m.addedNodes.length) {
+          for (const node of m.addedNodes) {
+            if (node.nodeType !== 1) continue;
+            if (node.tagName === "SELECT") {
+              enhanceSelect(node);
+            } else if (node.querySelectorAll) {
+              node.querySelectorAll("select").forEach(enhanceSelect);
+            }
+          }
+        }
+      }
+      if (activeCtx && !activeCtx.sel.isConnected) {
+        closeActivePopover();
+      }
+    });
+    if (document.body) {
+      bodyObserver.observe(document.body, { childList: true, subtree: true });
+    }
+
+    enhanceAllSelects(document);
+    window.__COOPERATION_SELECT__ = {
+      enhanceAllSelects,
+      enhanceSelect,
+      sync: syncTriggerFromSelect,
+      close: closeActivePopover,
+    };
   }
 
   if (document.readyState === "loading") {
