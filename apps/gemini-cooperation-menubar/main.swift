@@ -3053,6 +3053,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
 
     private struct ComposerSnapshot {
         var busy: Bool = false
+        var awaitingApproval: Bool = false
         var matchedLabel: String = ""
         var composerElement: AXUIElement? = nil
         var composerHasText: Bool = false
@@ -3180,7 +3181,81 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             }
         }
 
+        // Detect pending tool-permission / confirmation choice cards (e.g. "允许一次" / "始终允许" / "不允许" / "Allow once")
+        // so auto-drain NEVER fires the next queued prompt while Gemini is paused awaiting user choice!
+        if !snap.busy, let approvalLabel = detectPendingApprovalInWindow(win) {
+            snap.busy = true
+            snap.awaitingApproval = true
+            snap.matchedLabel = "等待确认: \(approvalLabel)"
+        }
+
         return snap
+    }
+
+    private func detectPendingApprovalInWindow(_ win: AXUIElement) -> String? {
+        let strongExact: Set<String> = [
+            "允许一次", "始终允许", "allow once", "always allow",
+            "allow for this session", "本次会话允许", "允许此操作",
+        ]
+        let pairSignals: Set<String> = [
+            "不允许", "允许", "批准", "拒绝", "deny", "allow", "approve", "reject",
+        ]
+        var foundPair = Set<String>()
+        var stack: [(AXUIElement, Int)] = [(win, 0)]
+        var visited = 0
+
+        while !stack.isEmpty && visited < 160 {
+            let (el, depth) = stack.removeLast()
+            visited += 1
+            let role = axStringAttr(el, kAXRoleAttribute as String)
+            if role == (kAXOutlineRole as String) || role == (kAXStaticTextRole as String)
+                || role == (kAXImageRole as String) || role == (kAXScrollBarRole as String)
+                || role == (kAXTextAreaRole as String) {
+                continue
+            }
+
+            if role == (kAXButtonRole as String) {
+                if axBoolAttr(el, kAXEnabledAttribute as String, defaultValue: true) {
+                    let t = axStringAttr(el, kAXTitleAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let d = axStringAttr(el, kAXDescriptionAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
+                    for raw in [t, d] where !raw.isEmpty {
+                        let low = raw.lowercased()
+                        if strongExact.contains(low) {
+                            return raw
+                        }
+                        if pairSignals.contains(low) {
+                            foundPair.insert(low)
+                            if foundPair.count >= 2 {
+                                return raw
+                            }
+                        }
+                    }
+                }
+                continue
+            }
+
+            guard depth < 12 else { continue }
+            if role == (kAXTableRole as String) || role == (kAXListRole as String) {
+                // Strictly inspect only visible trailing rows so we NEVER instantiate offscreen table views!
+                var visRef: CFTypeRef?
+                if AXUIElementCopyAttributeValue(el, kAXVisibleRowsAttribute as CFString, &visRef) == .success,
+                   let visRows = visRef as? [AXUIElement], !visRows.isEmpty {
+                    for row in visRows.suffix(6) {
+                        stack.append((row, depth + 1))
+                    }
+                }
+                continue
+            }
+
+            var chRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &chRef) == .success,
+               let children = chRef as? [AXUIElement] {
+                for child in children {
+                    stack.append((child, depth + 1))
+                }
+            }
+        }
+        return nil
     }
 
     private func inspectComposerUploadReadiness() -> (hasUploading: Bool, sendEnabled: Bool, sendButton: AXUIElement?) {
@@ -5578,16 +5653,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             markSessionObservedBusy(sessionKey)
             return [
                 "busy": true,
+                "awaiting_approval": snap.awaitingApproval,
                 "composer_has_text": snap.composerHasText,
                 "matched_label": snap.matchedLabel,
                 "session_key": sessionKey,
                 "session_title": sessionTitle,
                 "is_focused": isFocused,
-                "reason": "gemini_generating",
+                "reason": snap.awaitingApproval ? "gemini_awaiting_approval" : "gemini_generating",
             ]
         }
         return [
             "busy": false,
+            "awaiting_approval": false,
             "composer_has_text": snap.composerHasText,
             "matched_label": "",
             "session_key": sessionKey,

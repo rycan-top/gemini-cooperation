@@ -766,6 +766,112 @@ function renderCooperationHtml(token) {
   :root[data-style="song"] .style-quick-dot {
     background: var(--accent);
   }
+  /* 顶栏右侧操作胶囊（如额度页「立即刷新」） */
+  .header-action-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
+    padding: 0 10px;
+    margin-bottom: 9px;
+    border-radius: 999px;
+    border: 1px solid var(--border-strong);
+    background: var(--panel);
+    color: var(--text);
+    font-family: inherit;
+    font-size: var(--fs-xs);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: color 180ms ease, border-color 180ms ease, background-color 180ms ease, transform 120ms ease;
+  }
+  .header-action-btn:hover {
+    border-color: var(--accent-border);
+    background: var(--panel-hover);
+  }
+  .header-action-btn:active {
+    transform: scale(0.97);
+  }
+  .header-action-btn:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+  .header-action-btn:disabled {
+    opacity: 0.62;
+    cursor: default;
+  }
+  .header-action-btn .refresh-ico {
+    flex-shrink: 0;
+    transition: transform 200ms ease;
+  }
+  @keyframes headerRefreshSpin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+  }
+  .header-action-btn.is-spinning .refresh-ico,
+  .quota-float-refresh.is-spinning .refresh-ico {
+    animation: headerRefreshSpin 0.85s linear infinite;
+  }
+  /* 额度页下滑后右下角轻悬浮刷新胶囊（与顶栏「立即刷新」状态实时同步） */
+  .quota-float-refresh {
+    position: fixed;
+    right: 20px;
+    bottom: 20px;
+    z-index: 60;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 34px;
+    padding: 0 13px;
+    border-radius: 999px;
+    border: 1px solid var(--border-strong);
+    background: color-mix(in srgb, var(--panel-solid) 86%, transparent);
+    backdrop-filter: saturate(180%) blur(18px);
+    -webkit-backdrop-filter: saturate(180%) blur(18px);
+    color: var(--text);
+    font-family: inherit;
+    font-size: var(--fs-xs);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.02em;
+    box-shadow: var(--shadow-lg), inset 0 0.5px 0 rgba(255, 255, 255, 0.1);
+    cursor: pointer;
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+    pointer-events: none;
+    transition: opacity 200ms ease, transform 200ms ease, border-color 180ms ease, background-color 180ms ease;
+  }
+  .quota-float-refresh.visible {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    pointer-events: auto;
+  }
+  .quota-float-refresh:hover {
+    border-color: var(--accent-border);
+    background: var(--panel-solid);
+  }
+  .quota-float-refresh:active {
+    transform: translateY(0) scale(0.97);
+  }
+  .quota-float-refresh:focus-visible {
+    outline: none;
+    box-shadow: var(--shadow-lg), var(--focus-ring);
+  }
+  .quota-float-refresh:disabled {
+    opacity: 0.72;
+    cursor: default;
+  }
+  .quota-float-refresh .refresh-ico {
+    flex-shrink: 0;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .header-action-btn.is-spinning .refresh-ico,
+    .quota-float-refresh.is-spinning .refresh-ico { animation: none; }
+    .quota-float-refresh { transition: opacity 120ms ease; transform: none; }
+    .quota-float-refresh.visible { transform: none; }
+  }
   .style-seg {
     display: inline-flex;
     border: 1px solid var(--border-strong);
@@ -1337,26 +1443,214 @@ function renderCooperationHtml(token) {
   }
   .view { display: none; }
   .view.active { display: block; animation: inkFadeIn 180ms ease; }
-  .preview-layout { display: grid; grid-template-columns: minmax(220px, 0.95fr) minmax(280px, 1.25fr) 186px; gap: 12px; align-items: start; }
-  .preview-layout.src-compact { grid-template-columns: minmax(150px, 0.48fr) minmax(320px, 1.72fr) 186px; }
-  .preview-layout.src-compact #mdInput { min-height: 180px !important; max-height: 260px; font-size: 12px; }
-  .preview-layout.src-hidden { grid-template-columns: minmax(0, 1fr) 186px; }
-  .preview-layout.src-hidden #mdInput { display: none !important; }
-  @media (max-width: 960px) {
-    .preview-layout { grid-template-columns: 1fr 1fr; }
-    .preview-layout.src-compact { grid-template-columns: 1fr; }
-    .preview-layout.src-compact #mdInput { min-height: 120px !important; max-height: 180px; }
-    .preview-layout.src-hidden { grid-template-columns: 1fr; }
-    .preview-outline { grid-column: 1 / -1; position: static !important; max-height: 200px !important; }
+  body.preview-tab-active {
+    height: 100vh;
+    overflow: hidden;
   }
-  @media (max-width: 720px) { .preview-layout { grid-template-columns: 1fr; } }
+  body.preview-tab-active main {
+    max-width: none;
+    width: 100%;
+    padding: 10px 14px 12px;
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+  }
+  #view-preview.active {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    height: 100%;
+  }
+  #view-preview .toolbar {
+    flex-shrink: 0;
+    margin-bottom: 10px;
+  }
+  #view-preview .research-panel {
+    flex-shrink: 0;
+  }
+  .preview-folder-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    max-width: 240px;
+  }
+  .preview-folder-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: 205px;
+    white-space: nowrap;
+  }
+  .preview-folder-btn #previewFolderLabel {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .preview-folder-clear {
+    padding: 0 7px !important;
+    min-width: 24px;
+    height: 28px;
+    font-size: 13px !important;
+    line-height: 1;
+  }
+  .preview-layout {
+    flex: 1;
+    min-height: 0;
+    height: 100%;
+    display: flex;
+    align-items: stretch;
+    gap: 10px;
+    width: 100%;
+  }
+  .preview-split {
+    --split-pct: 48%;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    height: 100%;
+    display: flex;
+    align-items: stretch;
+    gap: 0;
+    position: relative;
+  }
+  .preview-pane {
+    min-width: 0;
+    min-height: 0;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+  }
+  .preview-pane-left {
+    flex: 0 0 calc(var(--split-pct, 48%) - 9px);
+  }
+  .preview-pane-right {
+    flex: 1 1 0%;
+  }
+  .preview-split[data-pane-mode="right-only"] .preview-pane-left {
+    display: none;
+  }
+  .preview-split[data-pane-mode="right-only"] .preview-pane-right {
+    flex: 1 1 100%;
+  }
+  .preview-split[data-pane-mode="left-only"] .preview-pane-right {
+    display: none;
+  }
+  .preview-split[data-pane-mode="left-only"] .preview-pane-left {
+    flex: 1 1 100%;
+  }
+  .preview-split.is-dragging {
+    user-select: none;
+    cursor: col-resize;
+  }
+  .preview-split.is-dragging * {
+    user-select: none;
+  }
+  .preview-splitter {
+    flex: 0 0 18px;
+    width: 18px;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    cursor: col-resize;
+    user-select: none;
+    touch-action: none;
+    z-index: 4;
+  }
+  .preview-splitter::before {
+    content: "";
+    position: absolute;
+    top: 8px;
+    bottom: 8px;
+    left: 50%;
+    width: 2px;
+    transform: translateX(-50%);
+    border-radius: 2px;
+    background: var(--border);
+    transition: background-color 150ms ease, width 150ms ease;
+  }
+  .preview-splitter:hover::before,
+  .preview-split.is-dragging .preview-splitter::before {
+    background: var(--accent);
+    width: 3px;
+  }
+  .preview-split[data-pane-mode="right-only"] .preview-splitter,
+  .preview-split[data-pane-mode="left-only"] .preview-splitter {
+    cursor: default;
+    flex: 0 0 22px;
+    width: 22px;
+  }
+  .preview-split[data-pane-mode="right-only"] .preview-splitter::before,
+  .preview-split[data-pane-mode="left-only"] .preview-splitter::before {
+    display: none;
+  }
+  .preview-split[data-pane-mode="right-only"] #btnHidePreviewLeft {
+    display: none;
+  }
+  .preview-split[data-pane-mode="left-only"] #btnHidePreviewRight {
+    display: none;
+  }
+  .preview-split-arrow {
+    position: relative;
+    z-index: 2;
+    width: 18px;
+    height: 28px;
+    padding: 0;
+    border-radius: 999px;
+    border: 1px solid var(--border-strong);
+    background: var(--panel-solid);
+    color: var(--muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    box-shadow: var(--shadow);
+    transition: color 150ms ease, border-color 150ms ease, background-color 150ms ease, transform 120ms ease;
+  }
+  .preview-split-arrow:hover {
+    color: var(--text);
+    border-color: var(--accent-border);
+    background: var(--panel-hover);
+  }
+  .preview-split-arrow:active {
+    transform: scale(0.93);
+  }
+  .preview-split-arrow:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+  #mdInput {
+    flex: 1;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    resize: none;
+    overflow: auto;
+    border-radius: var(--radius);
+    padding: 16px 18px;
+    line-height: 1.68;
+    font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+    font-size: 13px;
+  }
+  .preview-outline.is-collapsed {
+    display: none;
+  }
   .preview-box {
+    flex: 1;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    max-height: none;
     background: var(--panel);
     border: 1px solid var(--border);
     border-radius: var(--radius);
     padding: 18px 20px;
-    min-height: 420px;
-    max-height: 74vh;
     overflow: auto;
     line-height: 1.72;
     font-size: 13.5px;
@@ -1418,9 +1712,10 @@ function renderCooperationHtml(token) {
     border: 1px solid var(--border);
     border-radius: var(--radius);
     padding: 10px 11px;
-    position: sticky;
-    top: 68px;
-    max-height: 74vh;
+    flex: 0 0 196px;
+    width: 196px;
+    height: 100%;
+    max-height: none;
     overflow-y: auto;
     display: flex;
     flex-direction: column;
@@ -1576,6 +1871,33 @@ function renderCooperationHtml(token) {
   dialog::backdrop {
     background: rgba(27, 25, 21, 0.48);
   }
+  dialog.sheet-dialog {
+    padding: 0;
+    overflow: hidden;
+  }
+  dialog.sheet-dialog[open] {
+    display: flex;
+    flex-direction: column;
+    height: min(84vh, 760px);
+    max-height: 88vh;
+  }
+  .dialog-sticky-head {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 15px 22px 13px;
+    border-bottom: 1px solid var(--border);
+    background: var(--panel-solid);
+  }
+  .dialog-scroll-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 16px 22px 20px;
+    overscroll-behavior: contain;
+  }
   .field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 11px; }
   .field label { font-size: var(--fs-sm); font-weight: 500; color: var(--muted); }
   .section-box {
@@ -1593,7 +1915,7 @@ function renderCooperationHtml(token) {
   .section-box h4 { margin: 0 0 8px; font-family: var(--font-title); font-size: var(--fs-md); font-weight: 600; letter-spacing: 0.08em; }
   #toast {
     position: fixed;
-    bottom: 48px;
+    bottom: 64px;
     right: 16px;
     background: var(--ink-solid);
     color: var(--ink-on);
@@ -2051,7 +2373,8 @@ function renderCooperationHtml(token) {
   @media print {
     body { background: #fff !important; color: #111 !important; }
     body::before, body::after { display: none !important; }
-    header, .toolbar, #mdInput, #view-prompts, #view-conversations, #view-queue, #toast, dialog { display: none !important; }
+    header, .toolbar, #mdInput, .preview-pane-left, .preview-splitter, .preview-outline, #view-prompts, #view-conversations, #view-queue, #toast, dialog { display: none !important; }
+    body.preview-tab-active, body.preview-tab-active main, #view-preview, .preview-layout, .preview-split, .preview-pane-right, .preview-box { height: auto !important; max-height: none !important; overflow: visible !important; }
     #view-preview { display: block !important; }
     main { padding: 0 !important; max-width: 100% !important; }
     .preview-layout { display: block !important; }
@@ -2161,6 +2484,10 @@ function renderCooperationHtml(token) {
       <span id="sseDot" class="dot"></span>
       <span id="sseStatusText">重连中</span>
     </span>
+    <button id="btnRefreshAllQuota" class="header-action-btn" type="button" title="立即强制刷新全部额度（Antigravity + Gemini App + 订阅池）" aria-label="立即刷新全部额度">
+      <svg class="refresh-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+      <span class="btn-label">立即刷新</span>
+    </button>
     <button id="btnQuickStyle" class="style-quick-btn" type="button" title="切换美学风格：宋代美学 / 水墨风" aria-label="切换美学风格">
       <span class="style-quick-dot" aria-hidden="true"></span>
       <span id="quickStyleLabel">宋韵</span>
@@ -2320,12 +2647,18 @@ function renderCooperationHtml(token) {
   <!-- TAB 4: MERMAID / LATEX PREVIEW + CLIPBOARD + PDF / PNG / SVG EXPORT -->
   <section id="view-preview" class="view">
     <div class="toolbar">
-      <select id="exportSelect" class="grow">
-        <option value="">已导出会话…</option>
+      <div class="preview-folder-group">
+        <button id="btnPickPreviewFolder" class="btn preview-folder-btn" type="button" title="选择本地文件夹，浏览并预览其中的 Markdown / 文本文件">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          <span id="previewFolderLabel">选择文件夹</span>
+        </button>
+        <button id="btnClearPreviewFolder" class="btn xs preview-folder-clear" type="button" style="display:none;" title="取消文件夹筛选，切回默认已导出会话" aria-label="切回默认已导出会话">×</button>
+      </div>
+      <select id="exportSelect" class="grow" aria-label="选择要预览的文件">
+        <option value="">— 选择文件夹内文件或已导出会话 —</option>
       </select>
       <button id="btnReadClipboard" class="btn ok" type="button">剪贴板</button>
-      <button id="btnToggleMdSource" class="btn" type="button" title="切换原文输入框大小：展开 / 精简 / 隐藏">原文: 展开</button>
-      <button id="btnRenderNow" class="btn primary" type="button">渲染</button>
+      <button id="btnTogglePreviewOutline" class="btn" type="button" title="展开或隐藏右侧大纲导航">大纲</button>
       <button id="btnSaveResearchNote" class="btn" type="button" title="一键将调研结论（预览区或剪贴板）落盘至工作区 RESEARCH_NOTE.md，并复制 Antigravity 直读指令">存调研笔记</button>
       <details class="more-menu" style="position:relative;">
         <summary class="btn" type="button">更多</summary>
@@ -2346,7 +2679,9 @@ function renderCooperationHtml(token) {
     </div>
     <div id="deepResearchPanel" class="research-panel" style="display:none;"></div>
     <div class="preview-layout">
-      <textarea id="mdInput" style="min-height: 440px; width: 100%; resize: vertical;" placeholder="粘贴包含 Mermaid 代码块或 LaTeX 公式（$...$ / $$...$$）的 Markdown..."># 示例预览
+      <div id="previewSplit" class="preview-split" data-pane-mode="split">
+        <div class="preview-pane preview-pane-left">
+          <textarea id="mdInput" placeholder="输入或粘贴包含 Mermaid 图表、LaTeX 公式（$...$ / $$...$$）的 Markdown，右侧将自动实时渲染…"># 示例预览
 
 公式测试：$$E = mc^2, \\quad \\int_0^\\infty e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2}$$
 
@@ -2357,8 +2692,20 @@ flowchart LR
   C -->|googlegemini://| A
 \`\`\`
 </textarea>
-      <div id="mdOutput" class="preview-box"></div>
-      <aside id="previewOutline" class="preview-outline" aria-label="时间轴与大纲导航"></aside>
+        </div>
+        <div id="previewSplitter" class="preview-splitter" role="separator" aria-orientation="vertical" title="拖动调整左右比例（双击恢复 50/50）">
+          <button id="btnHidePreviewLeft" class="preview-split-arrow" type="button" title="隐藏左侧输入框" aria-label="隐藏左侧输入框">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+          </button>
+          <button id="btnHidePreviewRight" class="preview-split-arrow" type="button" title="隐藏右侧展示框" aria-label="隐藏右侧展示框">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
+          </button>
+        </div>
+        <div class="preview-pane preview-pane-right">
+          <div id="mdOutput" class="preview-box"></div>
+        </div>
+      </div>
+      <aside id="previewOutline" class="preview-outline is-collapsed" aria-label="时间轴与大纲导航"></aside>
     </div>
   </section>
 
@@ -2379,11 +2726,21 @@ flowchart LR
           <button id="btnHudEstop" class="estop-btn" type="button" title="冻结所有写入与命令工具，并向运行中的 shell 发送 SIGINT">急停</button>
           <button id="btnToggleAllMcpFolds" class="btn xs" type="button">展开全部</button>
           <button id="btnRefreshMcpTab" class="btn xs primary" type="button">刷新</button>
-          <a href="/audit" target="_blank" rel="noopener" class="btn xs" style="text-decoration:none;">审计台 ↗</a>
+          <button id="btnOpenAuditModal" class="btn xs" type="button" title="在当前窗口悬浮查看工具调用审计日志、文件快照与传输层诊断">审计台</button>
         </div>
       </summary>
       <div class="settings-advanced-body" style="padding:8px 12px 10px;">
         <div id="hudDrawerTools" class="mcp-tools-list"></div>
+      </div>
+    </details>
+
+    <details class="settings-advanced-details mcp-fold" id="mcpFoldCatalog" open>
+      <summary class="settings-advanced-summary">
+        <span>已注册 MCP 工具分类目录</span>
+        <span id="mcpCatalogCountMeta" class="card-meta" style="margin-left:8px;font-weight:400;">加载中…</span>
+      </summary>
+      <div class="settings-advanced-body" style="padding:10px 12px 12px;">
+        <div id="mcpToolCatalogRoot"><div class="card-meta">正在读取已注册 MCP 工具分类…</div></div>
       </div>
     </details>
 
@@ -2638,11 +2995,12 @@ flowchart LR
 </dialog>
 
 <!-- SYNC / IMPORT / SETTINGS DIALOG -->
-<dialog id="syncDialog">
-  <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:14px;">
+<dialog id="syncDialog" class="sheet-dialog">
+  <div class="dialog-sticky-head">
     <h3 style="margin:0;">设置与同步</h3>
-    <button type="button" class="btn xs" onclick="document.getElementById('syncDialog').close()">完成</button>
+    <button type="button" class="btn xs primary" onclick="document.getElementById('syncDialog').close()">完成</button>
   </div>
+  <div class="dialog-scroll-body">
 
   <div class="status-banner">
     <div class="status-card">
@@ -2808,38 +3166,14 @@ flowchart LR
     </div>
     <div class="settings-row">
       <div class="settings-row-info">
-        <div class="settings-row-label">首次启动权限引导向导</div>
-        <div class="settings-row-desc">分步检查「辅助功能」「额度 A/B 双通道」「系统通知与合规说明」。</div>
+        <div class="settings-row-label">首次启动引导弹窗预览</div>
+        <div class="settings-row-desc">查看或重新核对「概览」「辅助功能」「Gemini App 额度 A/B 双通道」「系统通知与合规使用提示」。</div>
       </div>
       <div class="settings-row-actions">
-        <button id="btnReopenOnboarding" class="btn xs" type="button">打开引导向导</button>
+        <button id="btnReopenOnboarding" class="btn xs" type="button">预览引导弹窗</button>
       </div>
     </div>
   </div>
-
-  <details class="settings-advanced-details" id="settingsQuotaChannelGuide">
-    <summary class="settings-advanced-summary">Gemini App 额度 A/B 双通道说明与合规使用提示</summary>
-    <div class="settings-advanced-body" style="display:flex;flex-direction:column;gap:10px;font-size:12px;line-height:1.6;">
-      <div>
-        <strong>自动切换优先级（A → B）</strong>：系统优先使用 <strong>通道 A（Chrome 扩展）</strong>，当通道 A 离线时自动回退至 <strong>通道 B（原生客户端最小化保活）</strong>，无需手动切换。
-      </div>
-      <div>
-        <strong>通道 A（推荐 · Chrome 扩展无感同步）</strong>：<br />
-        • 扩展目录：源码版为 <code>extensions/gemini-web-bridge</code>；DMG 安装版已内置于 <code>/Applications/Gemini Cooperation.app/Contents/Resources/extensions/gemini-web-bridge</code>
-        <button type="button" class="btn xs" data-copy-ext-path style="margin-left:6px;">复制路径</button><br />
-        • 加载步骤：Chrome 打开 <code>chrome://extensions/</code> → 开启右上角「开发者模式」→「加载已解压的扩展程序」选中上述目录 → 保持任意一个已登录 <code>gemini.google.com/app</code> 标签页即可。
-      </div>
-      <div>
-        <strong>通道 B（原生客户端只读保活）注意点</strong>：<br />
-        • 首次同步会自动打开 <code>Gemini.app</code> 的「设置 → 用量限额」并立即<strong>最小化到程序坞</strong>，随后每 2 分钟及每次回复结束时静默刷新；<br />
-        • 请保持 <code>Gemini.app</code> 运行、已授予「辅助功能」权限，且<strong>不要关闭最小化的用量窗口</strong>（若关闭，后台会按需重新静默打开）；<br />
-        • <strong>零注入 / 零 Hook</strong>：仅调用 macOS 官方无障碍只读 API，不修改客户端二进制/内存，也不抓包或盗用 Cookie。
-      </div>
-      <div style="padding:8px 10px;border-radius:8px;background:var(--surface-2);border:1px solid var(--border-subtle);">
-        <strong>合规与安全使用提示</strong>：本工具仅面向个人本地效率辅助，请按正常人工节奏使用队列发送；<strong>请勿用于</strong>多账号批量刷量、无人值守高频抓取或将个人订阅二次转售/中转给第三方。
-      </div>
-    </div>
-  </details>
 
   <details class="settings-advanced-details" id="settingsAdvancedDetails">
     <summary class="settings-advanced-summary">高级与数据维护（GitHub / Gitee 快照、JSON 备份、本地目录与历史导入）</summary>
@@ -2909,6 +3243,7 @@ flowchart LR
       </div>
     </div>
   </details>
+  </div>
 </dialog>
 
 <!-- PLAN.MD IMPORT DIALOG -->
@@ -3122,6 +3457,46 @@ flowchart LR
     </div>
   </div>
 </dialog>
+
+<!-- IN-APP MCP AUDIT & SECURITY CONTROL MODAL -->
+<dialog id="auditDialog" class="sheet-dialog audit-sheet-dialog" aria-labelledby="auditDialogTitle">
+  <div class="dialog-sticky-head">
+    <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+      <h3 id="auditDialogTitle" style="margin:0;">Mac MCP 审计台与安全控制</h3>
+      <span id="auditModalCountPill" class="tag-quiet" style="font-variant-numeric:tabular-nums;">加载中…</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+      <button type="button" id="btnAuditModalRefresh" class="btn xs">刷新</button>
+      <button type="button" class="btn xs primary" onclick="document.getElementById('auditDialog').close()">完成</button>
+    </div>
+  </div>
+  <div class="dialog-scroll-body">
+    <div id="auditModalCtrlBar" class="audit-modal-ctrl-bar">
+      <div class="audit-modal-ctrl-info">
+        <span id="auditModalCtrlBadge" class="news-badge ok">正常运行中</span>
+        <span id="auditModalCtrlDesc" class="card-meta">所有读写与执行工具正常放行。可随时暂停写入与执行（不断开 MCP 连接，只读工具仍可用）。</span>
+      </div>
+      <button type="button" id="btnAuditModalTogglePause" class="btn xs danger">暂停写入与执行</button>
+    </div>
+    <div class="audit-modal-controls">
+      <div class="style-seg" role="tablist" aria-label="审计视图切换">
+        <button type="button" class="style-seg-btn active" data-audit-tab="audit" role="tab">工具调用日志</button>
+        <button type="button" class="style-seg-btn" data-audit-tab="snapshots" role="tab">文件自动快照</button>
+        <button type="button" class="style-seg-btn" data-audit-tab="trace" role="tab">传输层诊断</button>
+      </div>
+      <input id="auditModalFilter" class="audit-modal-filter" type="search" placeholder="按工具名 / 路径 / RPC 方法过滤…" />
+    </div>
+    <div id="auditModalPathLabel" class="card-meta audit-modal-path">加载中…</div>
+    <div id="auditModalContent" class="audit-modal-table-wrap">
+      <div class="empty">正在加载审计数据…</div>
+    </div>
+  </div>
+</dialog>
+
+<button id="btnFloatRefreshQuota" class="quota-float-refresh" type="button" title="立即强制刷新全部额度（Antigravity + Gemini App + 订阅池）" aria-label="立即刷新全部额度" aria-hidden="true" tabindex="-1">
+  <svg class="refresh-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+  <span class="btn-label">立即刷新</span>
+</button>
 
 <div id="toast"></div>
 
@@ -3464,18 +3839,54 @@ flowchart LR
   }
 
   // Tabs
+  const updateQuotaFloatRefresh = () => {
+    const floatBtn = document.getElementById("btnFloatRefreshQuota");
+    if (!floatBtn) return;
+    const isQuota = Boolean(document.getElementById("view-quota")?.classList.contains("active"));
+    let showFloat = false;
+    if (isQuota) {
+      const hero = document.querySelector("#quotaDashboardRoot .quota-hero");
+      const headerH = document.querySelector("header")?.getBoundingClientRect()?.height || 48;
+      showFloat = hero ? (hero.getBoundingClientRect().bottom < headerH + 6) : (window.scrollY > 100);
+    }
+    floatBtn.classList.toggle("visible", showFloat);
+    floatBtn.setAttribute("aria-hidden", showFloat ? "false" : "true");
+    floatBtn.tabIndex = showFloat ? 0 : -1;
+  };
+  const syncHeaderTabActions = (tabName) => {
+    const refreshBtn = document.getElementById("btnRefreshAllQuota");
+    if (refreshBtn) refreshBtn.style.display = tabName === "quota" ? "" : "none";
+    document.body.classList.toggle("preview-tab-active", tabName === "preview");
+    updateQuotaFloatRefresh();
+  };
+  window.addEventListener("scroll", updateQuotaFloatRefresh, { passive: true });
+  document.addEventListener("scroll", updateQuotaFloatRefresh, { passive: true, capture: true });
+  window.addEventListener("resize", updateQuotaFloatRefresh, { passive: true });
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
       document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
       btn.classList.add("active");
       document.getElementById("view-" + btn.dataset.tab).classList.add("active");
+      syncHeaderTabActions(btn.dataset.tab);
       if (btn.dataset.tab === "quota") refreshQuotaPill(false);
       if (btn.dataset.tab === "news") window.__COOPERATION_NEWS__?.refreshNewsTab?.(false);
-      if (btn.dataset.tab === "preview") renderMarkdownPreview();
+      if (btn.dataset.tab === "preview") {
+        renderMarkdownPreview();
+        if (typeof refreshPreviewFolderIfSelected === "function") refreshPreviewFolderIfSelected(true);
+      }
       if (btn.dataset.tab === "queue") refreshDispatchStatusIndicator();
       if (btn.dataset.tab === "changes") window.__COOPERATION_HUD__?.refreshChangesTab?.();
       if (btn.dataset.tab === "mcp") window.__COOPERATION_OPS__?.refreshAll?.();
+    });
+  });
+  syncHeaderTabActions(document.querySelector(".tab-btn.active")?.dataset?.tab || "quota");
+
+  // Click backdrop outside modal dialog to close (except guided onboarding)
+  document.querySelectorAll("dialog").forEach((dlg) => {
+    if (dlg.id === "onboardingDialog") return;
+    dlg.addEventListener("click", (e) => {
+      if (e.target === dlg) dlg.close();
     });
   });
 
@@ -5708,6 +6119,7 @@ flowchart LR
                 imgBadge +
                 ctxTiny +
                 '<span class="card-meta" style="flex-shrink:0;">' + esc(stLabel) + (tStr ? ' · ' + esc(tStr) : '') + '</span>' +
+                '<button class="btn xs" type="button" data-q-requeue="' + esc(item.id) + '" title="重新放回待发队列" style="flex-shrink:0;padding:2px 7px;font-size:11px;">重回队列</button>' +
                 '<button class="queue-done-del" type="button" data-q-del="' + esc(item.id) + '" aria-label="删除" title="删除此条">×</button>' +
               '</div>'
             );
@@ -5718,7 +6130,8 @@ flowchart LR
       const openSess = openGeminiSessions.get(g.key);
       let sessStatusBadge = "";
       if (openSess) {
-        if (openSess.busy) sessStatusBadge = '<span class="q-badge in_progress">回答中</span>';
+        if (openSess.awaiting_approval) sessStatusBadge = '<span class="q-badge in_progress">等待确认</span>';
+        else if (openSess.busy) sessStatusBadge = '<span class="q-badge in_progress">回答中</span>';
         else if (pendingInGroup > 0) sessStatusBadge = '<span class="q-badge done">就绪</span>';
       }
       const markerClass = isCurrent ? "live" : (openSess ? "open" : "");
@@ -6055,6 +6468,28 @@ flowchart LR
         loadState();
       };
     });
+    container.querySelectorAll("[data-q-requeue]").forEach((btn) => {
+      btn.onclick = async () => {
+        const qId = btn.dataset.qRequeue;
+        if (!qId) return;
+        btn.disabled = true;
+        try {
+          await api("/api/cooperation/queue/" + encodeURIComponent(qId), {
+            method: "PATCH",
+            body: JSON.stringify({
+              status: "pending",
+              sort_order: Math.floor(Date.now() / 1000),
+              updated_by: "User",
+            }),
+          });
+          toast("已重新放回待发队列");
+          await loadState();
+        } catch (err) {
+          toast("重回队列失败：" + (err?.message || err));
+          btn.disabled = false;
+        }
+      };
+    });
     container.querySelectorAll("[data-q-del]").forEach((btn) => {
       btn.onclick = async () => {
         if (editingQueueItemId === btn.dataset.qDel) {
@@ -6126,9 +6561,27 @@ flowchart LR
         );
         const openSess = openMap.get(sKey);
         const isDefaultFallback = sKey === "sess_default";
-        const anySessionBusy = Boolean(busy.geminiBusy || openList.some((s) => s.busy || s.composer_has_text));
-        if (localRunningForSession || openSess?.busy || openSess?.composer_has_text || (isDefaultFallback && anySessionBusy)) {
-          if (openSess?.busy || (isDefaultFallback && busy.geminiBusy)) {
+        const focusedSess = openList.find((s) => s.is_focused) || openList[0] || null;
+        const isBlankNewChat = (title) => {
+          const t = String(title || "").trim().toLowerCase();
+          return !t || ["默认会话", "当前会话", "gemini", "google gemini", "新会话", "新对话", "new chat"].includes(t);
+        };
+
+        // CRITICAL FIX: Never steal focus or switch Gemini.app away when the user is viewing another session (e.g. historical B or New Chat)!
+        // Auto-drain only dispatches when the item's bound session is CURRENTLY OPEN in Gemini.app.
+        if (!isDefaultFallback && !openSess) {
+          st.consecutiveIdle = 0;
+          continue;
+        }
+        // For floating sess_default items, never hijack a freshly opened blank New Chat!
+        if (isDefaultFallback && (!focusedSess || isBlankNewChat(focusedSess.session_title))) {
+          st.consecutiveIdle = 0;
+          continue;
+        }
+
+        const anySessionBusy = Boolean(busy.geminiBusy || openList.some((s) => s.busy || s.awaiting_approval || s.composer_has_text));
+        if (localRunningForSession || openSess?.busy || openSess?.awaiting_approval || openSess?.composer_has_text || (isDefaultFallback && anySessionBusy)) {
+          if (openSess?.busy || openSess?.awaiting_approval || (isDefaultFallback && busy.geminiBusy)) {
             st.seenBusyAfterSend = true;
           }
           st.consecutiveIdle = 0;
@@ -6137,16 +6590,17 @@ flowchart LR
 
         if (st.lastSentAt > 0) {
           const elapsed = now - st.lastSentAt;
-          if (!st.seenBusyAfterSend && elapsed < 2600) {
+          if (!st.seenBusyAfterSend && elapsed < 3200) {
             continue;
           }
-          if (elapsed < 850) {
+          if (elapsed < 1200) {
             continue;
           }
         }
-        if (openSess) {
+        if (openSess || isDefaultFallback) {
           st.consecutiveIdle += 1;
-          if (st.consecutiveIdle < 1 && st.lastSentAt > 0) {
+          // Require 2 consecutive idle checks (~1.2s sustained idle) after a send so brief tool-call / approval transitions NEVER double-fire!
+          if (st.lastSentAt > 0 && st.consecutiveIdle < 2) {
             continue;
           }
         }
@@ -6205,7 +6659,7 @@ flowchart LR
         return;
       }
       if (!isSubmittingQueue) autoDrainStep();
-    }, 350);
+    }, 600);
     setTimeout(() => {
       if (autoDrainEnabled) autoDrainStep();
     }, 50);
@@ -6515,14 +6969,160 @@ flowchart LR
     loadState();
   };
 
-  // ===== PREVIEW (CLIPBOARD + MERMAID + KATEX + PDF / PNG / SVG) =====
+  // ===== PREVIEW (FOLDER BROWSER + SPLIT PANE + CLIPBOARD + MERMAID + KATEX + PDF / PNG / SVG) =====
+  const PREVIEW_FOLDER_KEY = "cooperation_preview_folder_v1";
+  const PREVIEW_SPLIT_KEY = "cooperation_preview_split_v1";
+  const PREVIEW_OUTLINE_KEY = "cooperation_preview_outline_v1";
+  let previewFolderState = {
+    dir: (() => { try { return localStorage.getItem(PREVIEW_FOLDER_KEY) || ""; } catch { return ""; } })(),
+    name: "",
+    files: [],
+  };
+
+  function updatePreviewFolderUi() {
+    const lbl = document.getElementById("previewFolderLabel");
+    const btn = document.getElementById("btnPickPreviewFolder");
+    const clr = document.getElementById("btnClearPreviewFolder");
+    if (previewFolderState.dir) {
+      const shortName = previewFolderState.name || previewFolderState.dir.split("/").filter(Boolean).pop() || previewFolderState.dir;
+      if (lbl) lbl.textContent = shortName;
+      if (btn) btn.title = "当前文件夹：" + previewFolderState.dir + "（点击切换其他文件夹）";
+      if (clr) clr.style.display = "inline-flex";
+    } else {
+      if (lbl) lbl.textContent = "选择文件夹";
+      if (btn) btn.title = "选择本地文件夹，浏览并预览其中的 Markdown / 文本文件";
+      if (clr) clr.style.display = "none";
+    }
+  }
+
   function renderExportSelect() {
     const sel = document.getElementById("exportSelect");
+    if (!sel) return;
     const exported = state.conversations.filter((c) => c.export_path);
     const current = sel.value;
-    sel.innerHTML = '<option value="">— 选择已导出的会话文件，或点右侧「读取剪贴板」 —</option>' +
-      exported.map((c) => '<option value="' + esc(c.id) + '">' + esc(c.title) + ' (' + esc(c.export_path.split("/").pop()) + ')</option>').join("");
-    if (current) sel.value = current;
+    const parts = [];
+    if (previewFolderState.dir) {
+      const fList = Array.isArray(previewFolderState.files) ? previewFolderState.files : [];
+      const shortName = previewFolderState.name || previewFolderState.dir.split("/").filter(Boolean).pop() || "当前文件夹";
+      parts.push('<option value="">— ' + esc(shortName) + '（' + fList.length + ' 个可读文件）—</option>');
+      if (fList.length) {
+        parts.push(
+          '<optgroup label="文件夹：' + esc(shortName) + ' (' + fList.length + ')">' +
+            fList.map((f) => '<option value="file::' + esc(f.abs_path) + '">' + esc(f.rel) + '</option>').join("") +
+          '</optgroup>'
+        );
+      }
+      if (exported.length) {
+        parts.push(
+          '<optgroup label="已导出会话 (' + exported.length + ')">' +
+            exported.map((c) => '<option value="' + esc(c.id) + '">' + esc(c.title) + ' (' + esc(c.export_path.split("/").pop()) + ')</option>').join("") +
+          '</optgroup>'
+        );
+      }
+    } else {
+      parts.push('<option value="">— 选择文件夹或已导出会话，也可点右侧「剪贴板」 —</option>');
+      parts.push(
+        exported.map((c) => '<option value="' + esc(c.id) + '">' + esc(c.title) + ' (' + esc(c.export_path.split("/").pop()) + ')</option>').join("")
+      );
+    }
+    sel.innerHTML = parts.join("");
+    if (current && Array.from(sel.options).some((o) => o.value === current)) {
+      sel.value = current;
+    }
+    updatePreviewFolderUi();
+  }
+
+  async function loadLocalFileIntoPreview(absPath) {
+    try {
+      const data = await api("/api/cooperation/preview/read-file?path=" + encodeURIComponent(absPath));
+      document.getElementById("mdInput").value = data.content || "";
+      await renderMarkdownPreview();
+      toast("已加载：" + (data.name || absPath.split("/").pop()));
+    } catch (err) {
+      toast("读取文件失败：" + err.message);
+    }
+  }
+
+  async function loadPreviewFolder(dirPath, { silent = false, autoLoadFirst = false } = {}) {
+    if (!dirPath) {
+      previewFolderState = { dir: "", name: "", files: [] };
+      try { localStorage.removeItem(PREVIEW_FOLDER_KEY); } catch {}
+      renderExportSelect();
+      return;
+    }
+    try {
+      const data = await api("/api/cooperation/preview/list-dir?dir=" + encodeURIComponent(dirPath));
+      previewFolderState = {
+        dir: data.dir || dirPath,
+        name: data.name || dirPath.split("/").filter(Boolean).pop() || dirPath,
+        files: Array.isArray(data.files) ? data.files : [],
+      };
+      try { localStorage.setItem(PREVIEW_FOLDER_KEY, previewFolderState.dir); } catch {}
+      renderExportSelect();
+      if (!silent) {
+        toast("已选择文件夹「" + previewFolderState.name + "」（共 " + previewFolderState.files.length + " 个可读文件）");
+      }
+      if (autoLoadFirst && previewFolderState.files.length) {
+        const inp = document.getElementById("mdInput");
+        const curText = String(inp?.value || "").trim();
+        const isDefaultSample = !curText || curText.startsWith("# 示例预览");
+        if (isDefaultSample) {
+          const first = previewFolderState.files[0];
+          const sel = document.getElementById("exportSelect");
+          if (sel) sel.value = "file::" + first.abs_path;
+          await loadLocalFileIntoPreview(first.abs_path);
+        }
+      }
+    } catch (err) {
+      if (!silent) toast("读取文件夹失败：" + err.message);
+      if (silent) {
+        previewFolderState = { dir: "", name: "", files: [] };
+        renderExportSelect();
+      }
+    }
+  }
+
+  function refreshPreviewFolderIfSelected(silent = true) {
+    if (previewFolderState.dir) {
+      loadPreviewFolder(previewFolderState.dir, { silent, autoLoadFirst: false });
+    }
+  }
+
+  async function pickPreviewFolder() {
+    try {
+      let picked = null;
+      if (typeof window.__COOPERATION_HUD__?.pickLocalFolder === "function") {
+        picked = await window.__COOPERATION_HUD__.pickLocalFolder({
+          initialPath: previewFolderState.dir || "",
+          prompt: "选择要预览 Markdown / 文本文件的文件夹",
+          autoActivate: false,
+        });
+      } else {
+        const res = await api("/api/cooperation/workspace/pick-folder", {
+          method: "POST",
+          body: JSON.stringify({
+            initial_path: previewFolderState.dir || "",
+            prompt: "选择要预览 Markdown / 文本文件的文件夹",
+            auto_activate: false,
+          }),
+        });
+        picked = { cancelled: Boolean(res.cancelled || !res.path), path: res.path || "" };
+      }
+      if (!picked || picked.cancelled || !picked.path) return;
+      await loadPreviewFolder(picked.path, { silent: false, autoLoadFirst: true });
+    } catch (err) {
+      toast("选择文件夹失败：" + err.message);
+    }
+  }
+
+  document.getElementById("btnPickPreviewFolder")?.addEventListener("click", pickPreviewFolder);
+  document.getElementById("btnClearPreviewFolder")?.addEventListener("click", () => {
+    loadPreviewFolder("");
+    toast("已切回默认已导出会话列表");
+  });
+  updatePreviewFolderUi();
+  if (previewFolderState.dir) {
+    loadPreviewFolder(previewFolderState.dir, { silent: true, autoLoadFirst: false });
   }
 
   async function loadExportedIntoPreview(convId) {
@@ -6538,34 +7138,117 @@ flowchart LR
   }
 
   document.getElementById("exportSelect").onchange = (e) => {
-    if (e.target.value) loadExportedIntoPreview(e.target.value);
+    const val = e.target.value;
+    if (!val) return;
+    if (val.startsWith("file::")) {
+      loadLocalFileIntoPreview(val.slice("file::".length));
+    } else {
+      loadExportedIntoPreview(val);
+    }
   };
 
-  const MD_SOURCE_MODE_KEY = "cooperation_preview_src_mode_v1";
-  const MD_SOURCE_MODES = ["full", "compact", "hidden"];
-  const MD_SOURCE_LABELS = { full: "原文: 展开", compact: "原文: 精简", hidden: "原文: 隐藏" };
-  function applyMdSourceMode(mode) {
-    const safeMode = MD_SOURCE_MODES.includes(mode) ? mode : "full";
-    const layout = document.querySelector("#view-preview .preview-layout");
-    if (layout) {
-      layout.classList.toggle("src-compact", safeMode === "compact");
-      layout.classList.toggle("src-hidden", safeMode === "hidden");
+  // Interactive split-pane (drag ratio + direct collapse/expand arrows)
+  let previewSplitState = (() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(PREVIEW_SPLIT_KEY) || "null");
+      if (saved && typeof saved === "object") {
+        const ratio = Math.max(18, Math.min(82, Number(saved.ratio) || 48));
+        const mode = ["split", "right-only", "left-only"].includes(saved.mode) ? saved.mode : "split";
+        return { ratio, mode };
+      }
+    } catch {}
+    return { ratio: 48, mode: "split" };
+  })();
+
+  function applyPreviewSplitState() {
+    const splitEl = document.getElementById("previewSplit");
+    if (!splitEl) return;
+    splitEl.style.setProperty("--split-pct", previewSplitState.ratio.toFixed(1) + "%");
+    splitEl.setAttribute("data-pane-mode", previewSplitState.mode);
+    const leftBtn = document.getElementById("btnHidePreviewLeft");
+    const rightBtn = document.getElementById("btnHidePreviewRight");
+    if (leftBtn) {
+      const isLeftOnly = previewSplitState.mode === "left-only";
+      leftBtn.title = isLeftOnly ? "展开右侧展示框" : "隐藏左侧输入框";
+      leftBtn.setAttribute("aria-label", leftBtn.title);
     }
-    const btn = document.getElementById("btnToggleMdSource");
-    if (btn) btn.textContent = MD_SOURCE_LABELS[safeMode] || "原文: 展开";
-    try { localStorage.setItem(MD_SOURCE_MODE_KEY, safeMode); } catch {}
+    if (rightBtn) {
+      const isRightOnly = previewSplitState.mode === "right-only";
+      rightBtn.title = isRightOnly ? "展开左侧输入框" : "隐藏右侧展示框";
+      rightBtn.setAttribute("aria-label", rightBtn.title);
+    }
+    try { localStorage.setItem(PREVIEW_SPLIT_KEY, JSON.stringify(previewSplitState)); } catch {}
   }
-  applyMdSourceMode((() => { try { return localStorage.getItem(MD_SOURCE_MODE_KEY) || "full"; } catch { return "full"; } })());
-  document.getElementById("btnToggleMdSource")?.addEventListener("click", () => {
-    let cur = "full";
-    try { cur = localStorage.getItem(MD_SOURCE_MODE_KEY) || "full"; } catch {}
-    const next = MD_SOURCE_MODES[(MD_SOURCE_MODES.indexOf(cur) + 1) % MD_SOURCE_MODES.length];
-    applyMdSourceMode(next);
+
+  applyPreviewSplitState();
+
+  document.getElementById("btnHidePreviewLeft")?.addEventListener("pointerdown", (e) => e.stopPropagation());
+  document.getElementById("btnHidePreviewRight")?.addEventListener("pointerdown", (e) => e.stopPropagation());
+  document.getElementById("btnHidePreviewLeft")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    previewSplitState.mode = previewSplitState.mode === "left-only" ? "split" : "right-only";
+    applyPreviewSplitState();
   });
+  document.getElementById("btnHidePreviewRight")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    previewSplitState.mode = previewSplitState.mode === "right-only" ? "split" : "left-only";
+    applyPreviewSplitState();
+  });
+
+  const previewSplitterEl = document.getElementById("previewSplitter");
+  if (previewSplitterEl) {
+    previewSplitterEl.addEventListener("dblclick", (e) => {
+      if (e.target.closest("button")) return;
+      previewSplitState.mode = "split";
+      previewSplitState.ratio = 50;
+      applyPreviewSplitState();
+    });
+    previewSplitterEl.addEventListener("pointerdown", (e) => {
+      if (e.target.closest("button")) return;
+      if (previewSplitState.mode !== "split") return;
+      const splitEl = document.getElementById("previewSplit");
+      if (!splitEl) return;
+      e.preventDefault();
+      splitEl.classList.add("is-dragging");
+      previewSplitterEl.setPointerCapture?.(e.pointerId);
+      const rect = splitEl.getBoundingClientRect();
+      const onMove = (ev) => {
+        if (rect.width <= 0) return;
+        const pct = ((ev.clientX - rect.left) / rect.width) * 100;
+        previewSplitState.ratio = Math.max(18, Math.min(82, pct));
+        splitEl.style.setProperty("--split-pct", previewSplitState.ratio.toFixed(1) + "%");
+      };
+      const onUp = () => {
+        splitEl.classList.remove("is-dragging");
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+        applyPreviewSplitState();
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    });
+  }
+
+  // Collapsible outline toggle (collapsed by default so editor + preview fill 100% area)
+  function applyPreviewOutlineOpen(isOpen) {
+    const el = document.getElementById("previewOutline");
+    const btn = document.getElementById("btnTogglePreviewOutline");
+    if (el) el.classList.toggle("is-collapsed", !isOpen);
+    if (btn) btn.classList.toggle("primary", Boolean(isOpen));
+    try { localStorage.setItem(PREVIEW_OUTLINE_KEY, isOpen ? "1" : "0"); } catch {}
+  }
+  applyPreviewOutlineOpen((() => { try { return localStorage.getItem(PREVIEW_OUTLINE_KEY) === "1"; } catch { return false; } })());
+  document.getElementById("btnTogglePreviewOutline")?.addEventListener("click", () => {
+    const el = document.getElementById("previewOutline");
+    applyPreviewOutlineOpen(Boolean(el?.classList.contains("is-collapsed")));
+  });
+
   let _mdInputRenderTimer = null;
   document.getElementById("mdInput")?.addEventListener("input", () => {
     if (_mdInputRenderTimer) clearTimeout(_mdInputRenderTimer);
-    _mdInputRenderTimer = setTimeout(() => { renderMarkdownPreview(); }, 220);
+    _mdInputRenderTimer = setTimeout(() => { renderMarkdownPreview(); }, 180);
   });
   document.getElementById("mdInput")?.addEventListener("paste", () => {
     setTimeout(() => { renderMarkdownPreview(); }, 20);
@@ -7112,11 +7795,6 @@ flowchart LR
   };
   document.getElementById("btnExportBundle").onclick = () => exportResearchBundle();
 
-  document.getElementById("btnRenderNow").onclick = renderMarkdownPreview;
-  document.getElementById("mdInput").addEventListener("input", () => {
-    clearTimeout(window._mdTimer);
-    window._mdTimer = setTimeout(renderMarkdownPreview, 350);
-  });
   document.getElementById("btnCopyMd").onclick = async () => {
     await copyText(document.getElementById("mdInput").value);
     toast("已复制 Markdown");
@@ -8152,14 +8830,11 @@ flowchart LR
             '<span class="quota-tier-badge">' + esc(acct.tier || "Google AI Pro") + '</span>' +
             accountChipHtml +
             liveStatusBadge +
+            '<button id="btnAddMoreAccountInline" class="btn xs" type="button" title="添加或管理多个 Google 账号">+ 添加账号</button>' +
           '</div>' +
-          (advice?.summary
-            ? '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:3px;"><span class="quota-hero-advice">' + esc(advice.summary) + '</span></div>'
-            : '') +
         '</div>' +
         '<div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">' +
-          '<span class="tag-quiet"><span class="ink-dot ok"></span>自动刷新 · 5s / App 15s' + (fetchedStr ? (' · ' + esc(fetchedStr)) : '') + '</span>' +
-          '<button id="btnRefreshAllQuota" class="btn xs" type="button" title="立即强制刷新全部额度（Antigravity + Gemini App + 订阅池）">立即刷新</button>' +
+          '<span class="tag-quiet" style="font-variant-numeric:tabular-nums;"><span class="ink-dot ok"></span>自动刷新 · 5s / App 15s' + (fetchedStr ? (' · ' + esc(fetchedStr)) : '') + '</span>' +
         '</div>' +
       '</div>';
 
@@ -8401,25 +9076,33 @@ flowchart LR
 
       const sc = gemApp.silent_channel || {};
       const scText = sc.label || "后台无感同步（A 优先 → B 备选）";
+      const gemAppOpenAttr = getQuotaFoldOpen("gemapp", true) ? " open" : "";
       gemAppHtml =
-        '<div class="quota-section-head"><span>Gemini App 官方双周期用量</span><span class="card-meta">' + esc(scText) + (syncedAtStr ? (' · ' + esc(syncedAtStr)) : '') + '</span></div>' +
-        '<div class="quota-card quota-gem-card">' +
-          '<div class="quota-card-head">' +
-            '<span class="quota-card-title">' + esc(gemApp.title) + '</span>' +
-            '<div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">' +
-              '<span class="tag-quiet">' + fmtInkBadge(gemApp.badge || "") + '</span>' +
-              '<button id="btnWakeGeminiApp" class="btn xs' + (gemIsIdle && !gemWakeDisabled ? ' primary' : '') + '" type="button" data-wake-pool="__gemini_app__"' + (gemWakeDisabled ? ' disabled' : '') + ' style="font-variant-numeric:tabular-nums;" title="向 Gemini.app 新对话发送极轻消息 Hi，立即启动 5 小时滚动窗口计时并自动刷新额度">' + esc(gemWakeLabel) + '</button>' +
+        '<details class="quota-section-fold" data-quota-fold="gemapp"' + gemAppOpenAttr + '>' +
+          '<summary class="quota-section-head">' +
+            '<span class="quota-section-fold-title"><span class="fold-caret" aria-hidden="true">▸</span><span>Gemini App 官方双周期用量</span></span>' +
+            '<span class="card-meta">' + esc(scText) + (syncedAtStr ? (' · ' + esc(syncedAtStr)) : '') + '</span>' +
+          '</summary>' +
+          '<div class="quota-section-fold-body">' +
+            '<div class="quota-card quota-gem-card">' +
+              '<div class="quota-card-head">' +
+                '<span class="quota-card-title">' + esc(gemApp.title) + '</span>' +
+                '<div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">' +
+                  '<span class="tag-quiet">' + fmtInkBadge(gemApp.badge || "") + '</span>' +
+                  '<button id="btnWakeGeminiApp" class="btn xs' + (gemIsIdle && !gemWakeDisabled ? ' primary' : '') + '" type="button" data-wake-pool="__gemini_app__"' + (gemWakeDisabled ? ' disabled' : '') + ' style="font-variant-numeric:tabular-nums;" title="向 Gemini.app 新对话发送极轻消息 Hi，立即启动 5 小时滚动窗口计时并自动刷新额度">' + esc(gemWakeLabel) + '</button>' +
+                '</div>' +
+              '</div>' +
+              officialBlocksHtml +
+              '<div class="card-meta" style="margin-top:4px;padding-top:6px;border-top:1px solid color-mix(in srgb, var(--border) 55%, transparent);">本地提问次数统计（自动统计）</div>' +
+              '<div class="quota-stat-strip">' +
+                '<div class="quota-stat-cell"><div class="quota-stat-val">' + usedToday + '</div><div class="quota-stat-lbl">今日提问</div></div>' +
+                '<div class="quota-stat-cell"><div class="quota-stat-val">' + Number(gemApp.turns_5h || 0) + '</div><div class="quota-stat-lbl">近 5 小时</div></div>' +
+                '<div class="quota-stat-cell"><div class="quota-stat-val">' + Number(gemApp.turns_7d || 0) + '</div><div class="quota-stat-lbl">近 7 天</div></div>' +
+                '<div class="quota-stat-cell"><div class="quota-stat-val">' + Number(gemApp.turns_30d || 0) + '</div><div class="quota-stat-lbl">近 30 天</div></div>' +
+              '</div>' +
             '</div>' +
           '</div>' +
-          officialBlocksHtml +
-          '<div class="card-meta" style="margin-top:4px;padding-top:6px;border-top:1px solid color-mix(in srgb, var(--border) 55%, transparent);">本地提问次数统计（自动统计）</div>' +
-          '<div class="quota-stat-strip">' +
-            '<div class="quota-stat-cell"><div class="quota-stat-val">' + usedToday + '</div><div class="quota-stat-lbl">今日提问</div></div>' +
-            '<div class="quota-stat-cell"><div class="quota-stat-val">' + Number(gemApp.turns_5h || 0) + '</div><div class="quota-stat-lbl">近 5 小时</div></div>' +
-            '<div class="quota-stat-cell"><div class="quota-stat-val">' + Number(gemApp.turns_7d || 0) + '</div><div class="quota-stat-lbl">近 7 天</div></div>' +
-            '<div class="quota-stat-cell"><div class="quota-stat-val">' + Number(gemApp.turns_30d || 0) + '</div><div class="quota-stat-lbl">近 30 天</div></div>' +
-          '</div>' +
-        '</div>';
+        '</details>';
     }
 
     // 3.2 Inline Quota Usage Alert Panel (Model Multi-Select + 5h/Weekly Pool + Percentage Threshold)
@@ -8723,22 +9406,26 @@ flowchart LR
         '</details>';
     }
 
+    const agyOpenAttr = getQuotaFoldOpen("agy", true) ? " open" : "";
+    const agySectionHtml =
+      '<details class="quota-section-fold" data-quota-fold="agy"' + agyOpenAttr + '>' +
+        '<summary class="quota-section-head">' +
+          '<span class="quota-section-fold-title"><span class="fold-caret" aria-hidden="true">▸</span><span>Antigravity IDE / CLI（' + (acct.is_live ? '实时双周期池' : '账号快照') + '）</span></span>' +
+          '<span class="card-meta">' + esc(agySectionMeta) + '</span>' +
+        '</summary>' +
+        '<div class="quota-section-fold-body"><div class="quota-grid-2">' + agyCardsHtml + '</div></div>' +
+      '</details>';
+
     root.innerHTML =
       heroHtml +
       compareHtml +
       advisorHtml +
-      '<div id="quotaResetAlertSlot"></div>' +
-      '<div class="quota-section-head">' +
-        '<span>Antigravity IDE / CLI（' + (acct.is_live ? '实时双周期池' : '账号快照') + '）</span>' +
-        '<span class="card-meta">' + esc(agySectionMeta) + '</span>' +
-      '</div>' +
-      '<div class="quota-grid-2">' + agyCardsHtml + '</div>' +
+      agySectionHtml +
       gemAppHtml +
       quotaAlertSectionHtml +
       externalApiHtml +
       commonSectionHtml +
       exclusiveHtml;
-    window.__COOPERATION_NEWS__?.renderQuotaResetSlot?.();
 
     root.querySelectorAll("details[data-quota-fold]").forEach((det) => {
       det.addEventListener("toggle", () => {
@@ -8788,16 +9475,29 @@ flowchart LR
     };
 
     const refreshAllBtn = document.getElementById("btnRefreshAllQuota");
-    if (refreshAllBtn) {
-      refreshAllBtn.onclick = async () => {
-        if (refreshAllBtn.disabled) return;
-        refreshAllBtn.disabled = true;
-        refreshAllBtn.textContent = "刷新中…";
+    const floatRefreshBtn = document.getElementById("btnFloatRefreshQuota");
+    const refreshTitle = "立即强制刷新全部额度（Antigravity + Gemini App + 订阅池）" + (fetchedStr ? (" · 上次 " + fetchedStr) : "");
+    if (refreshAllBtn) refreshAllBtn.title = refreshTitle;
+    if (floatRefreshBtn) floatRefreshBtn.title = refreshTitle;
+    updateQuotaFloatRefresh();
+    if (refreshAllBtn || floatRefreshBtn) {
+      const setRefreshBtnBusy = (busy) => {
+        [document.getElementById("btnRefreshAllQuota"), document.getElementById("btnFloatRefreshQuota")].forEach((curBtn) => {
+          if (!curBtn) return;
+          curBtn.disabled = busy;
+          curBtn.classList.toggle("is-spinning", busy);
+          const lbl = curBtn.querySelector(".btn-label");
+          if (lbl) lbl.textContent = busy ? "刷新中…" : "立即刷新";
+        });
+      };
+      const handleRefreshAllQuota = async () => {
+        const activeBtn = document.getElementById("btnRefreshAllQuota") || document.getElementById("btnFloatRefreshQuota");
+        if (activeBtn?.disabled) return;
+        setRefreshBtnBusy(true);
         let gemChannelUsed = "";
         try {
           const tasks = [
             refreshQuotaPill(true),
-            window.__COOPERATION_NEWS__?.refreshQuotaResetBanner?.(true)?.catch?.(() => {}),
             (async () => {
               const targetAcctId = latestQuotaData?.account?.id || acct.id || "";
               const chanAOnline = Boolean(latestQuotaData?.gemini_app?.silent_channel?.channel_a_online);
@@ -8849,13 +9549,11 @@ flowchart LR
         } catch (err) {
           toast("刷新失败：" + (err?.message || "请重试"));
         } finally {
-          const curBtn = document.getElementById("btnRefreshAllQuota");
-          if (curBtn) {
-            curBtn.disabled = false;
-            curBtn.textContent = "立即刷新";
-          }
+          setRefreshBtnBusy(false);
         }
       };
+      if (refreshAllBtn) refreshAllBtn.onclick = handleRefreshAllQuota;
+      if (floatRefreshBtn) floatRefreshBtn.onclick = handleRefreshAllQuota;
     }
 
     root.querySelectorAll("[data-wake-pool]").forEach((btn) => {
