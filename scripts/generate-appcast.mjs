@@ -138,7 +138,7 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (!args.version) {
     const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), "package.json"), "utf8"));
-    args.version = String(pkg.version || "1.5.0").replace(/^v/, "");
+    args.version = String(pkg.version || "1.5.1").replace(/^v/, "");
   }
   if (!args.dmg) {
     const defaultDmg = path.resolve(process.cwd(), "dist", `Gemini-Cooperation-${args.version}-arm64.dmg`);

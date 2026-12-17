@@ -13,9 +13,9 @@ export function getCurrentAppVersion() {
   if (fromEnv) return fromEnv;
   try {
     const pkg = JSON.parse(fs.readFileSync(PKG_PATH, "utf8"));
-    return String(pkg.version || "1.5.0").trim().replace(/^v/, "");
+    return String(pkg.version || "1.5.1").trim().replace(/^v/, "");
   } catch {
-    return "1.5.0";
+    return "1.5.1";
   }
 }
 

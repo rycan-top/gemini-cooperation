@@ -480,7 +480,7 @@ async function startCooperationOnly({ port }) {
       sendJson(res, 200, {
         ok: true,
         server: "gemini-cooperation",
-        version: "1.5.0",
+        version: "1.5.1",
         role: "cooperation-only",
         localUiPort: uiPort,
       });

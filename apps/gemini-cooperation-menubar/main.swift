@@ -1445,7 +1445,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     }
 
     private func appShortVersion() -> String {
-        return (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.5.0"
+        return (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.5.1"
     }
 
     private func isSparkleAvailable() -> Bool {

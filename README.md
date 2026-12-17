@@ -23,8 +23,8 @@ curl -fsSL https://raw.githubusercontent.com/rycan-top/gemini-cooperation/main/s
 
 | 版本 | 体积 | 直接下载链接 | 说明 |
 | --- | ---: | --- | --- |
-| **轻量版（Lite）** | **9.9 MB** | [点击下载 Gemini-Cooperation-1.5.0-arm64-lite.dmg](https://github.com/rycan-top/gemini-cooperation/releases/latest/download/Gemini-Cooperation-1.5.0-arm64-lite.dmg) | 推荐开发者，本机已有 Node.js ≥ 22.5 即可双击即用 |
-| **独立版（Standalone）** | **36 MB** | [点击下载 Gemini-Cooperation-1.5.0-arm64-standalone.dmg](https://github.com/rycan-top/gemini-cooperation/releases/latest/download/Gemini-Cooperation-1.5.0-arm64-standalone.dmg) | 内置 Node.js 22 运行时，完全零依赖开箱即用 |
+| **轻量版（Lite）** | **9.9 MB** | [点击下载 Gemini-Cooperation-1.5.1-arm64-lite.dmg](https://github.com/rycan-top/gemini-cooperation/releases/latest/download/Gemini-Cooperation-1.5.1-arm64-lite.dmg) | 推荐开发者，本机已有 Node.js ≥ 22.5 即可双击即用 |
+| **独立版（Standalone）** | **36 MB** | [点击下载 Gemini-Cooperation-1.5.1-arm64-standalone.dmg](https://github.com/rycan-top/gemini-cooperation/releases/latest/download/Gemini-Cooperation-1.5.1-arm64-standalone.dmg) | 内置 Node.js 22 运行时，完全零依赖开箱即用 |
 
 > *浏览器直接下载 `.dmg` 拖入 `/Applications` 后，如首次打开提示「无法验证开发者」，执行一次 `xattr -dr com.apple.quarantine "/Applications/Gemini Cooperation.app"` 即可直接双击启动（无需进入系统设置）。*
 

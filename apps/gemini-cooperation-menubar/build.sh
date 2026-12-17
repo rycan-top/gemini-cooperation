@@ -103,13 +103,13 @@ NODE22_BIN="$(find_node22 || true)"
 APP_VERSION="${VERSION_OVERRIDE}"
 if [[ -z "${APP_VERSION}" ]]; then
   if [[ -n "${NODE22_BIN}" && -f "${REPO_ROOT}/package.json" ]]; then
-    APP_VERSION="$("${NODE22_BIN}" -p 'require(process.argv[1]).version || "1.5.0"' "${REPO_ROOT}/package.json" 2>/dev/null || echo "1.5.0")"
+    APP_VERSION="$("${NODE22_BIN}" -p 'require(process.argv[1]).version || "1.5.1"' "${REPO_ROOT}/package.json" 2>/dev/null || echo "1.5.1")"
   else
-    APP_VERSION="$(grep -E '"version"' "${REPO_ROOT}/package.json" 2>/dev/null | head -n 1 | sed -E 's/.*"version"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/' || echo "1.5.0")"
+    APP_VERSION="$(grep -E '"version"' "${REPO_ROOT}/package.json" 2>/dev/null | head -n 1 | sed -E 's/.*"version"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/' || echo "1.5.1")"
   fi
 fi
 APP_VERSION="${APP_VERSION#v}"
-[[ -n "${APP_VERSION}" ]] || APP_VERSION="1.5.0"
+[[ -n "${APP_VERSION}" ]] || APP_VERSION="1.5.1"
 
 REPO_SLUG="${COOPERATION_GITHUB_REPO:-rycan-top/gemini-cooperation}"
 BUNDLE_ID="${COOPERATION_BUNDLE_ID:-local.macmcp.gemini-cooperation-menubar}"
