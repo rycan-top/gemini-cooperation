@@ -414,16 +414,34 @@
 
   function renderAntigravityVersionStrip(surfaces) {
     if (!Array.isArray(surfaces) || !surfaces.length) return "";
+    const allItems = Array.isArray(feedData?.items) ? feedData.items : [];
+    const resolveSurfaceUrl = (s) => {
+      if (s?.url && /^https?:\/\//i.test(s.url)) return s.url;
+      const surf = String(s?.surface || "").toLowerCase();
+      const ver = String(s?.latest_version || "").toLowerCase();
+      const matched = allItems.find((it) => {
+        if (!it?.url) return false;
+        const u = String(it.url).toLowerCase();
+        const t = String(it.title || "").toLowerCase();
+        const v = String(it.version || "").toLowerCase();
+        return u.includes("antigravity.google") && ((ver && v === ver) || (surf && t.includes(surf)));
+      });
+      return matched?.url || "https://antigravity.google/docs/changelog";
+    };
     return (
       '<div class="news-version-strip">' +
         surfaces
-          .map((s) => (
-            '<div class="news-ver-cell">' +
-              '<div class="news-ver-lbl">' + esc(s.surface) + "</div>" +
-              '<div class="news-ver-val">' + esc(s.latest_version || "--") + "</div>" +
-              '<div class="news-ver-date">' + esc(s.latest_date || "") + "</div>" +
-            "</div>"
-          ))
+          .map((s) => {
+            const href = resolveSurfaceUrl(s);
+            const tip = "前往官网查看 " + (s.title || ((s.surface || "") + " " + (s.latest_version || "")).trim()) + " 更新详情";
+            return (
+              '<a class="news-ver-cell" href="' + esc(href) + '" target="_blank" rel="noopener noreferrer" title="' + esc(tip) + '">' +
+                '<div class="news-ver-lbl"><span>' + esc(s.surface) + '</span><span class="news-ver-ext" aria-hidden="true">↗</span></div>' +
+                '<div class="news-ver-val">' + esc(s.latest_version || "--") + "</div>" +
+                '<div class="news-ver-date">' + esc(s.latest_date || "") + "</div>" +
+              "</a>"
+            );
+          })
           .join("") +
       "</div>"
     );

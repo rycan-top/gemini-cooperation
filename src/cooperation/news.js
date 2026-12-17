@@ -364,6 +364,8 @@ export function parseAntigravityChangelogMd(md, { maxPerSurface = 5, maxTotal = 
         surface: s.name,
         latest_version: sliced[0].version,
         latest_date: sliced[0].date,
+        url: sliced[0].url || "https://antigravity.google/docs/changelog",
+        title: sliced[0].title || `${s.name} ${sliced[0].version || ""}`.trim(),
         count: sliced.length,
       });
       for (const item of sliced) {

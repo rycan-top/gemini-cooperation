@@ -1931,18 +1931,46 @@
 }
 
 .news-ver-cell {
+  display: block;
   padding: 8px 10px;
   border-radius: 10px;
   background: var(--panel);
   border: 1px solid var(--border);
+  text-decoration: none;
+  color: inherit;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, transform 140ms ease;
+}
+
+.news-ver-cell:hover {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: color-mix(in srgb, var(--accent) 6%, var(--panel));
+  transform: translateY(-1px);
 }
 
 .news-ver-lbl {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
   font-size: 10.5px;
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.news-ver-ext {
+  font-size: 10px;
+  opacity: 0.45;
+  flex-shrink: 0;
+  transition: opacity 140ms ease, transform 140ms ease;
+}
+
+.news-ver-cell:hover .news-ver-ext {
+  opacity: 1;
+  color: var(--accent);
+  transform: translate(1px, -1px);
 }
 
 .news-ver-val {
