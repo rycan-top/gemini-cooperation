@@ -206,9 +206,17 @@ if [[ "${LITE_MODE}" -eq 0 ]]; then
   fi
 
   NODE_VER="$("${NODE22_BIN}" -v)"
-  echo "→ 正在内嵌 Node.js ${NODE_VER} 运行时与协作服务端..."
+  NON_SYS_DEPS="$(otool -L "${NODE22_BIN}" | tail -n +2 | awk '{print $1}' | grep -Ev '^(/System/Library/|/usr/lib/)' || true)"
+  if [[ -n "${NON_SYS_DEPS}" ]]; then
+    echo "❌ 检测到动态链接外部库的 Node.js 二进制（如 Homebrew @rpath/libnode.*.dylib），打包到其他 Mac 会因缺少动态库启动失败：" >&2
+    echo "${NON_SYS_DEPS}" >&2
+    echo "   请改用 nodejs.org 官方 darwin-arm64 预编译包或 nvm 安装的 Node 22，并通过 COOPERATION_NODE_BIN=/path/to/node 指定。" >&2
+    exit 1
+  fi
+  echo "→ 正在内嵌独立 Node.js ${NODE_VER} 运行时与协作服务端..."
   cp -L "${NODE22_BIN}" "${MACOS_DIR}/node"
   chmod 755 "${MACOS_DIR}/node"
+  "${MACOS_DIR}/node" -v >/dev/null
 
   mkdir -p "${SERVER_RES_DIR}"
   cp "${REPO_ROOT}/package.json" "${SERVER_RES_DIR}/package.json"

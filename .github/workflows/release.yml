@@ -39,6 +39,30 @@ jobs:
           node-version: "22"
           cache: "npm"
 
+      - name: Download official standalone Node.js 22 binary (darwin-arm64)
+        run: |
+          NODE_DIST_DIR="${RUNNER_TEMP}/standalone-node"
+          mkdir -p "${NODE_DIST_DIR}"
+          BASE_URL="https://nodejs.org/dist/latest-v22.x"
+          SHA_LINE="$(curl -fsSL "${BASE_URL}/SHASUMS256.txt" | grep 'darwin-arm64\.tar\.gz$' | head -n 1)"
+          [[ -n "${SHA_LINE}" ]] || { echo "Failed to locate darwin-arm64 tarball in SHASUMS256.txt" >&2; exit 1; }
+          TARBALL="$(echo "${SHA_LINE}" | awk '{print $2}')"
+          echo "Downloading standalone ${TARBALL}..."
+          curl -fL "${BASE_URL}/${TARBALL}" -o "${NODE_DIST_DIR}/${TARBALL}"
+          (cd "${NODE_DIST_DIR}" && echo "${SHA_LINE}" | shasum -a 256 -c -)
+          tar -xzf "${NODE_DIST_DIR}/${TARBALL}" -C "${NODE_DIST_DIR}"
+          STANDALONE_BIN="$(find "${NODE_DIST_DIR}" -maxdepth 3 -path "*/bin/node" -type f | head -n 1)"
+          [[ -x "${STANDALONE_BIN}" ]] || { echo "Extracted node binary missing" >&2; exit 1; }
+          echo "=== otool -L ${STANDALONE_BIN} ==="
+          otool -L "${STANDALONE_BIN}"
+          NON_SYS="$(otool -L "${STANDALONE_BIN}" | tail -n +2 | awk '{print $1}' | grep -Ev '^(/System/Library/|/usr/lib/)' || true)"
+          if [[ -n "${NON_SYS}" ]]; then
+            echo "Unexpected non-system dylibs: ${NON_SYS}" >&2
+            exit 1
+          fi
+          echo "Standalone Node version: $("${STANDALONE_BIN}" -v) ($(ls -lh "${STANDALONE_BIN}" | awk '{print $5}'))"
+          echo "COOPERATION_NODE_BIN=${STANDALONE_BIN}" >> "$GITHUB_ENV"
+
       - name: Resolve release version
         id: meta
         run: |
@@ -154,6 +178,23 @@ jobs:
           fi
           bash apps/gemini-cooperation-menubar/build.sh "${ARGS[@]}"
 
+      - name: Verify built DMG & embedded standalone Node runtime
+        run: |
+          VER="${{ steps.meta.outputs.version }}"
+          DMG_PATH="dist/Gemini-Cooperation-${VER}-arm64.dmg"
+          VERIFY_MNT="${RUNNER_TEMP}/verify-dmg-mnt"
+          mkdir -p "${VERIFY_MNT}"
+          trap 'hdiutil detach "${VERIFY_MNT}" -quiet 2>/dev/null || true; rmdir "${VERIFY_MNT}" 2>/dev/null || true' EXIT
+          hdiutil verify "${DMG_PATH}"
+          hdiutil attach "${DMG_PATH}" -mountpoint "${VERIFY_MNT}" -nobrowse -readonly -quiet
+          APP_PATH="${VERIFY_MNT}/Gemini Cooperation.app"
+          codesign --verify --deep --strict "${APP_PATH}"
+          echo "Embedded node size: $(ls -lh "${APP_PATH}/Contents/MacOS/node" | awk '{print $5}')"
+          otool -L "${APP_PATH}/Contents/MacOS/node"
+          "${APP_PATH}/Contents/MacOS/node" -v
+          "${APP_PATH}/Contents/MacOS/node" "${APP_PATH}/Contents/Resources/server/src/index.js" --doctor | head -n 15
+          echo "✓ DMG self-contained runtime check passed."
+
       - name: Sign DMG with Sparkle EdDSA key (if configured)
         id: eddsa
         env:
@@ -192,12 +233,28 @@ jobs:
             --checksums "dist/SHA256SUMS.txt" \
             --notes "${NOTES}"
 
+      - name: Generate release notes body
+        run: |
+          VER="${{ steps.meta.outputs.version }}"
+          cat > dist/RELEASE_BODY.md <<BODY
+          ### macOS 独立安装版（Apple Silicon / M 系列芯片 · macOS 13+）
+
+          1. 下载下方 **\`Gemini-Cooperation-${VER}-arm64.dmg\`**，双击打开并将 **\`Gemini Cooperation.app\`** 拖入 **\`Applications\`（应用程序）**。
+          2. **首次打开解除安全拦截**（当前未配置付费 Developer ID 公证时）：
+             - 前往 **「系统设置 → 隐私与安全性」**，在拦截提示旁点击 **「仍要打开」**；
+             - 或在终端执行一次：\`xattr -cr "/Applications/Gemini Cooperation.app"\`
+          3. 双击启动即可自动唤醒内置协作引擎（已内嵌官方独立 Node.js 22 运行时，无需本地安装 Node.js 或 Git），首次启动将弹出 3 步权限引导向导。
+
+          > Intel Mac 用户请克隆仓库后运行 \`npm install && npm run install:app\` 本地构建。
+          BODY
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: Gemini Cooperation ${{ steps.meta.outputs.tag }}
           draft: ${{ inputs.draft || false }}
+          body_path: dist/RELEASE_BODY.md
           generate_release_notes: true
           files: |
             dist/Gemini-Cooperation-${{ steps.meta.outputs.version }}-arm64.dmg
