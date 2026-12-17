@@ -9,6 +9,16 @@
   let tunnelSwitching = false;
   let pinState = null;
   let researchState = null;
+  let toolCatalogState = null;
+  let catalogSearchQuery = "";
+  let catalogModeFilter = "all"; // all | ro | rw
+  let auditModalTab = "audit";
+  let auditModalData = {
+    audit: { path: "", entries: [] },
+    snapshots: { dir: "", snapshots: [] },
+    trace: { enabled: false, path: "", entries: [] },
+    control: { paused: false, reason: "", updatedAt: null },
+  };
 
   // ===== 1. FLOATING LOCAL PIN APPROVAL BANNER =====
   function renderPinBanner() {
@@ -529,12 +539,273 @@
     }
   });
 
+  // ===== 5. MCP TOOL CATALOG (CATEGORIZED ALL REGISTERED TOOLS) =====
+  function renderToolCatalog() {
+    const root = document.getElementById("mcpToolCatalogRoot");
+    const countEl = document.getElementById("mcpCatalogCountMeta");
+    if (!root) return;
+    if (!toolCatalogState) {
+      root.innerHTML = '<div class="card-meta">正在读取已注册 MCP 工具分类…</div>';
+      return;
+    }
+
+    const total = Number(toolCatalogState.total || 0);
+    const roCount = Number(toolCatalogState.read_only_count || 0);
+    const rwCount = Number(toolCatalogState.write_count || 0);
+    const categories = Array.isArray(toolCatalogState.categories) ? toolCatalogState.categories : [];
+    if (countEl) {
+      countEl.textContent = "共 " + total + " 个工具 · " + categories.length + " 个分类（Profile: " + (toolCatalogState.profile || "full") + "）";
+    }
+
+    const q = catalogSearchQuery.trim().toLowerCase();
+    const filteredCategories = categories
+      .map((cat) => {
+        const catMatches = q && String(cat.label || "").toLowerCase().includes(q);
+        const tools = (cat.tools || []).filter((t) => {
+          if (catalogModeFilter === "ro" && !t.read_only) return false;
+          if (catalogModeFilter === "rw" && t.read_only) return false;
+          if (!q || catMatches) return true;
+          return (
+            String(t.name || "").toLowerCase().includes(q) ||
+            String(t.description || "").toLowerCase().includes(q)
+          );
+        });
+        return { ...cat, tools };
+      })
+      .filter((cat) => cat.tools.length > 0);
+
+    const groupsHtml = filteredCategories.length
+      ? filteredCategories
+          .map((cat) => (
+            '<div class="mcp-cat-card">' +
+              '<div class="mcp-cat-head">' +
+                '<span class="mcp-cat-title">' + esc(cat.label) + '</span>' +
+                '<span class="mcp-cat-count">' + cat.tools.length + '</span>' +
+              '</div>' +
+              '<div class="mcp-cat-tools">' +
+                cat.tools.map((t, idx) => (
+                  '<button type="button" class="mcp-tool-pill ' + (t.read_only ? "ro" : "rw") + '" data-copy-tool="' + esc(t.name) + '" title="' + esc((t.read_only ? "[只读] " : "[写/执行] ") + (t.description || t.name)) + '">' +
+                    '<span class="ink-dot ' + (t.read_only ? "ok" : "warn") + '"></span>' +
+                    '<code>' + esc(t.name) + '</code>' +
+                  '</button>' +
+                  (idx < cat.tools.length - 1 ? '<span class="mcp-tool-sep" aria-hidden="true">、</span>' : '')
+                )).join("") +
+              '</div>' +
+            '</div>'
+          ))
+          .join("")
+      : '<div class="card-meta" style="padding:10px 4px;">没有匹配的 MCP 工具</div>';
+
+    root.innerHTML =
+      '<div class="mcp-catalog-bar">' +
+        '<input id="mcpCatalogSearchInput" class="mcp-catalog-search" type="search" value="' + esc(catalogSearchQuery) + '" placeholder="搜索分类或工具名称（点击工具名可复制）…" />' +
+        '<div class="style-seg" role="group" aria-label="按读写权限筛选">' +
+          '<button type="button" class="style-seg-btn' + (catalogModeFilter === "all" ? " active" : "") + '" data-cat-mode="all">全部 (' + total + ')</button>' +
+          '<button type="button" class="style-seg-btn' + (catalogModeFilter === "ro" ? " active" : "") + '" data-cat-mode="ro">只读 (' + roCount + ')</button>' +
+          '<button type="button" class="style-seg-btn' + (catalogModeFilter === "rw" ? " active" : "") + '" data-cat-mode="rw">写/执行 (' + rwCount + ')</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="mcp-catalog-list">' + groupsHtml + '</div>';
+
+    const searchInp = document.getElementById("mcpCatalogSearchInput");
+    if (searchInp) {
+      searchInp.oninput = (e) => {
+        catalogSearchQuery = e.target.value;
+        const pos = e.target.selectionStart;
+        renderToolCatalog();
+        const nextInp = document.getElementById("mcpCatalogSearchInput");
+        if (nextInp) {
+          nextInp.focus();
+          if (typeof pos === "number") nextInp.setSelectionRange(pos, pos);
+        }
+      };
+    }
+    root.querySelectorAll("[data-cat-mode]").forEach((btn) => {
+      btn.onclick = () => {
+        catalogModeFilter = btn.dataset.catMode || "all";
+        renderToolCatalog();
+      };
+    });
+    root.querySelectorAll("[data-copy-tool]").forEach((btn) => {
+      btn.onclick = () => {
+        const name = btn.dataset.copyTool;
+        if (name) copyText(name, "已复制工具名：" + name);
+      };
+    });
+  }
+
+  async function refreshToolCatalog() {
+    try {
+      toolCatalogState = await api("/api/cooperation/tools/catalog");
+      renderToolCatalog();
+    } catch {}
+  }
+
+  // ===== 6. IN-APP AUDIT MODAL (NO EXTERNAL LINK JUMP) =====
+  function renderAuditModalControl() {
+    const bar = document.getElementById("auditModalCtrlBar");
+    const badge = document.getElementById("auditModalCtrlBadge");
+    const desc = document.getElementById("auditModalCtrlDesc");
+    const btn = document.getElementById("btnAuditModalTogglePause");
+    const ctrl = auditModalData.control || {};
+    if (!bar || !badge || !desc || !btn) return;
+    if (ctrl.paused) {
+      bar.classList.add("is-paused");
+      badge.className = "news-badge bad";
+      badge.textContent = "已暂停写入与执行";
+      desc.textContent = "非只读工具已被本机拦截（只读工具仍可用）。" + (ctrl.updatedAt ? (" 暂停时间：" + ctrl.updatedAt.replace("T", " ").slice(0, 19)) : "");
+      btn.className = "btn xs ok";
+      btn.textContent = "恢复控制";
+    } else {
+      bar.classList.remove("is-paused");
+      badge.className = "news-badge ok";
+      badge.textContent = "正常运行中";
+      desc.textContent = "所有读写与执行工具正常放行。可随时暂停写入与执行（不断开 MCP 连接，只读工具仍可用）。";
+      btn.className = "btn xs danger";
+      btn.textContent = "暂停写入与执行";
+    }
+  }
+
+  function renderAuditModalBody() {
+    renderAuditModalControl();
+    const q = (document.getElementById("auditModalFilter")?.value || "").trim().toLowerCase();
+    const pathEl = document.getElementById("auditModalPathLabel");
+    const contentEl = document.getElementById("auditModalContent");
+    const countPill = document.getElementById("auditModalCountPill");
+    if (!contentEl) return;
+
+    if (auditModalTab === "audit") {
+      const all = Array.isArray(auditModalData.audit?.entries) ? auditModalData.audit.entries : [];
+      const rows = all.filter((e) => !q || JSON.stringify(e).toLowerCase().includes(q));
+      if (pathEl) pathEl.textContent = "日志文件：" + (auditModalData.audit?.path || "(disabled)");
+      if (countPill) countPill.textContent = "审计 " + rows.length + " 条";
+      if (!rows.length) {
+        contentEl.innerHTML = '<div class="empty">暂无匹配的审计记录</div>';
+        return;
+      }
+      contentEl.innerHTML =
+        '<table class="audit-table"><thead><tr><th>时间</th><th>工具</th><th>状态</th><th>耗时</th><th>参数摘要</th></tr></thead><tbody>' +
+        rows.map((e) => (
+          '<tr>' +
+            '<td class="audit-td-time">' + esc((e.timestamp || "").replace("T", " ").slice(0, 19)) + '</td>' +
+            '<td><code>' + esc(e.tool) + '</code></td>' +
+            '<td><span class="news-badge ' + (e.ok ? "ok" : "bad") + '">' + (e.ok ? "OK" : "ERR") + '</span></td>' +
+            '<td class="audit-td-num">' + esc(e.durationMs ?? "-") + ' ms</td>' +
+            '<td class="audit-td-args"><code>' + esc(JSON.stringify(e.args || {})) + (e.error ? (" | ERR: " + esc(e.error)) : "") + '</code></td>' +
+          '</tr>'
+        )).join("") +
+        '</tbody></table>';
+    } else if (auditModalTab === "snapshots") {
+      const all = Array.isArray(auditModalData.snapshots?.snapshots) ? auditModalData.snapshots.snapshots : [];
+      const rows = all.filter((s) => !q || (String(s.targetPath || "") + " " + String(s.id || "")).toLowerCase().includes(q));
+      if (pathEl) pathEl.textContent = "快照目录：" + (auditModalData.snapshots?.dir || "");
+      if (countPill) countPill.textContent = "快照 " + rows.length + " 份";
+      if (!rows.length) {
+        contentEl.innerHTML = '<div class="empty">暂无文件快照</div>';
+        return;
+      }
+      contentEl.innerHTML =
+        '<table class="audit-table"><thead><tr><th>时间</th><th>快照 ID</th><th>目标文件</th><th>大小</th></tr></thead><tbody>' +
+        rows.map((s) => (
+          '<tr>' +
+            '<td class="audit-td-time">' + esc((s.createdAt || "").replace("T", " ").slice(0, 19)) + '</td>' +
+            '<td><code>' + esc(s.id) + '</code></td>' +
+            '<td class="audit-td-args"><code>' + esc(s.targetPath) + '</code></td>' +
+            '<td class="audit-td-num">' + esc(s.size) + ' B</td>' +
+          '</tr>'
+        )).join("") +
+        '</tbody></table>';
+    } else {
+      const all = Array.isArray(auditModalData.trace?.entries) ? auditModalData.trace.entries : [];
+      const rows = all.filter((e) => !q || JSON.stringify(e).toLowerCase().includes(q));
+      if (pathEl) {
+        pathEl.textContent = "状态：" + (auditModalData.trace?.enabled ? "已开启" : "未开启（设 MAC_MCP_TRACE_TRANSPORT=1 开启）") + " · 文件：" + (auditModalData.trace?.path || "");
+      }
+      if (countPill) countPill.textContent = "诊断 " + rows.length + " 条";
+      if (!rows.length) {
+        contentEl.innerHTML = '<div class="empty">暂无传输层诊断记录</div>';
+        return;
+      }
+      contentEl.innerHTML =
+        '<table class="audit-table"><thead><tr><th>时间</th><th>HTTP</th><th>状态码</th><th>耗时</th><th>RPC / 工具</th><th>错误</th></tr></thead><tbody>' +
+        rows.map((e) => (
+          '<tr>' +
+            '<td class="audit-td-time">' + esc((e.timestamp || "").replace("T", " ").slice(0, 19)) + '</td>' +
+            '<td><code>' + esc((e.method || "") + " " + (e.path || "")) + '</code></td>' +
+            '<td><span class="news-badge ' + (e.status && e.status < 400 ? "ok" : "bad") + '">' + esc(e.status ?? "-") + '</span></td>' +
+            '<td class="audit-td-num">' + esc(e.durationMs ?? "-") + ' ms</td>' +
+            '<td><code>' + esc([e.rpcMethod, e.toolName].filter(Boolean).join(" -> ") || "-") + '</code></td>' +
+            '<td class="audit-td-args"><code>' + esc(e.error || "-") + '</code></td>' +
+          '</tr>'
+        )).join("") +
+        '</tbody></table>';
+    }
+  }
+
+  async function loadAuditModalData() {
+    const contentEl = document.getElementById("auditModalContent");
+    if (contentEl && !auditModalData.audit.entries.length && !auditModalData.snapshots.snapshots.length) {
+      contentEl.innerHTML = '<div class="empty">正在加载审计数据…</div>';
+    }
+    const [a, s, t, c] = await Promise.all([
+      fetch("/api/dashboard/audit?limit=120").then((r) => r.json()).catch(() => ({ path: "", entries: [] })),
+      fetch("/api/dashboard/snapshots?limit=80").then((r) => r.json()).catch(() => ({ dir: "", snapshots: [] })),
+      fetch("/api/dashboard/trace?limit=120").then((r) => r.json()).catch(() => ({ enabled: false, path: "", entries: [] })),
+      fetch("/api/dashboard/control").then((r) => r.json()).catch(() => ({ paused: false, reason: "", updatedAt: null })),
+    ]);
+    auditModalData = { audit: a, snapshots: s, trace: t, control: c };
+    renderAuditModalBody();
+  }
+
+  function openAuditModal() {
+    const dlg = document.getElementById("auditDialog");
+    if (!dlg) return;
+    if (!dlg.open) dlg.showModal();
+    const body = dlg.querySelector(".dialog-scroll-body");
+    if (body) body.scrollTop = 0;
+    loadAuditModalData();
+  }
+
+  document.getElementById("btnOpenAuditModal")?.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    openAuditModal();
+  });
+  document.getElementById("btnAuditModalRefresh")?.addEventListener("click", () => loadAuditModalData());
+  document.getElementById("auditModalFilter")?.addEventListener("input", renderAuditModalBody);
+  document.querySelectorAll("[data-audit-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      auditModalTab = btn.dataset.auditTab || "audit";
+      document.querySelectorAll("[data-audit-tab]").forEach((b) => b.classList.toggle("active", b === btn));
+      renderAuditModalBody();
+    });
+  });
+  document.getElementById("btnAuditModalTogglePause")?.addEventListener("click", async () => {
+    const nextPaused = !Boolean(auditModalData.control?.paused);
+    try {
+      const res = await fetch("/api/dashboard/control", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ paused: nextPaused, reason: nextPaused ? "Paused from in-app audit modal" : "" }),
+      }).then((r) => r.json());
+      if (res) {
+        auditModalData.control = res;
+        renderAuditModalControl();
+        window.__COOPERATION_HUD__?.refreshToolsAndControl?.();
+        toast(nextPaused ? "已暂停所有写入与执行工具" : "已恢复写入与执行控制");
+      }
+    } catch (err) {
+      toast("切换安全控制状态失败：" + (err?.message || ""));
+    }
+  });
+
   async function refreshAll() {
     await Promise.allSettled([
       refreshMcpIdentity(),
       refreshTunnelStatus(),
       refreshPinStatus(),
       refreshResearchJobs(),
+      refreshToolCatalog(),
       window.__COOPERATION_HUD__?.refreshToolsAndControl?.(),
     ]);
     updateMcpTabBadge();
@@ -589,6 +860,8 @@
     refreshTunnelStatus,
     refreshPinStatus,
     refreshResearchJobs,
+    refreshToolCatalog,
+    openAuditModal,
   };
 
   // Initial lightweight checks
@@ -596,5 +869,6 @@
     refreshMcpIdentity();
     refreshPinStatus().then(updateMcpTabBadge);
     refreshResearchJobs();
+    refreshToolCatalog();
   }, 800);
 })();

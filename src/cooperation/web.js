@@ -1471,30 +1471,39 @@ function renderCooperationHtml(token) {
   #view-preview .research-panel {
     flex-shrink: 0;
   }
-  .preview-folder-group {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    flex-shrink: 0;
-  }
-  .preview-folder-btn {
+  .preview-file-btn {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    max-width: 155px;
     white-space: nowrap;
+    flex-shrink: 0;
   }
-  .preview-folder-btn #previewFolderLabel {
+  .preview-file-select {
+    width: clamp(140px, 22vw, 210px);
+    max-width: 210px;
+    min-width: 120px;
+    flex: 0 1 210px;
+    padding: 5px 8px !important;
+    font-size: var(--fs-xs) !important;
+    text-overflow: ellipsis;
+  }
+  .preview-empty-hint {
+    font-size: var(--fs-xs);
+    color: var(--muted);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    padding: 0 4px;
+    max-width: 220px;
   }
-  .preview-folder-clear {
-    padding: 0 7px !important;
-    min-width: 24px;
-    height: 28px;
-    font-size: 13px !important;
-    line-height: 1;
+  .preview-toolbar-spacer {
+    flex: 1 1 auto;
+    min-width: 6px;
+  }
+  .preview-split.is-drop-target #mdInput,
+  .preview-split.is-drop-target .preview-box {
+    border-color: var(--accent);
+    box-shadow: var(--focus-ring);
   }
   .preview-layout {
     flex: 1;
@@ -2651,21 +2660,16 @@ function renderCooperationHtml(token) {
   <!-- TAB 4: MERMAID / LATEX PREVIEW + CLIPBOARD + PDF / PNG / SVG EXPORT -->
   <section id="view-preview" class="view">
     <div class="toolbar">
-      <div class="preview-folder-group">
-        <button id="btnOpenPreviewFile" class="btn preview-folder-btn" type="button" title="直接选择本地单个文件（Markdown / 文本 / 代码）立即预览">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-          <span>打开文件</span>
-        </button>
-        <input id="previewFileInput" type="file" style="display:none;" />
-        <button id="btnPickPreviewFolder" class="btn preview-folder-btn" type="button" title="选择本地文件夹，把目录内所有可读文件列到右侧下拉框方便切换">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-          <span id="previewFolderLabel">选文件夹</span>
-        </button>
-        <button id="btnClearPreviewFolder" class="btn xs preview-folder-clear" type="button" style="display:none;" title="取消文件夹筛选，切回默认列表" aria-label="取消文件夹筛选">×</button>
-      </div>
-      <select id="exportSelect" class="grow" aria-label="切换当前预览文件">
-        <option value="">— 打开文件 / 选文件夹，或直接拖入文档 —</option>
+      <button id="btnOpenPreviewFile" class="btn preview-file-btn" type="button" title="打开本地文件（Markdown / 文本 / 代码等）立即预览">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+        <span>打开文件</span>
+      </button>
+      <input id="previewFileInput" type="file" multiple style="display:none;" />
+      <span id="previewEmptyHint" class="preview-empty-hint">或直接拖入文档预览</span>
+      <select id="exportSelect" class="preview-file-select" style="display:none;" aria-label="切换当前预览文件">
+        <option value="">切换文件…</option>
       </select>
+      <span class="preview-toolbar-spacer" aria-hidden="true"></span>
       <button id="btnReadClipboard" class="btn ok" type="button">剪贴板</button>
       <button id="btnTogglePreviewOutline" class="btn" type="button" title="展开或隐藏右侧大纲导航">大纲</button>
       <button id="btnSaveResearchNote" class="btn" type="button" title="一键将调研结论（预览区或剪贴板）落盘至工作区 RESEARCH_NOTE.md，并复制 Antigravity 直读指令">存调研笔记</button>
@@ -2720,42 +2724,42 @@ flowchart LR
 
   <!-- TAB: MCP SERVICE, STATUS, TOOLS, TUNNEL, PIN GATE & REVERSE RESEARCH BRIDGE -->
   <section id="view-mcp" class="view">
-    <details class="settings-advanced-details mcp-fold" id="mcpFoldTools" open>
-      <summary class="settings-advanced-summary mcp-tools-summary">
-        <div class="mcp-status-strip-main">
-          <span id="hudStatusDot" class="hud-dot"></span>
-          <span id="hudTickerText" class="hud-ticker-text">MCP 工具空闲</span>
-          <span id="mcpTabLivePill" class="sync-pill" style="display:inline-flex; cursor:default;" title="本机 MCP 实时连接状态">
-            <span id="mcpTabLiveDot" class="dot"></span>
-            <span id="mcpTabLiveText">检测中…</span>
-          </span>
-          <span id="mcpToolsCountMeta" class="card-meta" style="white-space:nowrap;">近 5 分钟 · 0 条</span>
-        </div>
-        <div class="mcp-status-strip-actions" onclick="event.stopPropagation()">
-          <button id="btnHudEstop" class="estop-btn" type="button" title="冻结所有写入与命令工具，并向运行中的 shell 发送 SIGINT">急停</button>
-          <button id="btnToggleAllMcpFolds" class="btn xs" type="button">展开全部</button>
-          <button id="btnRefreshMcpTab" class="btn xs primary" type="button">刷新</button>
-          <button id="btnOpenAuditModal" class="btn xs" type="button" title="在当前窗口悬浮查看工具调用审计日志、文件快照与传输层诊断">审计台</button>
-        </div>
-      </summary>
-      <div class="settings-advanced-body" style="padding:8px 12px 10px;">
-        <div id="hudDrawerTools" class="mcp-tools-list"></div>
+    <div class="mcp-top-bar">
+      <div class="mcp-top-bar-left">
+        <span id="mcpTabLivePill" class="mcp-live-pill" title="本机 MCP 实时连接状态">
+          <span id="mcpTabLiveDot" class="mcp-live-dot"></span>
+          <span id="mcpTabLiveText">检测中…</span>
+        </span>
+        <span class="mcp-top-bar-sub">Mac MCP 服务控制与工具目录</span>
       </div>
-    </details>
+      <div class="mcp-status-strip-actions">
+        <button id="btnHudEstop" class="estop-btn" type="button" title="冻结所有写入与命令工具，并向运行中的 shell 发送 SIGINT">急停</button>
+        <button id="btnToggleAllMcpFolds" class="btn xs" type="button">展开全部</button>
+        <button id="btnRefreshMcpTab" class="btn xs primary" type="button">刷新</button>
+        <button id="btnOpenAuditModal" class="btn xs" type="button" title="在当前窗口悬浮查看工具调用审计日志、文件快照与传输层诊断">审计台</button>
+      </div>
+    </div>
 
     <details class="settings-advanced-details mcp-fold" id="mcpFoldCatalog" open>
       <summary class="settings-advanced-summary">
         <span>已注册 MCP 工具分类目录</span>
-        <span id="mcpCatalogCountMeta" class="card-meta" style="margin-left:8px;font-weight:400;">加载中…</span>
+        <span id="mcpCatalogCountMeta" class="card-meta" style="margin-left:8px;font-weight:500;">加载中…</span>
       </summary>
-      <div class="settings-advanced-body" style="padding:10px 12px 12px;">
+      <div class="settings-advanced-body" style="padding:12px 14px 14px;">
         <div id="mcpToolCatalogRoot"><div class="card-meta">正在读取已注册 MCP 工具分类…</div></div>
+      </div>
+    </details>
+
+    <details class="settings-advanced-details mcp-fold" id="mcpFoldTunnel" open>
+      <summary class="settings-advanced-summary">公网隧道一键选择器（ngrok / Cloudflare / Tailscale）</summary>
+      <div class="settings-advanced-body" style="padding:12px 14px 14px;">
+        <div id="tunnelSelectorRoot"><div class="card-meta">切换到 MCP 标签时自动检测隧道状态…</div></div>
       </div>
     </details>
 
     <details class="settings-advanced-details mcp-fold" id="mcpFoldIdentity">
       <summary class="settings-advanced-summary">MCP 服务名称与标识（<span id="mcpServerNameBadge">mac-mcp-server</span>）</summary>
-      <div class="settings-advanced-body" style="padding:10px 12px 12px;">
+      <div class="settings-advanced-body" style="padding:12px 14px 14px;">
         <div id="mcpIdentityRoot">
           <div style="display:flex; gap:6px; align-items:center;">
             <input id="mcpServerNameInput" type="text" maxlength="80" placeholder="mac-mcp-server" style="flex:1; min-width:0;" />
@@ -2769,24 +2773,31 @@ flowchart LR
       </div>
     </details>
 
-    <details class="settings-advanced-details mcp-fold" id="mcpFoldTunnel" open>
-      <summary class="settings-advanced-summary">公网隧道一键选择器（ngrok / Cloudflare / Tailscale）</summary>
-      <div class="settings-advanced-body" style="padding:10px 12px 12px;">
-        <div id="tunnelSelectorRoot"><div class="card-meta">切换到 MCP 标签时自动检测隧道状态…</div></div>
-      </div>
-    </details>
-
     <details class="settings-advanced-details mcp-fold" id="mcpFoldPin">
       <summary class="settings-advanced-summary">首次写操作本地 PIN 授权（Gemination 安全门禁）</summary>
-      <div class="settings-advanced-body" style="padding:10px 12px 12px;">
+      <div class="settings-advanced-body" style="padding:12px 14px 14px;">
         <div id="pinGateSettingsRoot"><div class="card-meta">读取 PIN 门禁配置…</div></div>
       </div>
     </details>
 
     <details class="settings-advanced-details mcp-fold" id="mcpFoldResearch">
       <summary class="settings-advanced-summary">反向调研 / 视觉子 Agent 桥（兼容 Gemini Web & Gemini.app）</summary>
-      <div class="settings-advanced-body" style="padding:10px 12px 12px;">
+      <div class="settings-advanced-body" style="padding:12px 14px 14px;">
         <div id="researchBridgeRoot"><div class="card-meta">读取反向调研桥状态…</div></div>
+      </div>
+    </details>
+
+    <details class="settings-advanced-details mcp-fold" id="mcpFoldTools" open>
+      <summary class="settings-advanced-summary mcp-tools-summary">
+        <div class="mcp-status-strip-main">
+          <span class="mcp-exec-label">MCP 执行过程</span>
+          <span id="hudStatusDot" class="hud-dot"></span>
+          <span id="hudTickerText" class="hud-ticker-text">MCP 工具空闲</span>
+        </div>
+        <span id="mcpToolsCountMeta" class="card-meta" style="white-space:nowrap;font-variant-numeric:tabular-nums;">近 5 分钟 · 0 条</span>
+      </summary>
+      <div class="settings-advanced-body" style="padding:10px 14px 12px;">
+        <div id="hudDrawerTools" class="mcp-tools-list"></div>
       </div>
     </details>
   </section>
@@ -3928,10 +3939,7 @@ flowchart LR
       syncHeaderTabActions(btn.dataset.tab);
       if (btn.dataset.tab === "quota") refreshQuotaPill(false);
       if (btn.dataset.tab === "news") window.__COOPERATION_NEWS__?.refreshNewsTab?.(false);
-      if (btn.dataset.tab === "preview") {
-        renderMarkdownPreview();
-        if (typeof refreshPreviewFolderIfSelected === "function") refreshPreviewFolderIfSelected(true);
-      }
+      if (btn.dataset.tab === "preview") renderMarkdownPreview();
       if (btn.dataset.tab === "queue") refreshDispatchStatusIndicator();
       if (btn.dataset.tab === "changes") window.__COOPERATION_HUD__?.refreshChangesTab?.();
       if (btn.dataset.tab === "mcp") window.__COOPERATION_OPS__?.refreshAll?.();
@@ -7083,63 +7091,29 @@ flowchart LR
     loadState();
   };
 
-  // ===== PREVIEW (FOLDER BROWSER + SPLIT PANE + CLIPBOARD + MERMAID + KATEX + PDF / PNG / SVG) =====
-  const PREVIEW_FOLDER_KEY = "cooperation_preview_folder_v1";
+  // ===== PREVIEW (FILE PICKER + SPLIT PANE + CLIPBOARD + MERMAID + KATEX + PDF / PNG / SVG) =====
   const PREVIEW_SPLIT_KEY = "cooperation_preview_split_v1";
   const PREVIEW_OUTLINE_KEY = "cooperation_preview_outline_v1";
-  let previewFolderState = {
-    dir: (() => { try { return localStorage.getItem(PREVIEW_FOLDER_KEY) || ""; } catch { return ""; } })(),
-    name: "",
-    files: [],
-  };
   const openedPreviewFiles = []; // [{ id, name, content }]
-
-  function updatePreviewFolderUi() {
-    const lbl = document.getElementById("previewFolderLabel");
-    const btn = document.getElementById("btnPickPreviewFolder");
-    const clr = document.getElementById("btnClearPreviewFolder");
-    if (previewFolderState.dir) {
-      const shortName = previewFolderState.name || previewFolderState.dir.split("/").filter(Boolean).pop() || previewFolderState.dir;
-      if (lbl) lbl.textContent = shortName;
-      if (btn) btn.title = "当前文件夹：" + previewFolderState.dir + "（点击切换其他文件夹）";
-      if (clr) clr.style.display = "inline-flex";
-    } else {
-      if (lbl) lbl.textContent = "选文件夹";
-      if (btn) btn.title = "选择本地文件夹，把目录内所有可读文件列到右侧下拉框方便切换";
-      if (clr) clr.style.display = "none";
-    }
-  }
 
   function renderExportSelect(selectedValue = "") {
     const sel = document.getElementById("exportSelect");
+    const hint = document.getElementById("previewEmptyHint");
     if (!sel) return;
-    const exported = state.conversations.filter((c) => c.export_path);
-    const current = selectedValue || sel.value;
-    const parts = [];
-    const fList = previewFolderState.dir && Array.isArray(previewFolderState.files) ? previewFolderState.files : [];
-    const shortName = previewFolderState.dir
-      ? (previewFolderState.name || previewFolderState.dir.split("/").filter(Boolean).pop() || "当前文件夹")
-      : "";
-
-    if (previewFolderState.dir) {
-      parts.push('<option value="">— 文件夹：' + esc(shortName) + '（' + fList.length + ' 个文件）—</option>');
-    } else if (openedPreviewFiles.length || exported.length) {
-      parts.push('<option value="">— 切换已打开文件 / 导出会话（或拖入文档）—</option>');
-    } else {
-      parts.push('<option value="">— 点击左侧「打开文件」「选文件夹」或直接拖入文档 —</option>');
+    const exported = (state.conversations || []).filter((c) => c.export_path);
+    const hasItems = openedPreviewFiles.length > 0 || exported.length > 0;
+    if (!hasItems) {
+      sel.style.display = "none";
+      if (hint) hint.style.display = "";
+      sel.innerHTML = '<option value="">— 选择文件 —</option>';
+      return;
     }
-
+    const current = selectedValue || sel.value;
+    const parts = ['<option value="">— 切换已打开文件' + (exported.length ? ' / 导出会话' : '') + ' —</option>'];
     if (openedPreviewFiles.length) {
       parts.push(
-        '<optgroup label="最近打开的本地文件 (' + openedPreviewFiles.length + ')">' +
+        '<optgroup label="已打开的文件 (' + openedPreviewFiles.length + ')">' +
           openedPreviewFiles.map((f) => '<option value="mem::' + esc(f.id) + '">' + esc(f.name) + '</option>').join("") +
-        '</optgroup>'
-      );
-    }
-    if (fList.length) {
-      parts.push(
-        '<optgroup label="文件夹：' + esc(shortName) + ' (' + fList.length + ')">' +
-          fList.map((f) => '<option value="file::' + esc(f.abs_path) + '">' + esc(f.rel) + '</option>').join("") +
         '</optgroup>'
       );
     }
@@ -7151,122 +7125,56 @@ flowchart LR
       );
     }
     sel.innerHTML = parts.join("");
+    sel.style.display = "";
+    if (hint) hint.style.display = "none";
     if (current && Array.from(sel.options).some((o) => o.value === current)) {
       sel.value = current;
     }
-    updatePreviewFolderUi();
   }
 
-  async function openDroppedOrPickedFile(file) {
-    if (!file) return;
-    if (file.size > 3 * 1024 * 1024) {
-      toast("文件「" + file.name + "」超过 3 MB，暂不支持直接预览");
-      return;
-    }
-    try {
-      const buf = await file.arrayBuffer();
-      const probe = new Uint8Array(buf.slice(0, Math.min(4096, buf.byteLength)));
-      for (let i = 0; i < probe.length; i += 1) {
-        if (probe[i] === 0) {
-          toast("「" + file.name + "」是二进制文件，暂不支持文本预览");
-          return;
+  async function openDroppedOrPickedFiles(fileList) {
+    const files = Array.from(fileList || []).filter(Boolean);
+    if (!files.length) return;
+    let firstLoaded = null;
+    let loadedCount = 0;
+    for (const file of files) {
+      if (file.size > 5 * 1024 * 1024) {
+        toast("文件「" + file.name + "」超过 5 MB，暂不支持直接预览");
+        continue;
+      }
+      try {
+        const buf = await file.arrayBuffer();
+        const probe = new Uint8Array(buf.slice(0, Math.min(4096, buf.byteLength)));
+        let isBinary = false;
+        for (let i = 0; i < probe.length; i += 1) {
+          if (probe[i] === 0) { isBinary = true; break; }
         }
+        if (isBinary) {
+          toast("「" + file.name + "」是二进制文件，暂不支持文本预览");
+          continue;
+        }
+        const text = new TextDecoder("utf-8").decode(buf);
+        const existing = openedPreviewFiles.find((x) => x.name === file.name);
+        let entry;
+        if (existing) {
+          existing.content = text;
+          entry = existing;
+        } else {
+          entry = { id: "local_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6), name: file.name, content: text };
+          openedPreviewFiles.unshift(entry);
+          if (openedPreviewFiles.length > 20) openedPreviewFiles.pop();
+        }
+        if (!firstLoaded) firstLoaded = entry;
+        loadedCount += 1;
+      } catch (err) {
+        toast("读取「" + file.name + "」失败：" + (err?.message || err));
       }
-      const text = new TextDecoder("utf-8").decode(buf);
-      const existing = openedPreviewFiles.find((x) => x.name === file.name);
-      let entry;
-      if (existing) {
-        existing.content = text;
-        entry = existing;
-      } else {
-        entry = { id: "local_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6), name: file.name, content: text };
-        openedPreviewFiles.unshift(entry);
-        if (openedPreviewFiles.length > 20) openedPreviewFiles.pop();
-      }
-      document.getElementById("mdInput").value = text;
-      renderExportSelect("mem::" + entry.id);
+    }
+    if (firstLoaded) {
+      document.getElementById("mdInput").value = firstLoaded.content;
+      renderExportSelect("mem::" + firstLoaded.id);
       await renderMarkdownPreview();
-      toast("已打开：" + file.name);
-    } catch (err) {
-      toast("读取文件失败：" + (err?.message || err));
-    }
-  }
-
-  async function loadLocalFileIntoPreview(absPath) {
-    try {
-      const data = await api("/api/cooperation/preview/read-file?path=" + encodeURIComponent(absPath));
-      document.getElementById("mdInput").value = data.content || "";
-      await renderMarkdownPreview();
-      toast("已加载：" + (data.name || absPath.split("/").pop()));
-    } catch (err) {
-      toast("读取文件失败：" + err.message);
-    }
-  }
-
-  async function loadPreviewFolder(dirPath, { silent = false, autoLoadFirst = false } = {}) {
-    if (!dirPath) {
-      previewFolderState = { dir: "", name: "", files: [] };
-      try { localStorage.removeItem(PREVIEW_FOLDER_KEY); } catch {}
-      renderExportSelect();
-      return;
-    }
-    try {
-      const data = await api("/api/cooperation/preview/list-dir?dir=" + encodeURIComponent(dirPath));
-      previewFolderState = {
-        dir: data.dir || dirPath,
-        name: data.name || dirPath.split("/").filter(Boolean).pop() || dirPath,
-        files: Array.isArray(data.files) ? data.files : [],
-      };
-      try { localStorage.setItem(PREVIEW_FOLDER_KEY, previewFolderState.dir); } catch {}
-      renderExportSelect();
-      if (!silent) {
-        toast("已选择文件夹「" + previewFolderState.name + "」（共 " + previewFolderState.files.length + " 个可读文件）");
-      }
-      if (autoLoadFirst && previewFolderState.files.length) {
-        const first = previewFolderState.files[0];
-        const sel = document.getElementById("exportSelect");
-        if (sel) sel.value = "file::" + first.abs_path;
-        await loadLocalFileIntoPreview(first.abs_path);
-      }
-    } catch (err) {
-      if (!silent) toast("读取文件夹失败：" + err.message);
-      if (silent) {
-        previewFolderState = { dir: "", name: "", files: [] };
-        renderExportSelect();
-      }
-    }
-  }
-
-  function refreshPreviewFolderIfSelected(silent = true) {
-    if (previewFolderState.dir) {
-      loadPreviewFolder(previewFolderState.dir, { silent, autoLoadFirst: false });
-    }
-  }
-
-  async function pickPreviewFolder() {
-    try {
-      let picked = null;
-      if (typeof window.__COOPERATION_HUD__?.pickLocalFolder === "function") {
-        picked = await window.__COOPERATION_HUD__.pickLocalFolder({
-          initialPath: previewFolderState.dir || "",
-          prompt: "选择文件夹（将其中的 Markdown / 文本 / 代码文件列到下拉框切换）",
-          autoActivate: false,
-        });
-      } else {
-        const res = await api("/api/cooperation/workspace/pick-folder", {
-          method: "POST",
-          body: JSON.stringify({
-            initial_path: previewFolderState.dir || "",
-            prompt: "选择文件夹（将其中的 Markdown / 文本 / 代码文件列到下拉框切换）",
-            auto_activate: false,
-          }),
-        });
-        picked = { cancelled: Boolean(res.cancelled || !res.path), path: res.path || "" };
-      }
-      if (!picked || picked.cancelled || !picked.path) return;
-      await loadPreviewFolder(picked.path, { silent: false, autoLoadFirst: true });
-    } catch (err) {
-      toast("选择文件夹失败：" + err.message);
+      toast(loadedCount > 1 ? ("已打开 " + loadedCount + " 个文件，当前预览：" + firstLoaded.name) : ("已打开：" + firstLoaded.name));
     }
   }
 
@@ -7278,8 +7186,7 @@ flowchart LR
     }
   });
   document.getElementById("previewFileInput")?.addEventListener("change", (e) => {
-    const f = e.target.files?.[0];
-    if (f) openDroppedOrPickedFile(f);
+    if (e.target.files?.length) openDroppedOrPickedFiles(e.target.files);
     e.target.value = "";
   });
 
@@ -7310,19 +7217,9 @@ flowchart LR
       const files = e.dataTransfer?.files;
       if (files && files.length > 0) {
         e.preventDefault();
-        openDroppedOrPickedFile(files[0]);
+        openDroppedOrPickedFiles(files);
       }
     });
-  }
-
-  document.getElementById("btnPickPreviewFolder")?.addEventListener("click", pickPreviewFolder);
-  document.getElementById("btnClearPreviewFolder")?.addEventListener("click", () => {
-    loadPreviewFolder("");
-    toast("已取消文件夹筛选");
-  });
-  updatePreviewFolderUi();
-  if (previewFolderState.dir) {
-    loadPreviewFolder(previewFolderState.dir, { silent: true, autoLoadFirst: false });
   }
 
   async function loadExportedIntoPreview(convId) {
@@ -7347,8 +7244,6 @@ flowchart LR
         document.getElementById("mdInput").value = found.content || "";
         renderMarkdownPreview();
       }
-    } else if (val.startsWith("file::")) {
-      loadLocalFileIntoPreview(val.slice("file::".length));
     } else {
       loadExportedIntoPreview(val);
     }
@@ -8057,10 +7952,15 @@ flowchart LR
     if (pillText) pillText.textContent = sseConnected ? "已连接" : "已断开 · 重连中";
     if (dlgDot) dlgDot.classList.toggle("live", sseConnected);
     if (dlgVal) dlgVal.textContent = sseConnected ? "已连接（本机实时生效）" : "连接中断，正在重连…";
+    const mcpPill = document.getElementById("mcpTabLivePill");
     const mcpDot = document.getElementById("mcpTabLiveDot");
     const mcpText = document.getElementById("mcpTabLiveText");
+    if (mcpPill) {
+      mcpPill.classList.toggle("is-live", sseConnected);
+      mcpPill.classList.toggle("is-offline", !sseConnected);
+    }
     if (mcpDot) mcpDot.classList.toggle("live", sseConnected);
-    if (mcpText) mcpText.textContent = sseConnected ? "MCP 实时在线" : "重连中…";
+    if (mcpText) mcpText.textContent = sseConnected ? "MCP 实时在线" : "连接中断 · 重连中";
   }
 
   const MCP_AI_GUIDE_PROMPTS = [

@@ -896,45 +896,9 @@
   }
 
   function renderQuotaResetSlot() {
-    const slot = document.getElementById("quotaResetAlertSlot");
     updateTopTabDot();
-    if (!slot) return;
-    const events = Array.isArray(resetsData?.recent_events) ? resetsData.recent_events : [];
-
-    if (!events.length) {
-      slot.innerHTML = "";
-      return;
-    }
-
-    const topItems = events.slice(0, 2);
-    const chipsHtml = topItems
-      .map((ev) => (
-        '<a class="quota-reset-item" href="' + esc(ev.url || "https://aihot.news") + '" target="_blank" rel="noopener" title="' + esc(ev.summary || ev.title) + '">' +
-          '<span class="news-badge ok">' + esc(ev.platform_name || ev.platform) + "</span>" +
-          "<span>" + esc(ev.title) + "</span>" +
-          '<span class="news-time">' + esc(fmtRelTime(ev.created_at)) + "</span>" +
-        "</a>"
-      ))
-      .join("");
-
-    slot.innerHTML =
-      '<div class="quota-reset-banner">' +
-        '<div class="quota-reset-left">' +
-          '<span class="quota-reset-tag"><span class="ink-dot ok" style="margin-right:5px;"></span>额度重置播报</span>' +
-          '<div class="quota-reset-items">' + chipsHtml + "</div>" +
-        "</div>" +
-        '<button id="btnQuotaJumpResets" class="btn xs" type="button">查看热点 →</button>' +
-      "</div>";
-
-    const jumpBtn = document.getElementById("btnQuotaJumpResets");
-    if (jumpBtn) {
-      jumpBtn.onclick = () => {
-        activeTab = "hot";
-        const newsTabBtn = document.querySelector('.tab-btn[data-tab="news"]');
-        if (newsTabBtn) newsTabBtn.click();
-        refreshNewsTab(false);
-      };
-    }
+    const slot = document.getElementById("quotaResetAlertSlot");
+    if (slot) slot.innerHTML = "";
   }
 
   async function refreshQuotaResetBanner(force = false) {

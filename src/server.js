@@ -173,3 +173,134 @@ export function createMacMcpServer() {
 
   return server;
 }
+
+const TOOL_CATEGORY_RULES = [
+  {
+    id: "file_read",
+    label: "读文件与检索",
+    tools: ["read_file", "batch_read_files", "list_directory", "search_files", "project_tree", "file_outline", "list_file_snapshots"],
+  },
+  {
+    id: "file_write",
+    label: "写文件与补丁",
+    tools: ["write_file", "edit_file", "apply_patch", "rollback_file"],
+  },
+  {
+    id: "shell",
+    label: "Shell 与后台任务",
+    tools: ["run_shell", "run_background_shell", "read_shell_job", "list_shell_jobs", "stop_shell_job"],
+  },
+  {
+    id: "terminal",
+    label: "终端会话控制",
+    tools: ["list_terminal_sessions", "open_terminal_session", "send_terminal_command", "send_terminal_key", "read_terminal_output", "close_terminal_session"],
+  },
+  {
+    id: "macos",
+    label: "macOS 系统与剪贴板",
+    tools: ["get_clipboard", "set_clipboard", "open_app_or_path", "run_applescript", "take_screenshot", "send_notification", "list_running_apps", "get_system_info"],
+  },
+  {
+    id: "workspace",
+    label: "工作区与 Git 交接",
+    tools: ["get_active_workspace", "set_active_workspace", "read_handoff", "write_handoff", "get_git_review_summary"],
+  },
+  {
+    id: "antigravity",
+    label: "Antigravity 协同编排",
+    tools: ["start_desktop_task", "get_desktop_task_status", "start_antigravity_task", "get_antigravity_task_status", "list_antigravity_tasks", "cancel_antigravity_task"],
+  },
+  {
+    id: "research_web",
+    label: "反向调研与网页检视",
+    tools: ["start_gemini_research", "get_gemini_research_status", "list_gemini_research_jobs", "inspect_web_page"],
+  },
+  {
+    id: "cooperation",
+    label: "提示词、会话与队列",
+    tools: [
+      "prompt_upsert", "prompt_list", "prompt_delete",
+      "folder_upsert", "folder_list", "folder_delete",
+      "conv_organize", "conv_list", "conv_delete", "conv_export", "conv_open",
+      "cooperation_sync", "companion_sync",
+      "queue_list", "queue_add", "queue_next", "queue_complete",
+    ],
+  },
+  {
+    id: "diagnostics",
+    label: "诊断与扩展面板",
+    tools: ["mac_mcp_doctor", "voyager_probe", "voyager_probe_report"],
+  },
+];
+
+const toolCatalogCache = new Map();
+
+/**
+ * Return categorized list of all registered MCP tools for the current profile.
+ */
+export function getMcpToolCatalog() {
+  const profile = getToolProfile();
+  if (toolCatalogCache.has(profile)) {
+    return toolCatalogCache.get(profile);
+  }
+  const server = createMacMcpServer();
+  const reg = server?._registeredTools || {};
+  const toolMetaByName = new Map();
+  for (const [name, info] of Object.entries(reg)) {
+    toolMetaByName.set(name, {
+      name,
+      read_only: Boolean(info?.annotations?.readOnlyHint),
+      description: String(info?.description || "").trim(),
+    });
+  }
+
+  const assigned = new Set();
+  const categories = [];
+  for (const rule of TOOL_CATEGORY_RULES) {
+    const matched = [];
+    for (const toolName of rule.tools) {
+      const meta = toolMetaByName.get(toolName);
+      if (meta) {
+        matched.push(meta);
+        assigned.add(toolName);
+      }
+    }
+    if (matched.length) {
+      categories.push({
+        id: rule.id,
+        label: rule.label,
+        count: matched.length,
+        tools: matched,
+      });
+    }
+  }
+
+  const others = [];
+  for (const [name, meta] of toolMetaByName.entries()) {
+    if (!assigned.has(name)) others.push(meta);
+  }
+  if (others.length) {
+    categories.push({
+      id: "other",
+      label: "其他工具",
+      count: others.length,
+      tools: others,
+    });
+  }
+
+  const total = toolMetaByName.size;
+  let readOnlyCount = 0;
+  for (const meta of toolMetaByName.values()) {
+    if (meta.read_only) readOnlyCount += 1;
+  }
+
+  const catalog = {
+    profile,
+    total,
+    read_only_count: readOnlyCount,
+    write_count: total - readOnlyCount,
+    categories,
+  };
+  toolCatalogCache.set(profile, catalog);
+  return catalog;
+}

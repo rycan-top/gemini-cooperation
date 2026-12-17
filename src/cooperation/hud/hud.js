@@ -1565,6 +1565,7 @@
     loadInitialControlAndTools();
     if (window.__COOPERATION_HUD__) {
       window.__COOPERATION_HUD__.refreshToolsAndControl = loadInitialControlAndTools;
+      window.__COOPERATION_HUD__.pickLocalFolder = pickLocalFolder;
     }
     loadHistoryForSession(getSessionKey());
     refreshVerifyGate(getSessionKey());

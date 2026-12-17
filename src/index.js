@@ -493,6 +493,10 @@ async function startCooperationOnly({ port }) {
       return;
     }
 
+    if (await handleDashboardRequest(req, res, pathname, url)) {
+      return;
+    }
+
     if (await handleCooperationRequest(req, res, pathname, url)) {
       return;
     }

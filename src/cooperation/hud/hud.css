@@ -1,5 +1,103 @@
 /* Gemini Cooperation Coding HUD — Ink-Wash (水墨) Layer */
 
+/* ===== MCP TAB HIGH-CLARITY SURFACES & STATUS BAR ===== */
+.mcp-top-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  margin-bottom: 10px;
+  border-radius: var(--r-lg);
+  background: color-mix(in srgb, var(--panel-solid) 94%, transparent);
+  backdrop-filter: saturate(160%) blur(18px);
+  -webkit-backdrop-filter: saturate(160%) blur(18px);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow);
+}
+
+.mcp-top-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.mcp-top-bar-sub {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  letter-spacing: 0.02em;
+}
+
+.mcp-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  border: 1px solid var(--border-strong);
+  background: var(--panel-solid);
+  color: var(--muted);
+}
+
+.mcp-live-pill.is-live {
+  background: rgba(22, 163, 74, 0.14);
+  border-color: rgba(22, 163, 74, 0.5);
+  color: #15803d;
+}
+
+:root[data-theme="dark"] .mcp-live-pill.is-live {
+  background: rgba(48, 209, 88, 0.18);
+  border-color: rgba(48, 209, 88, 0.55);
+  color: #4ade80;
+}
+
+.mcp-live-pill.is-offline {
+  background: rgba(217, 119, 6, 0.14);
+  border-color: rgba(217, 119, 6, 0.5);
+  color: #b45309;
+}
+
+:root[data-theme="dark"] .mcp-live-pill.is-offline {
+  background: rgba(251, 191, 36, 0.18);
+  border-color: rgba(251, 191, 36, 0.55);
+  color: #fbbf24;
+}
+
+.mcp-live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #d97706;
+  flex-shrink: 0;
+}
+
+.mcp-live-pill.is-live .mcp-live-dot {
+  background: #16a34a;
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.22);
+}
+
+:root[data-theme="dark"] .mcp-live-pill.is-live .mcp-live-dot {
+  background: #30d158;
+  box-shadow: 0 0 0 3px rgba(48, 209, 88, 0.26);
+}
+
+.mcp-exec-label {
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .mcp-tools-summary {
   justify-content: space-between;
   flex-wrap: wrap;
@@ -30,6 +128,38 @@
 .mcp-fold {
   margin-top: 0 !important;
   margin-bottom: 10px;
+  background: color-mix(in srgb, var(--panel-solid) 94%, transparent) !important;
+  backdrop-filter: saturate(160%) blur(18px);
+  -webkit-backdrop-filter: saturate(160%) blur(18px);
+  border: 1px solid var(--border-strong) !important;
+  box-shadow: var(--shadow);
+}
+
+#view-mcp .mcp-fold > .settings-advanced-summary {
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 600;
+  padding: 11px 14px;
+  background: color-mix(in srgb, var(--panel-solid) 98%, transparent);
+}
+
+#view-mcp .card-meta {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+#view-mcp input[type="text"],
+#view-mcp input[type="search"],
+#view-mcp select {
+  background: var(--panel-solid);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+#view-mcp .tool-feed-row {
+  padding: 7px 6px;
+  font-size: 12.5px;
+  color: var(--text);
 }
 
 /* Workspace strip tucked cleanly at the top of the Changes tab */
@@ -1119,18 +1249,14 @@
 }
 
 .quota-hero {
-  position: sticky;
-  top: calc(var(--header-h, 46px) + 6px);
-  z-index: 15;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 16px;
+  padding: 11px 16px;
   border-radius: var(--r-lg);
-  background: var(--panel-solid);
-  border: 1px solid var(--border-strong);
-  box-shadow: var(--shadow);
+  background: var(--panel);
+  border: 1px solid var(--border);
   flex-wrap: wrap;
 }
 
@@ -2874,10 +3000,10 @@
 
 /* ===== SONG DYNASTY AESTHETICS (宋代美学 · 汝窑天青 / 宋版秩序) ===== */
 :root[data-style="song"] .quota-hero {
-  background: color-mix(in srgb, var(--panel-solid) 94%, transparent);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  box-shadow: var(--shadow), var(--card-glaze);
+  background: color-mix(in srgb, var(--panel) 92%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  box-shadow: var(--card-glaze);
 }
 
 :root[data-style="song"] .quota-card,
@@ -3485,6 +3611,252 @@ dialog#onboardingDialog {
   margin-top: 16px;
   padding-top: 12px;
   border-top: 1px solid var(--border);
+}
+
+/* ===== MCP Categorized Tool Catalog ===== */
+.mcp-catalog-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.mcp-catalog-search {
+  flex: 1;
+  min-width: 180px;
+  font-size: 12.5px !important;
+  padding: 6px 11px !important;
+  border-radius: var(--r-md) !important;
+  background: var(--panel-solid) !important;
+  border: 1px solid var(--border-strong) !important;
+  color: var(--text) !important;
+}
+
+.mcp-catalog-search::placeholder {
+  color: var(--muted);
+  opacity: 0.88;
+}
+
+.mcp-catalog-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.mcp-cat-card {
+  padding: 11px 13px;
+  border-radius: var(--r-md);
+  background: var(--panel-solid);
+  border: 1px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mcp-cat-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mcp-cat-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  letter-spacing: 0.01em;
+}
+
+.mcp-cat-count {
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--panel-2);
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+}
+
+.mcp-cat-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 3px;
+  line-height: 1.7;
+}
+
+.mcp-tool-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: color-mix(in srgb, var(--bg) 45%, var(--panel-solid));
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 160ms ease, background-color 160ms ease, transform 120ms ease;
+}
+
+.mcp-tool-pill code {
+  font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  font-weight: 500;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+}
+
+.mcp-tool-pill.ro .ink-dot {
+  width: 6px;
+  height: 6px;
+  background: #16a34a;
+}
+
+:root[data-theme="dark"] .mcp-tool-pill.ro .ink-dot {
+  background: #30d158;
+}
+
+.mcp-tool-pill.rw .ink-dot {
+  width: 6px;
+  height: 6px;
+  background: #d97706;
+}
+
+:root[data-theme="dark"] .mcp-tool-pill.rw .ink-dot {
+  background: #fbbf24;
+}
+
+.mcp-tool-pill:hover {
+  border-color: var(--accent-border);
+  background: var(--panel-hover);
+}
+
+.mcp-tool-pill:active {
+  transform: scale(0.97);
+}
+
+.mcp-tool-sep {
+  color: var(--muted);
+  font-size: 12px;
+  user-select: none;
+}
+
+/* ===== In-App MCP Audit Modal Sheet ===== */
+dialog.audit-sheet-dialog {
+  width: min(860px, 94vw);
+}
+
+.audit-modal-ctrl-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  margin-bottom: 12px;
+}
+
+.audit-modal-ctrl-bar.is-paused {
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+}
+
+.audit-modal-ctrl-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1;
+}
+
+.audit-modal-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.audit-modal-filter {
+  flex: 1;
+  min-width: 180px;
+  font-size: var(--fs-xs) !important;
+  padding: 5px 9px !important;
+  border-radius: var(--r-md) !important;
+  background: var(--panel-2) !important;
+  border: 1px solid var(--border) !important;
+}
+
+.audit-modal-path {
+  margin-bottom: 8px;
+  font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  word-break: break-all;
+}
+
+.audit-modal-table-wrap {
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--panel);
+  overflow-x: auto;
+}
+
+.audit-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.audit-table th,
+.audit-table td {
+  text-align: left;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+
+.audit-table th {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--panel-2);
+  white-space: nowrap;
+}
+
+.audit-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.audit-table tbody tr:hover {
+  background: var(--panel-2);
+}
+
+.audit-td-time,
+.audit-td-num {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.audit-td-args {
+  max-width: 340px;
+  word-break: break-all;
+}
+
+.audit-td-args code {
+  font-size: 11px;
 }
 
 
