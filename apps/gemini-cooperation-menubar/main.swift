@@ -776,6 +776,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         var env = ProcessInfo.processInfo.environment
         let basePath = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:\(basePath)"
+        env["LANG"] = "en_US.UTF-8"
+        env["LC_ALL"] = "en_US.UTF-8"
+        env["LC_CTYPE"] = "UTF-8"
         env["GEMINI_COOPERATION_ENV_FILE"] = userDataDirectoryURL().appendingPathComponent(".env").path
         proc.environment = env
 

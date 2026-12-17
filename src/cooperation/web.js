@@ -90,10 +90,20 @@ export function getCooperationToken() {
 
 function readMacClipboard() {
   return new Promise((resolve, reject) => {
-    execFile("/usr/bin/pbpaste", [], { maxBuffer: 5 * 1024 * 1024, timeout: 4000 }, (err, stdout) => {
-      if (err) reject(err);
-      else resolve(stdout || "");
-    });
+    execFile(
+      "/usr/bin/pbpaste",
+      [],
+      {
+        maxBuffer: 5 * 1024 * 1024,
+        timeout: 4000,
+        encoding: "utf8",
+        env: { ...process.env, LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8", LC_CTYPE: "UTF-8" },
+      },
+      (err, stdout) => {
+        if (err) reject(err);
+        else resolve(stdout || "");
+      },
+    );
   });
 }
 
@@ -1328,7 +1338,17 @@ function renderCooperationHtml(token) {
   .view { display: none; }
   .view.active { display: block; animation: inkFadeIn 180ms ease; }
   .preview-layout { display: grid; grid-template-columns: minmax(220px, 0.95fr) minmax(280px, 1.25fr) 186px; gap: 12px; align-items: start; }
-  @media (max-width: 960px) { .preview-layout { grid-template-columns: 1fr 1fr; } .preview-outline { grid-column: 1 / -1; position: static !important; max-height: 200px !important; } }
+  .preview-layout.src-compact { grid-template-columns: minmax(150px, 0.48fr) minmax(320px, 1.72fr) 186px; }
+  .preview-layout.src-compact #mdInput { min-height: 180px !important; max-height: 260px; font-size: 12px; }
+  .preview-layout.src-hidden { grid-template-columns: minmax(0, 1fr) 186px; }
+  .preview-layout.src-hidden #mdInput { display: none !important; }
+  @media (max-width: 960px) {
+    .preview-layout { grid-template-columns: 1fr 1fr; }
+    .preview-layout.src-compact { grid-template-columns: 1fr; }
+    .preview-layout.src-compact #mdInput { min-height: 120px !important; max-height: 180px; }
+    .preview-layout.src-hidden { grid-template-columns: 1fr; }
+    .preview-outline { grid-column: 1 / -1; position: static !important; max-height: 200px !important; }
+  }
   @media (max-width: 720px) { .preview-layout { grid-template-columns: 1fr; } }
   .preview-box {
     background: var(--panel);
@@ -1338,7 +1358,61 @@ function renderCooperationHtml(token) {
     min-height: 420px;
     max-height: 74vh;
     overflow: auto;
+    line-height: 1.72;
+    font-size: 13.5px;
+    word-break: break-word;
   }
+  .preview-box h1, .preview-box h2, .preview-box h3, .preview-box h4 {
+    margin: 1.1em 0 0.5em;
+    line-height: 1.35;
+    font-weight: 600;
+  }
+  .preview-box h1 { font-size: 1.45em; border-bottom: 1px solid var(--border); padding-bottom: 0.3em; }
+  .preview-box h2 { font-size: 1.24em; border-bottom: 1px dashed var(--border); padding-bottom: 0.25em; }
+  .preview-box h3 { font-size: 1.08em; }
+  .preview-box p { margin: 0.55em 0; }
+  .preview-box ul, .preview-box ol { margin: 0.5em 0 0.7em; padding-left: 1.55em; }
+  .preview-box li { margin: 0.25em 0; }
+  .preview-box blockquote {
+    margin: 0.75em 0;
+    padding: 6px 12px;
+    border-left: 3px solid var(--accent);
+    background: var(--accent-soft);
+    border-radius: 0 6px 6px 0;
+    color: var(--text);
+  }
+  .preview-box pre {
+    margin: 0.75em 0;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    overflow-x: auto;
+    line-height: 1.5;
+    font-size: 12px;
+  }
+  .preview-box code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 0.9em;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--bg-card);
+  }
+  .preview-box pre code { padding: 0; background: transparent; }
+  .preview-box table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 0.8em 0;
+    font-size: 12.5px;
+  }
+  .preview-box th, .preview-box td {
+    border: 1px solid var(--border);
+    padding: 6px 9px;
+    text-align: left;
+  }
+  .preview-box th { background: var(--bg-card); font-weight: 600; }
+  .preview-box hr { border: none; border-top: 1px solid var(--border); margin: 1em 0; }
+  .preview-box img { max-width: 100%; border-radius: 8px; }
   .preview-outline {
     background: var(--panel);
     border: 1px solid var(--border);
@@ -2250,6 +2324,7 @@ function renderCooperationHtml(token) {
         <option value="">已导出会话…</option>
       </select>
       <button id="btnReadClipboard" class="btn ok" type="button">剪贴板</button>
+      <button id="btnToggleMdSource" class="btn" type="button" title="切换原文输入框大小：展开 / 精简 / 隐藏">原文: 展开</button>
       <button id="btnRenderNow" class="btn primary" type="button">渲染</button>
       <button id="btnSaveResearchNote" class="btn" type="button" title="一键将调研结论（预览区或剪贴板）落盘至工作区 RESEARCH_NOTE.md，并复制 Antigravity 直读指令">存调研笔记</button>
       <details class="more-menu" style="position:relative;">
@@ -6388,6 +6463,36 @@ flowchart LR
     if (e.target.value) loadExportedIntoPreview(e.target.value);
   };
 
+  const MD_SOURCE_MODE_KEY = "cooperation_preview_src_mode_v1";
+  const MD_SOURCE_MODES = ["full", "compact", "hidden"];
+  const MD_SOURCE_LABELS = { full: "原文: 展开", compact: "原文: 精简", hidden: "原文: 隐藏" };
+  function applyMdSourceMode(mode) {
+    const safeMode = MD_SOURCE_MODES.includes(mode) ? mode : "full";
+    const layout = document.querySelector("#view-preview .preview-layout");
+    if (layout) {
+      layout.classList.toggle("src-compact", safeMode === "compact");
+      layout.classList.toggle("src-hidden", safeMode === "hidden");
+    }
+    const btn = document.getElementById("btnToggleMdSource");
+    if (btn) btn.textContent = MD_SOURCE_LABELS[safeMode] || "原文: 展开";
+    try { localStorage.setItem(MD_SOURCE_MODE_KEY, safeMode); } catch {}
+  }
+  applyMdSourceMode((() => { try { return localStorage.getItem(MD_SOURCE_MODE_KEY) || "full"; } catch { return "full"; } })());
+  document.getElementById("btnToggleMdSource")?.addEventListener("click", () => {
+    let cur = "full";
+    try { cur = localStorage.getItem(MD_SOURCE_MODE_KEY) || "full"; } catch {}
+    const next = MD_SOURCE_MODES[(MD_SOURCE_MODES.indexOf(cur) + 1) % MD_SOURCE_MODES.length];
+    applyMdSourceMode(next);
+  });
+  let _mdInputRenderTimer = null;
+  document.getElementById("mdInput")?.addEventListener("input", () => {
+    if (_mdInputRenderTimer) clearTimeout(_mdInputRenderTimer);
+    _mdInputRenderTimer = setTimeout(() => { renderMarkdownPreview(); }, 220);
+  });
+  document.getElementById("mdInput")?.addEventListener("paste", () => {
+    setTimeout(() => { renderMarkdownPreview(); }, 20);
+  });
+
   document.getElementById("btnReadClipboard").onclick = async () => {
     try {
       const res = await api("/api/cooperation/clipboard");
@@ -6429,11 +6534,29 @@ flowchart LR
   }
 
   async function renderMarkdownPreview() {
-    let md = document.getElementById("mdInput").value || "";
+    let md = String(document.getElementById("mdInput").value || "").replace(/\\r\\n?/g, "\\n");
     const out = document.getElementById("mdOutput");
+
+    // Protect fenced code blocks & inline code BEFORE extracting LaTeX so shell variables ($HOME / $1) never turn into math!
+    const codeTokens = [];
+    const protectCode = (src) => {
+      let s = src.replace(/(\`\`\`[\\s\\S]*?\`\`\`)/g, (m) => {
+        const idx = codeTokens.length;
+        codeTokens.push(m);
+        return "@@CODE_PROTECT_" + idx + "@@";
+      });
+      s = s.replace(/(\`[^\`\\n]+\`)/g, (m) => {
+        const idx = codeTokens.length;
+        codeTokens.push(m);
+        return "@@CODE_PROTECT_" + idx + "@@";
+      });
+      return s;
+    };
+    const restoreCode = (src) => src.replace(/@@CODE_PROTECT_(\\d+)@@/g, (_, idx) => codeTokens[Number(idx)] || "");
 
     const mathTokens = [];
     if (window.katex) {
+      md = protectCode(md);
       md = md.replace(/\\$\\$([\\s\\S]+?)\\$\\$/g, (_, tex) => {
         const idx = mathTokens.length;
         try {
@@ -6443,7 +6566,9 @@ flowchart LR
         }
         return "@@MATH_BLOCK_" + idx + "@@";
       });
-      md = md.replace(/(^|[^$])\\$([^\\n$]+?)\\$/g, (_, pre, tex) => {
+      md = md.replace(/(^|[^$\\\\])\\$([^\\s$\\n][^$\\n]*?[^\\s$\\n]|[^\\s$\\n])\\$(?!\\d)/g, (full, pre, tex) => {
+        // Avoid mis-parsing currency amounts like "$5 ... $20"
+        if (/^\\d+(?:[.,]\\d+)?$/.test(tex.trim())) return full;
         const idx = mathTokens.length;
         try {
           mathTokens.push(katex.renderToString(tex.trim(), { displayMode: false, throwOnError: false }));
@@ -6452,9 +6577,10 @@ flowchart LR
         }
         return pre + "@@MATH_BLOCK_" + idx + "@@";
       });
+      md = restoreCode(md);
     }
 
-    let html = window.marked ? marked.parse(md) : fallbackMarkdownToHtml(md);
+    let html = window.marked ? marked.parse(md, { gfm: true, breaks: true }) : fallbackMarkdownToHtml(md);
     html = html.replace(/@@MATH_BLOCK_(\\d+)@@/g, (_, idx) => mathTokens[Number(idx)] || "");
     out.innerHTML = html;
 

@@ -84,6 +84,7 @@ export function registerMacOSTools(server) {
       try {
         const { stdout } = await execFileAsync("/usr/bin/pbpaste", [], {
           maxBuffer: 4 * 1024 * 1024,
+          env: { ...process.env, LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8", LC_CTYPE: "UTF-8" },
         });
         return textResult(truncateText(stdout));
       } catch (err) {
