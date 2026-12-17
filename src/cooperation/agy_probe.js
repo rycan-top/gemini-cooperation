@@ -611,6 +611,129 @@ function buildCardWindows(poolSnap) {
   return out;
 }
 
+function asFiniteNumber(val) {
+  return typeof val === "number" && Number.isFinite(val) ? val : null;
+}
+
+function fmtDualPct(pct5h, pctWk, eff) {
+  if (pct5h !== null && pctWk !== null) {
+    return `5h ${pct5h.toFixed(0)}% · 周 ${pctWk.toFixed(0)}%`;
+  }
+  if (eff !== null) return `${eff.toFixed(0)}%`;
+  return "n/a";
+}
+
+/**
+ * Pure-JS zero-dependency quota routing advisor derived from Antigravity dual-window pools.
+ * Emits items compatible with `quota.js` and `web.js` (`severity`: "critical" | "warn" | "info").
+ */
+export function buildQuotaAdvisor(pools) {
+  const list = Array.isArray(pools) ? pools : [];
+  const gem = list.find((p) => p?.pool === "agy_gemini_weekly") || null;
+  const c5 = list.find((p) => p?.pool === "agy_claude_5h") || null;
+  if (!gem && !c5) return [];
+
+  const gemMeta = gem?.meta && typeof gem.meta === "object" ? gem.meta : {};
+  const c5Meta = c5?.meta && typeof c5.meta === "object" ? c5.meta : {};
+  const gemW5 = gemMeta.window_5h && typeof gemMeta.window_5h === "object" ? gemMeta.window_5h : null;
+  const gemWwk = gemMeta.window_weekly && typeof gemMeta.window_weekly === "object" ? gemMeta.window_weekly : null;
+  const c5W5 = c5Meta.window_5h && typeof c5Meta.window_5h === "object" ? c5Meta.window_5h : null;
+  const c5Wwk = c5Meta.window_weekly && typeof c5Meta.window_weekly === "object" ? c5Meta.window_weekly : null;
+
+  const gem5h = asFiniteNumber(gem?.pct_5h) ?? asFiniteNumber(gemW5?.remaining_pct);
+  const gemWk = asFiniteNumber(gem?.pct_weekly) ?? asFiniteNumber(gemWwk?.remaining_pct);
+  const gemVals = [gem5h, gemWk].filter((v) => v !== null);
+  const gemEff = asFiniteNumber(gem?.pct) ?? (gemVals.length ? Math.min(...gemVals) : null);
+
+  const c5_5h = asFiniteNumber(c5?.pct_5h) ?? asFiniteNumber(c5W5?.remaining_pct);
+  const c5Wk = asFiniteNumber(c5?.pct_weekly) ?? asFiniteNumber(c5Wwk?.remaining_pct);
+  const c5Vals = [c5_5h, c5Wk].filter((v) => v !== null);
+  const c5Eff = asFiniteNumber(c5?.pct) ?? (c5Vals.length ? Math.min(...c5Vals) : null);
+
+  const gemReset = String(gemW5?.reset_text || gemMeta.reset_text || "5小时内重置");
+  const c5Reset = String(c5W5?.reset_text || c5Meta.reset_text || "5小时内重置");
+  const gemStr = fmtDualPct(gem5h, gemWk, gemEff);
+  const c5Str = fmtDualPct(c5_5h, c5Wk, c5Eff);
+
+  const advice = [];
+
+  if (c5Wk !== null && c5Wk < 25.0 && gemEff !== null && gemEff >= 40.0) {
+    advice.push({
+      severity: c5Wk < 15.0 ? "critical" : "warn",
+      pool: "Claude 5.5 周池保卫",
+      title: `Claude 5.5 周额度仅剩 ${c5Wk.toFixed(1)}%（Gemini 4 尚余 ${gemStr}）`,
+      action: "虽然 Claude 5h 滚动池仍有余量，但周池接近见底；建议把主力编码与审查切回 Gemini 4 Neon / Carbon，保留本周剩余 Claude 额度。",
+      command: "",
+    });
+  } else if (
+    gemEff !== null &&
+    gemEff < 25.0 &&
+    c5Eff !== null &&
+    c5Eff >= 40.0 &&
+    (c5_5h === null || c5_5h >= 40.0)
+  ) {
+    const gemLow = gemWk !== null && gemWk < 25.0 ? gemWk : gemEff;
+    const gemKindLabel = gemWk !== null && gemWk < 25.0 ? "周额度" : "主池";
+    advice.push({
+      severity: gemLow < 15.0 ? "critical" : "warn",
+      pool: "Gemini 4 周池保卫",
+      title: `Gemini 4 ${gemKindLabel}仅剩 ${gemLow.toFixed(1)}%（Claude 5.5 尚余 ${c5Str}）`,
+      action: "Gemini 池余量偏紧，建议优先将编码、Review 与子代理任务切至 Claude Opus / Sonnet 5.5，降低 Gemini 周池消耗。",
+      command: "",
+    });
+  } else if (gemEff !== null && gemEff < 20.0 && (c5Eff === null || c5Eff < 20.0)) {
+    advice.push({
+      severity: "critical",
+      pool: "Antigravity 双池警戒",
+      title: `双池余量偏低（Gemini ${gemStr}${c5Eff !== null ? ` · Claude 5.5 ${c5Str}` : ""}）`,
+      action: "主力模型池均接近阈值，建议优先切至轻量 Flash 模型、外部 API 或等待下一轮 5h 滚动窗口重置。",
+      command: "",
+    });
+  } else if (
+    c5Eff !== null &&
+    c5Eff >= 45.0 &&
+    c5_5h !== null &&
+    c5_5h >= 50.0 &&
+    (gem5h === null || (gemWk !== null && gemWk < 45.0))
+  ) {
+    const gemLow = gemWk !== null ? gemWk : gemEff;
+    const gemNote = gemLow !== null && gemLow < 45.0 ? `（当前 Gemini 周池仅剩 ${gemLow.toFixed(1)}%）` : "";
+    const c5WkNote = c5Wk !== null ? ` · 周池 ${c5Wk.toFixed(0)}%` : "";
+    advice.push({
+      severity: gemLow !== null && gemLow < 35.0 ? "warn" : "info",
+      pool: "Claude 5.5 5h 滚动池",
+      title: `Claude Opus / Sonnet 5.5 还有 ${c5_5h.toFixed(0)}% 可用（${c5Reset}${c5WkNote}）${gemNote}`,
+      action: "建议把编码、Review 与子代理线程切换到 Claude 5.5，充分利用高频 5h 滚动窗口并保护 Gemini 周池。",
+      command: "",
+    });
+  } else if (gemEff !== null && c5Eff !== null && gemEff >= 45.0 && c5Eff >= 45.0) {
+    advice.push({
+      severity: "info",
+      pool: "Antigravity 双池充沛",
+      title: `双池额度充沛（Gemini ${gemStr} · Claude 5.5 ${c5Str}）`,
+      action: "两个主池独立刷新且余量充足：可在 Antigravity 中并行运行 Gemini 4 Neon / Carbon 与 Claude Opus 5.5。",
+      command: "",
+    });
+  }
+
+  const idleNames = [];
+  const gem5hIdle = Boolean(gemW5?.idle_unstarted || (gem5h !== null && gem5h >= 99.9 && gemReset.includes("待唤醒")));
+  const c5_5hIdle = Boolean(c5W5?.idle_unstarted || (c5_5h !== null && c5_5h >= 99.9 && c5Reset.includes("待唤醒")));
+  if (gem5hIdle && (gemWk === null || gemWk >= 20.0)) idleNames.push("Gemini 4");
+  if (c5_5hIdle && (c5Wk === null || c5Wk >= 20.0)) idleNames.push("Claude 5.5");
+  if (idleNames.length > 0) {
+    advice.push({
+      severity: "info",
+      pool: "5h 滚动池待唤醒",
+      title: `${idleNames.join(" / ")} 的 5h 滚动计时尚未启动`,
+      action: "如计划近期高频使用，可点击卡片上的「一键唤醒」提前开启 5h 滚动重置倒计时。",
+      command: "",
+    });
+  }
+
+  return advice;
+}
+
 function buildRawTelemetryFromSnap(snap, sourceMode) {
   const tier = snap.tier || snap.plan_name || "Google AI Pro";
   const email = String(snap.email || "").trim();
@@ -698,7 +821,7 @@ function buildRawTelemetryFromSnap(snap, sourceMode) {
   return {
     account: { email, tier, plan_name: snap.plan_name || "" },
     pools,
-    advisor: [],
+    advisor: buildQuotaAdvisor(pools),
     capabilities: {
       wakeup_cli: Boolean(locateAgyBinary()),
       gcp_sync_cli: false,

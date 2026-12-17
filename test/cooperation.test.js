@@ -42,6 +42,7 @@ const {
 } = await import("../src/cooperation/db.js");
 
 const { buildConversationUrls, validateConversationId } = await import("../src/cooperation/launcher.js");
+const { buildQuotaAdvisor } = await import("../src/cooperation/agy_probe.js");
 const { getCooperationToken, handleCooperationRequest } = await import("../src/cooperation/web.js");
 const { createMacMcpServer } = await import("../src/server.js");
 
@@ -175,6 +176,71 @@ async function runTests() {
   assert.equal(urls.nativeUrl, "googlegemini://conversation/c_abc1234567");
   assert.equal(urls.webUrl, ["https:", "", "gemini.google.com", "app", "c_abc1234567"].join("/"));
   assert.ok(urls.shortcutUrl.startsWith("shortcuts://run-shortcut?"));
+
+  // 6b. Pure-JS Antigravity quota advisor rules (zero external CLI dependency)
+  assert.deepEqual(buildQuotaAdvisor([]), []);
+  const advProtectClaude = buildQuotaAdvisor([
+    {
+      pool: "agy_gemini_weekly",
+      pct: 62.5,
+      pct_5h: 100,
+      pct_weekly: 62.5,
+      meta: { window_5h: { remaining_pct: 100, reset_text: "5h 后重置", idle_unstarted: false }, window_weekly: { remaining_pct: 62.5 } },
+    },
+    {
+      pool: "agy_claude_5h",
+      pct: 0,
+      pct_5h: 100,
+      pct_weekly: 0,
+      meta: { window_5h: { remaining_pct: 100, reset_text: "待唤醒（首请求启动 5h 计时）", idle_unstarted: true }, window_weekly: { remaining_pct: 0 } },
+    },
+  ]);
+  assert.equal(advProtectClaude.length, 1, "depleted Claude weekly pool should not emit a wakeup tip");
+  assert.equal(advProtectClaude[0].severity, "critical");
+  assert.equal(advProtectClaude[0].pool, "Claude 5.5 周池保卫");
+  assert.ok(advProtectClaude[0].title.includes("0.0%"));
+
+  const advProtectGemini = buildQuotaAdvisor([
+    {
+      pool: "agy_gemini_weekly",
+      pct: 18,
+      pct_5h: 80,
+      pct_weekly: 18,
+      meta: { window_5h: { remaining_pct: 80 }, window_weekly: { remaining_pct: 18 } },
+    },
+    {
+      pool: "agy_claude_5h",
+      pct: 70,
+      pct_5h: 90,
+      pct_weekly: 70,
+      meta: { window_5h: { remaining_pct: 90 }, window_weekly: { remaining_pct: 70 } },
+    },
+  ]);
+  assert.equal(advProtectGemini[0].severity, "warn");
+  assert.equal(advProtectGemini[0].pool, "Gemini 4 周池保卫");
+
+  const advBothLow = buildQuotaAdvisor([
+    { pool: "agy_gemini_weekly", pct: 12, pct_5h: 12, pct_weekly: 20, meta: {} },
+    { pool: "agy_claude_5h", pct: 8, pct_5h: 8, pct_weekly: 15, meta: {} },
+  ]);
+  assert.equal(advBothLow[0].severity, "critical");
+  assert.equal(advBothLow[0].pool, "Antigravity 双池警戒");
+
+  const advHarvest5h = buildQuotaAdvisor([
+    { pool: "agy_gemini_weekly", pct: 30, pct_5h: 60, pct_weekly: 30, meta: {} },
+    { pool: "agy_claude_5h", pct: 65, pct_5h: 100, pct_weekly: 65, meta: { window_5h: { remaining_pct: 100, reset_text: "待唤醒（首请求启动 5h 计时）", idle_unstarted: true }, window_weekly: { remaining_pct: 65 } } },
+  ]);
+  assert.equal(advHarvest5h[0].severity, "warn");
+  assert.equal(advHarvest5h[0].pool, "Claude 5.5 5h 滚动池");
+  assert.equal(advHarvest5h[1]?.pool, "5h 滚动池待唤醒");
+
+  const advBalanced = buildQuotaAdvisor([
+    { pool: "agy_gemini_weekly", pct: 80, pct_5h: 100, pct_weekly: 80, meta: {} },
+    { pool: "agy_claude_5h", pct: 75, pct_5h: 95, pct_weekly: 75, meta: {} },
+  ]);
+  assert.equal(advBalanced.length, 1);
+  assert.equal(advBalanced[0].severity, "info");
+  assert.equal(advBalanced[0].pool, "Antigravity 双池充沛");
 
   // 7. MCP Server dynamic registration check
   const mcpServer = createMacMcpServer();
