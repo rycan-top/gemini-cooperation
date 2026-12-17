@@ -7185,14 +7185,43 @@ flowchart LR
     }
   };
 
-  function requestNativePermissionsRefresh() {
+  async function requestNativePermissionsRefresh({ triggerBtn = null, feedbackScope = "" } = {}) {
+    const origText = triggerBtn ? triggerBtn.textContent : "";
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.textContent = "检测中…";
+    }
+    const finishFeedback = (res) => {
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.textContent = origText || "重新检测";
+      }
+      if (!feedbackScope) return;
+      if (res?.isNativeApp === false) {
+        toast("当前在浏览器中运行，请在原生 App 浮窗中检测权限");
+        return;
+      }
+      if (feedbackScope === "ax") {
+        toast(res?.accessibility ? "✓ 检测完成：辅助功能已授权" : "✓ 检测完成：辅助功能尚未开启（请在系统设置中勾选）");
+      } else if (feedbackScope === "notif") {
+        const st = String(res?.notifications || "notDetermined");
+        if (st === "authorized" || st === "provisional") {
+          toast("✓ 检测完成：系统通知已授权");
+        } else if (st === "denied") {
+          toast("✓ 检测完成：系统通知未开启（未开启时将自动使用原生 App 图标浮窗提醒）");
+        } else {
+          toast("✓ 检测完成：系统通知待授权");
+        }
+      }
+    };
     const handler = window.webkit?.messageHandlers?.getPermissionsStatus;
     if (!handler) {
       applyPermissionsStatus({ isNativeApp: false });
-      return Promise.resolve({ isNativeApp: false });
+      finishFeedback({ isNativeApp: false });
+      return { isNativeApp: false };
     }
     const reqId = "perm_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7);
-    return new Promise((resolve) => {
+    const res = await new Promise((resolve) => {
       const timer = setTimeout(() => {
         nativePermWaiters.delete(reqId);
         resolve({ ok: false });
@@ -7203,6 +7232,8 @@ flowchart LR
       });
       handler.postMessage({ reqId });
     });
+    finishFeedback(res);
+    return res;
   }
 
   function renderUpdateCheckResult(res) {
@@ -7370,25 +7401,51 @@ flowchart LR
       toast("请在系统设置 → 隐私与安全性 → 辅助功能中勾选 Gemini Cooperation");
     }
   });
-  document.getElementById("btnOnbRefreshAx")?.addEventListener("click", () => requestNativePermissionsRefresh());
+  document.getElementById("btnOnbRefreshAx")?.addEventListener("click", (e) => {
+    requestNativePermissionsRefresh({ triggerBtn: e.currentTarget, feedbackScope: "ax" });
+  });
 
-  document.getElementById("btnOnbReqNotif")?.addEventListener("click", () => {
-    if (window.webkit?.messageHandlers?.requestNotificationPermission) {
-      const reqId = "notif_" + Date.now();
-      window.webkit.messageHandlers.requestNotificationPermission.postMessage({ reqId });
-      toast("已请求系统通知授权");
-    } else {
+  document.getElementById("btnOnbReqNotif")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    if (!window.webkit?.messageHandlers?.requestNotificationPermission) {
       toast("请在原生 Gemini Cooperation.app 中授权系统通知");
+      return;
+    }
+    const origText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "请求中…";
+    const reqId = "notif_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
+    const res = await new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        nativePermWaiters.delete(reqId);
+        resolve(null);
+      }, 5000);
+      nativePermWaiters.set(reqId, (p) => {
+        clearTimeout(timer);
+        resolve(p);
+      });
+      window.webkit.messageHandlers.requestNotificationPermission.postMessage({ reqId });
+    });
+    btn.disabled = false;
+    btn.textContent = origText;
+    const st = String(res?.notifications || "");
+    if (st === "authorized" || st === "provisional") {
+      toast("✓ 系统通知已授权");
+    } else {
+      toast("已为你打开「系统设置 → 通知」；未开启系统通知时也会自动使用 App 图标浮窗提醒");
     }
   });
   document.getElementById("btnOnbOpenNotifSettings")?.addEventListener("click", () => {
     if (window.webkit?.messageHandlers?.openNotificationSettings) {
       window.webkit.messageHandlers.openNotificationSettings.postMessage({});
+      toast("已打开系统设置 → 通知");
     } else {
       toast("请在系统设置 → 通知中开启 Gemini Cooperation 通知");
     }
   });
-  document.getElementById("btnOnbRefreshNotif")?.addEventListener("click", () => requestNativePermissionsRefresh());
+  document.getElementById("btnOnbRefreshNotif")?.addEventListener("click", (e) => {
+    requestNativePermissionsRefresh({ triggerBtn: e.currentTarget, feedbackScope: "notif" });
+  });
 
   document.getElementById("chkAutoCheckUpdates")?.addEventListener("change", (e) => {
     saveAutoUpdateSetting(Boolean(e.currentTarget.checked));

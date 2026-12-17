@@ -569,10 +569,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         return Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/server")
     }
 
+    private var cachedNodeBinaryURL: URL?
+    private var didResolveNodeBinary = false
+
     private func resolveNodeBinaryURL() -> URL? {
+        if didResolveNodeBinary {
+            return cachedNodeBinaryURL
+        }
         let fm = FileManager.default
         let bundled = embeddedNodeURL()
         if fm.isExecutableFile(atPath: bundled.path) {
+            cachedNodeBinaryURL = bundled
+            didResolveNodeBinary = true
             return bundled
         }
         // Lite build fallback: automatically discover system Node.js >= 22.5 (nvm / Homebrew / /usr/local)
@@ -606,11 +614,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                         .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     let parts = out.split(separator: ".").compactMap { Int($0) }
                     if parts.count >= 2 && (parts[0] > 22 || (parts[0] == 22 && parts[1] >= 5)) {
-                        return URL(fileURLWithPath: path)
+                        let found = URL(fileURLWithPath: path)
+                        cachedNodeBinaryURL = found
+                        didResolveNodeBinary = true
+                        return found
                     }
                 }
             }
         }
+        didResolveNodeBinary = true
+        cachedNodeBinaryURL = nil
         return nil
     }
 
@@ -710,20 +723,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                     return
                 }
 
-                DispatchQueue.main.async {
-                    if self.hasEmbeddedServerRuntime() {
-                        self.serverRestartAttempts = 0
-                        self.startEmbeddedServer()
-                        self.pollUntilServerReady(attemptsRemaining: 55)
-                    } else {
-                        self.serverStatusText = "未检测到 Node 22+ 或本地服务 (:\(primaryPort))"
-                        self.webView.loadHTMLString(
-                            self.renderBootLoadingHTML(
-                                subtitle: "轻量版需要本机 Node.js ≥ 22.5（如 brew install node@22），或改用 standalone 独立版安装包。",
-                                showRetry: true
-                            ),
-                            baseURL: nil
-                        )
+                // Resolve Node binary off the main thread so launch never freezes the UI
+                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                    guard let self else { return }
+                    let hasRuntime = self.hasEmbeddedServerRuntime()
+                    DispatchQueue.main.async {
+                        if hasRuntime {
+                            self.serverRestartAttempts = 0
+                            self.startEmbeddedServer()
+                            self.pollUntilServerReady(attemptsRemaining: 55)
+                        } else {
+                            self.serverStatusText = "未检测到 Node 22+ 或本地服务 (:\(primaryPort))"
+                            self.webView.loadHTMLString(
+                                self.renderBootLoadingHTML(
+                                    subtitle: "轻量版需要本机 Node.js ≥ 22.5（如 brew install node@22），或改用 standalone 独立版安装包。",
+                                    showRetry: true
+                                ),
+                                baseURL: nil
+                            )
+                        }
                     }
                 }
             }
@@ -1579,8 +1597,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             let body = message.body as? [String: Any] ?? [:]
             let reqId = body["reqId"] as? String ?? ""
             UserDefaults.standard.set(true, forKey: "onboardingPromptedOnce")
-            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { [weak self] _, _ in
-                self?.pushPermissionsStatusToWeb(reqId: reqId)
+            let center = UNUserNotificationCenter.current()
+            center.getNotificationSettings { [weak self] settings in
+                guard let self else { return }
+                if settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional {
+                    self.pushPermissionsStatusToWeb(reqId: reqId)
+                } else if settings.authorizationStatus == .denied {
+                    DispatchQueue.main.async {
+                        self.openNotificationSettings()
+                    }
+                    self.pushPermissionsStatusToWeb(reqId: reqId)
+                } else {
+                    center.requestAuthorization(options: [.alert, .sound]) { [weak self] granted, _ in
+                        guard let self else { return }
+                        if !granted {
+                            // On ad-hoc / unsigned builds macOS may suppress the system alert; open Notification Settings directly
+                            DispatchQueue.main.async {
+                                self.openNotificationSettings()
+                            }
+                        }
+                        self.pushPermissionsStatusToWeb(reqId: reqId)
+                    }
+                }
             }
             return
         }
@@ -3481,19 +3519,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                     return
                 }
                 DispatchQueue.global(qos: .userInteractive).async {
+                    // Invalidate stale sidebar button cache first so we always press a live AXUIElement
+                    self.sidebarCacheLock.lock()
+                    if !targetConvId.isEmpty { self.cachedSidebarButtonsById.removeValue(forKey: targetConvId) }
+                    if !targetKey.isEmpty { self.cachedSidebarButtonsByKey.removeValue(forKey: targetKey) }
+                    self.sidebarCacheLock.unlock()
+
                     guard let btn = self.findSidebarButtonForConversation(targetConvId: targetConvId, targetTitle: targetTitle, targetKey: targetKey) else {
                         self.logPaste("deleteRemote notFound convId=\(targetConvId) title=\(targetTitle)")
                         finishAndRestore(["ok": false, "deleted_remote": false, "hint": "未在 Gemini 侧边栏找到该会话"])
                         return
                     }
-                    // Step 1: Select the target conversation in Gemini.app's sidebar via AXPress
+                    // Step 1: Select the target conversation in Gemini.app's sidebar via AXPress (with CGEvent click fallback)
                     let pressConvErr = AXUIElementPerformAction(btn, kAXPressAction as CFString)
+                    if pressConvErr != .success, let f = self.axFrame(btn), f.width > 4 && f.height > 4 {
+                        let pt = CGPoint(x: f.midX, y: f.midY)
+                        if let d = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: pt, mouseButton: .left),
+                           let u = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: pt, mouseButton: .left) {
+                            d.post(tap: .cghidEventTap)
+                            usleep(25_000)
+                            u.post(tap: .cghidEventTap)
+                        }
+                    }
                     self.logPaste("deleteRemote selectedConv convId=\(targetConvId) title=\(targetTitle) err=\(pressConvErr.rawValue)")
-                    Thread.sleep(forTimeInterval: 0.28)
 
                     let appEl = AXUIElementCreateApplication(geminiApp.processIdentifier)
-                    let (focusedWin, allWins) = self.getGeminiWindows(appEl)
-                    guard let chatWin = focusedWin ?? allWins.first else {
+                    // Wait up to 600ms for Gemini chat window title to actually switch to targetTitle before pressing Delete
+                    var chatWin: AXUIElement? = nil
+                    for _ in 0..<8 {
+                        Thread.sleep(forTimeInterval: 0.08)
+                        let (focusedWin, allWins) = self.getGeminiWindows(appEl)
+                        if let w = focusedWin ?? allWins.first {
+                            chatWin = w
+                            let curTitle = self.cleanGeminiWindowTitle(self.axStringAttr(w, kAXTitleAttribute as String))
+                            if targetTitle.isEmpty || self.titlesMatch(curTitle, targetTitle) {
+                                break
+                            }
+                        }
+                    }
+                    guard let chatWin else {
                         self.logPaste("deleteRemote noChatWindow convId=\(targetConvId)")
                         finishAndRestore(["ok": false, "deleted_remote": false, "hint": "未找到 Gemini 会话窗口"])
                         return
@@ -5388,7 +5452,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         ]
     }
 
-    // MARK: - WKUIDelegate (confirm / alert / prompt / file picker)
+    // MARK: - WKUIDelegate (confirm / alert / prompt / file picker / target=_blank links)
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = navigationAction.request.url {
+            NSWorkspace.shared.open(url)
+        }
+        return nil
+    }
+
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
         let alert = NSAlert()
         alert.messageText = "Gemini 协作"
