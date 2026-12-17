@@ -41,8 +41,12 @@
      # 如需同时生成可分发的 .dmg 安装镜像：
      npm run build:dmg
      ```
-2. **双击启动**：
+2. **双击启动（首次打开解除安全拦截提示）**：
    - 在启动台或 `/Applications` 中双击 **`Gemini Cooperation`** 即可自动拉起内置协作服务并打开桌面面板；
+   - **社区构建版首次打开提示**：若未经过 Apple Developer ID 公证，macOS Gatekeeper 首次可能会提示「无法验证开发者」或「已损坏」，只需放行一次即可正常双击使用：
+     - 打开 **「系统设置 → 隐私与安全性」**，在拦截提示旁点击 **「仍要打开」**；
+     - 或在终端执行一次：`xattr -cr "/Applications/Gemini Cooperation.app"`
+   - *平台说明*：Releases 预编译 `.dmg` 默认面向 **Apple Silicon（M 系列芯片）+ macOS 13+**；Intel Mac 用户请使用上方源码命令 `npm run install:app` 本地构建。
    - 右键菜单栏图标可直接切换「在 Dock 中显示图标」「开机自动启动」「纯协作模式 / 完整协作 + Mac MCP 模式」。
 3. **首次启动权限引导向导（Onboarding）**：
    - 首次打开 `Gemini Cooperation.app` 会弹出 **3 步引导向导**（概览 → 辅助功能 → 系统通知），提供一键跳转开启「辅助功能」与「系统通知」授权并在返回窗口时自动刷新状态；后续也可从「设置 → 应用更新与引导」或菜单栏 **「首次启动向导…」** 重新打开。
