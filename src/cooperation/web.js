@@ -61,7 +61,7 @@ import { handleNewsRoutes } from "./routes/news.js";
 import { handleTunnelRoutes } from "./routes/tunnel.js";
 import { handlePinRoutes } from "./routes/pin.js";
 import { handleResearchBridgeRoutes } from "./routes/research_bridge.js";
-import { checkForUpdates, getCurrentAppVersion } from "./updater.js";
+import { checkForUpdates, checkForHotUpdate, getCurrentAppVersion, getHotUpdateRuntimeInfo } from "./updater.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const VENDOR_DIR = path.join(__dirname, "vendor");
@@ -2784,6 +2784,19 @@ flowchart LR
           <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
         </label>
         <button id="btnCheckAppUpdates" class="btn xs" type="button">检查更新</button>
+      </div>
+    </div>
+    <div class="settings-row">
+      <div class="settings-row-info">
+        <div class="settings-row-label">自动热更新（免换包 · 秒级生效）</div>
+        <div class="settings-row-desc">推送 <code>main</code> 后自动拉取 ~400 KB 增量包并校验 SHA256，不替换 <code>.app</code>、不触发 Gatekeeper 拦截、不丢辅助功能权限。</div>
+      </div>
+      <div class="settings-row-actions">
+        <label class="hig-switch" aria-label="自动热更新">
+          <input id="chkAutoHotUpdate" type="checkbox" checked />
+          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+        </label>
+        <button id="btnCheckHotUpdate" class="btn xs primary" type="button">热更新</button>
       </div>
     </div>
     <div id="appUpdateStatusBanner" class="update-status-banner" style="display:none;">
@@ -7512,6 +7525,115 @@ flowchart LR
     if (c2) c2.checked = on;
   }
 
+  function applyAutoHotUpdateSettingUi(enabled) {
+    const on = enabled !== false && enabled !== "0";
+    const c = document.getElementById("chkAutoHotUpdate");
+    if (c) c.checked = on;
+  }
+
+  const nativeHotUpdateWaiters = new Map();
+  window.__onNativeHotUpdateResult = (reqId, payload) => {
+    const fn = nativeHotUpdateWaiters.get(reqId);
+    if (fn) {
+      nativeHotUpdateWaiters.delete(reqId);
+      fn(payload || { ok: false, error: "无响应" });
+    }
+  };
+
+  async function runHotUpdateFlow({ silent = false, autoApply = true } = {}) {
+    const btn = document.getElementById("btnCheckHotUpdate");
+    if (btn && !silent) {
+      btn.disabled = true;
+      btn.textContent = "检测中…";
+    }
+    try {
+      const info = await api("/api/cooperation/updates/hot");
+      if (!info?.has_hot_update) {
+        if (info?.needs_shell_upgrade) {
+          renderUpdateCheckResult({
+            has_update: true,
+            message: info.message,
+            notes: info.notes,
+            download_url: info.releases_url,
+          });
+          if (!silent) toast(info.message);
+        } else if (!silent) {
+          renderUpdateCheckResult({ has_update: false, message: info?.message || "已是最新版本" });
+          toast(info?.message || "已是最新版本");
+        }
+        return info;
+      }
+
+      const nativeHandler = window.webkit?.messageHandlers?.applyHotUpdate;
+      if (!nativeHandler) {
+        if (!silent) {
+          renderUpdateCheckResult({ has_update: true, message: info.message + "（请在原生 .app 内应用热更新）", download_url: info.releases_url });
+          toast("发现热更新，请在原生 Gemini Cooperation.app 内一键应用");
+        }
+        return info;
+      }
+
+      if (!autoApply) {
+        renderUpdateCheckResult({ has_update: true, message: info.message, notes: info.notes });
+        return info;
+      }
+
+      if (btn && !silent) btn.textContent = "更新中…";
+      if (!silent) toast("正在下载并校验热更新包（~" + Math.max(1, Math.round((info.size_bytes || 0) / 1024)) + " KB）…");
+
+      const reqId = "hot_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
+      const applyRes = await new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          nativeHotUpdateWaiters.delete(reqId);
+          resolve({ ok: false, error: "热更新超时" });
+        }, 25000);
+        nativeHotUpdateWaiters.set(reqId, (p) => {
+          clearTimeout(timer);
+          resolve(p);
+        });
+        nativeHandler.postMessage({
+          reqId,
+          bundle_url: info.bundle_url,
+          sha256: info.sha256,
+          version: info.latest_version,
+          build: info.latest_build,
+        });
+      });
+
+      if (applyRes?.ok) {
+        toast("✓ 已自动热更新至 v" + info.latest_version + "（免重装生效）");
+      } else if (!silent) {
+        toast("热更新失败：" + (applyRes?.error || "未知错误"));
+      }
+      return applyRes;
+    } catch (err) {
+      if (!silent) toast("热更新检查失败：" + (err?.message || err));
+      return null;
+    } finally {
+      if (btn && !silent) {
+        btn.disabled = false;
+        btn.textContent = "热更新";
+      }
+    }
+  }
+
+  document.getElementById("chkAutoHotUpdate")?.addEventListener("change", async (e) => {
+    const on = Boolean(e.target.checked);
+    applyAutoHotUpdateSettingUi(on);
+    try {
+      await api("/api/cooperation/settings", {
+        method: "POST",
+        body: JSON.stringify({ auto_hot_update: on }),
+      });
+      toast(on ? "✓ 已开启自动热更新（免换包）" : "已关闭自动热更新");
+    } catch (err) {
+      toast("保存热更新设置失败：" + (err?.message || err));
+    }
+  });
+  document.getElementById("btnCheckHotUpdate")?.addEventListener("click", () => {
+    runHotUpdateFlow({ silent: false, autoApply: true });
+  });
+
   async function saveAutoUpdateSetting(enabled) {
     const on = Boolean(enabled);
     applyAutoUpdateSettingUi(on);
@@ -9670,6 +9792,11 @@ flowchart LR
   loadState().then(() => {
     if (state?.settings) {
       applyAutoUpdateSettingUi(state.settings.auto_check_updates !== false);
+      const hotEnabled = state.settings.auto_hot_update !== false && state.settings.auto_hot_update !== "0";
+      applyAutoHotUpdateSettingUi(hotEnabled);
+      if (hotEnabled && window.webkit?.messageHandlers?.applyHotUpdate) {
+        setTimeout(() => { runHotUpdateFlow({ silent: true, autoApply: true }).catch(() => {}); }, 6000);
+      }
       if (!onbAutoPromptChecked && !state.settings.onboarding_completed && window.webkit?.messageHandlers?.getPermissionsStatus) {
         onbAutoPromptChecked = true;
         setTimeout(() => openOnboardingWizard(1), 550);
@@ -9924,6 +10051,21 @@ export async function handleCooperationRequest(req, res, pathname, url) {
     return true;
   }
 
+  if (pathname === "/api/cooperation/updates/hot" && req.method === "GET") {
+    try {
+      const result = await checkForHotUpdate();
+      sendJson(res, 200, result);
+    } catch (err) {
+      sendJson(res, 500, {
+        ok: false,
+        has_hot_update: false,
+        ...getHotUpdateRuntimeInfo(),
+        message: err?.message || "检查热更新失败",
+      });
+    }
+    return true;
+  }
+
   if (pathname === "/api/cooperation/queue" && req.method === "GET") {
     sendJson(res, 200, { ok: true, items: listQueueItems() });
     return true;
@@ -10040,6 +10182,9 @@ export async function handleCooperationRequest(req, res, pathname, url) {
       }
       if (body.auto_check_updates !== undefined) {
         setSetting("auto_check_updates", body.auto_check_updates ? "1" : "0");
+      }
+      if (body.auto_hot_update !== undefined) {
+        setSetting("auto_hot_update", body.auto_hot_update ? "1" : "0");
       }
       sendJson(res, 200, { ok: true, settings: getAllSettings() });
       return true;

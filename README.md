@@ -33,7 +33,9 @@ curl -fsSL https://raw.githubusercontent.com/rycan-top/gemini-cooperation/main/s
 ## 核心功能
 
 - **独立 macOS 桌面 App（双击即用）**：内嵌完整协作引擎，自动托管本地后台进程，支持菜单栏常驻 / Dock 图标双形态切换、原生登录项开机自启、**4 步首次启动引导向导**与全局快捷键（`⌘⇧G` 呼出浮窗、`⌘⇧R` 引用追问、`⌘⇧E` 报错送修、`⌘⇧S` 区域截图提问）。
-- **应用内自动更新（Sparkle 2 / Appcast）**：内置更新检查器并支持条件编译接入 Sparkle 2 原生框架，配合 GitHub Releases `appcast.xml` 实现每日静默检测与一键升级。
+- **双层自动更新（免换包热更新 + 原生壳升级）**：
+  - **免换包热更新（默认开启）**：每次向 `main` 推送前端/服务端改动时，GitHub Actions 自动打包约 **400 KB** 的 `hot-bundle.tar.gz` + SHA256 清单至滚动通道 `hot-latest`；App 启动自动校验并热切换至 `~/.gemini-cooperation/hot-server/`，**不替换 `.app`、不触发 Gatekeeper 拦截、不丢失辅助功能权限**，启动异常自动回退内置版本。
+  - **原生壳升级**：仅在 Swift 原生壳变更时通过 GitHub Releases `.dmg` / Sparkle 2 升级。
 - **双美学风格 & 四态主题**：顶栏一键切换「宋代美学 / 水墨风」，设置内自由切换浅色 / 深色与背景意境画卷（宋代月洞框景 / 墨韵双态山水画卷）。
 - **多平台额度监控 & 精细化用量告警（额度 Tab）**：
   - 汇总展示 Antigravity（`5h + 7d` 双周期池）、Gemini App（Chrome 扩展无感同步 + 客户端后台读取）、DeepSeek API 实时余额；

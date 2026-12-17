@@ -1,6 +1,7 @@
 import ApplicationServices
 import Carbon
 import Cocoa
+import CryptoKit
 import ServiceManagement
 import UserNotifications
 import WebKit
@@ -534,6 +535,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         config.userContentController.add(self, name: "requestNotificationPermission")
         config.userContentController.add(self, name: "openNotificationSettings")
         config.userContentController.add(self, name: "checkForUpdates")
+        config.userContentController.add(self, name: "applyHotUpdate")
         config.userContentController.add(self, name: "openExternalUrl")
         webView = DragInterceptWebView(frame: panel.contentView!.bounds, configuration: config)
         webView.autoresizingMask = [.width, .height]
@@ -567,6 +569,190 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
 
     private func embeddedServerRootURL() -> URL {
         return Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/server")
+    }
+
+    private func hotServerRootURL() -> URL {
+        return userDataDirectoryURL().appendingPathComponent("hot-server", isDirectory: true)
+    }
+
+    private var activeServerIsHot = false
+    private var activeServerStartTime: TimeInterval = 0
+    private var hotUpdateInProgress = false
+
+    private func compareSemverStrings(_ a: String, _ b: String) -> Int {
+        let parse: (String) -> [Int] = { raw in
+            let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "^v", with: "", options: .regularExpression)
+                .components(separatedBy: "-").first ?? "0.0.0"
+            return clean.split(separator: ".").map { Int($0) ?? 0 }
+        }
+        let pa = parse(a)
+        let pb = parse(b)
+        let n = max(pa.count, pb.count, 3)
+        for i in 0..<n {
+            let da = i < pa.count ? pa[i] : 0
+            let db = i < pb.count ? pb[i] : 0
+            if da != db { return da > db ? 1 : -1 }
+        }
+        return 0
+    }
+
+    private func ensureHotNodeModulesSymlink(at serverDir: URL) {
+        let fm = FileManager.default
+        let bundledMods = embeddedServerRootURL().appendingPathComponent("node_modules")
+        guard fm.fileExists(atPath: bundledMods.path) else { return }
+        let targetLink = serverDir.appendingPathComponent("node_modules")
+        if let dest = try? fm.destinationOfSymbolicLink(atPath: targetLink.path), dest == bundledMods.path {
+            return
+        }
+        try? fm.removeItem(at: targetLink)
+        try? fm.createSymbolicLink(at: targetLink, withDestinationURL: bundledMods)
+    }
+
+    /// Resolve active server root: prefer `~/.gemini-cooperation/hot-server` when valid, healthy, and version >= bundled shell version.
+    private func resolveActiveServerRoot() -> (root: URL, entry: URL, isHot: Bool, hotBuild: String) {
+        let fm = FileManager.default
+        let hotRoot = hotServerRootURL()
+        let hotEntry = hotRoot.appendingPathComponent("src/index.js")
+        let hotMeta = hotRoot.appendingPathComponent(".hot-meta.json")
+        let hotFailed = hotRoot.appendingPathComponent(".boot-failed")
+        if fm.fileExists(atPath: hotEntry.path),
+           fm.fileExists(atPath: hotMeta.path),
+           !fm.fileExists(atPath: hotFailed.path),
+           let data = try? Data(contentsOf: hotMeta),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            let hotVer = (obj["version"] as? String) ?? ""
+            let hotBuild = (obj["build"] as? String) ?? ""
+            if !hotVer.isEmpty && compareSemverStrings(hotVer, appShortVersion()) >= 0 {
+                ensureHotNodeModulesSymlink(at: hotRoot)
+                return (hotRoot, hotEntry, true, hotBuild)
+            }
+        }
+        let bundledRoot = embeddedServerRootURL()
+        return (bundledRoot, embeddedServerEntryURL(), false, "")
+    }
+
+    private func performHotUpdate(reqId: String, bundleUrlString: String, expectedSha256: String, version: String, build: String) {
+        let reply: ([String: Any]) -> Void = { [weak self] payload in
+            guard let self, !reqId.isEmpty else { return }
+            self.sendNativeBridgeResult(callbackName: "__onNativeHotUpdateResult", reqId: reqId, payload: payload)
+        }
+        if hotUpdateInProgress {
+            reply(["ok": false, "error": "热更新正在进行中，请稍候"])
+            return
+        }
+        guard let url = URL(string: bundleUrlString), url.scheme == "https" else {
+            reply(["ok": false, "error": "无效的 HTTPS 热更新包地址"])
+            return
+        }
+        let cleanSha = expectedSha256.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard cleanSha.count == 64 else {
+            reply(["ok": false, "error": "缺少合法的 SHA256 校验值，已拒绝安装"])
+            return
+        }
+        hotUpdateInProgress = true
+
+        let task = URLSession.shared.dataTask(with: url) { [weak self] data, response, error in
+            guard let self else { return }
+            let finishFail: (String) -> Void = { msg in
+                DispatchQueue.main.async {
+                    self.hotUpdateInProgress = false
+                    reply(["ok": false, "error": msg])
+                }
+            }
+            if let error {
+                finishFail("下载热更新包失败：\(error.localizedDescription)")
+                return
+            }
+            if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
+                finishFail("下载热更新包返回 HTTP \(http.statusCode)")
+                return
+            }
+            guard let data, !data.isEmpty else {
+                finishFail("下载的热更新包为空")
+                return
+            }
+            // Strict SHA256 verification before extracting anything
+            let digest = SHA256.hash(data: data)
+            let actualSha = digest.map { String(format: "%02x", $0) }.joined()
+            guard actualSha == cleanSha else {
+                finishFail("SHA256 校验不匹配，已中止安装")
+                return
+            }
+
+            let fm = FileManager.default
+            let baseDir = self.userDataDirectoryURL()
+            let tmpTar = baseDir.appendingPathComponent("hot-bundle.tmp.tar.gz")
+            let stagingDir = baseDir.appendingPathComponent("hot-server.staging", isDirectory: true)
+            let liveDir = self.hotServerRootURL()
+            let backupDir = baseDir.appendingPathComponent("hot-server.bak", isDirectory: true)
+
+            do {
+                try fm.createDirectory(at: baseDir, withIntermediateDirectories: true)
+                try? fm.removeItem(at: tmpTar)
+                try? fm.removeItem(at: stagingDir)
+                try data.write(to: tmpTar, options: .atomic)
+                try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+
+                let tarProc = Process()
+                tarProc.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+                tarProc.arguments = ["-xzf", tmpTar.path, "-C", stagingDir.path]
+                try tarProc.run()
+                tarProc.waitUntilExit()
+                try? fm.removeItem(at: tmpTar)
+
+                guard tarProc.terminationStatus == 0 else {
+                    try? fm.removeItem(at: stagingDir)
+                    finishFail("解压热更新包失败 (tar exit \(tarProc.terminationStatus))")
+                    return
+                }
+                let entryCheck = stagingDir.appendingPathComponent("src/index.js")
+                guard fm.fileExists(atPath: entryCheck.path) else {
+                    try? fm.removeItem(at: stagingDir)
+                    finishFail("热更新包缺少核心入口 src/index.js")
+                    return
+                }
+
+                self.ensureHotNodeModulesSymlink(at: stagingDir)
+                let metaObj: [String: Any] = [
+                    "version": version,
+                    "build": build,
+                    "sha256": actualSha,
+                    "applied_at": ISO8601DateFormatter().string(from: Date()),
+                ]
+                let metaData = try JSONSerialization.data(withJSONObject: metaObj, options: [.prettyPrinted])
+                try metaData.write(to: stagingDir.appendingPathComponent(".hot-meta.json"), options: .atomic)
+
+                // Atomic swap: live -> bak, staging -> live
+                try? fm.removeItem(at: backupDir)
+                if fm.fileExists(atPath: liveDir.path) {
+                    try fm.moveItem(at: liveDir, to: backupDir)
+                }
+                try fm.moveItem(at: stagingDir, to: liveDir)
+                try? fm.removeItem(at: backupDir)
+            } catch {
+                try? fm.removeItem(at: tmpTar)
+                try? fm.removeItem(at: stagingDir)
+                finishFail("写入热更新目录失败：\(error.localizedDescription)")
+                return
+            }
+
+            DispatchQueue.main.async {
+                self.serverRestartAttempts = 0
+                self.stopEmbeddedServer()
+                self.startEmbeddedServer()
+                self.pollUntilServerReady(attemptsRemaining: 50)
+                self.hotUpdateInProgress = false
+                reply([
+                    "ok": true,
+                    "applied": true,
+                    "version": version,
+                    "build": build,
+                    "message": "热更新已完成（v\(version) · \(build)），正在无感重载界面…",
+                ])
+            }
+        }
+        task.resume()
     }
 
     private var cachedNodeBinaryURL: URL?
@@ -749,8 +935,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     }
 
     private func startEmbeddedServer() {
+        let resolved = resolveActiveServerRoot()
         guard let nodeURL = resolveNodeBinaryURL(),
-              FileManager.default.fileExists(atPath: embeddedServerEntryURL().path) else { return }
+              FileManager.default.fileExists(atPath: resolved.entry.path) else { return }
         stopEmbeddedServer()
         ensureUserDataSetup()
 
@@ -766,7 +953,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         proc.executableURL = nodeURL
         proc.currentDirectoryURL = userDataDirectoryURL()
 
-        let entryPath = embeddedServerEntryURL().path
+        let entryPath = resolved.entry.path
         if serverMode == "mcp" {
             proc.arguments = [entryPath, "--oauth", "--port", "3847", "--local-port", "3848"]
         } else {
@@ -780,12 +967,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         env["LC_ALL"] = "en_US.UTF-8"
         env["LC_CTYPE"] = "UTF-8"
         env["GEMINI_COOPERATION_ENV_FILE"] = userDataDirectoryURL().appendingPathComponent(".env").path
+        env["GEMINI_COOPERATION_SHELL_VERSION"] = appShortVersion()
+        env["GEMINI_COOPERATION_HOT_ACTIVE"] = resolved.isHot ? "1" : "0"
+        if !resolved.hotBuild.isEmpty {
+            env["GEMINI_COOPERATION_HOT_BUILD"] = resolved.hotBuild
+        }
         proc.environment = env
 
         if let logHandle {
             proc.standardOutput = logHandle
             proc.standardError = logHandle
         }
+
+        activeServerIsHot = resolved.isHot
+        activeServerStartTime = Date().timeIntervalSince1970
 
         proc.terminationHandler = { [weak self] terminatedProc in
             DispatchQueue.main.async {
@@ -796,6 +991,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                 self.embeddedServerProcess = nil
                 self.isEmbeddedServerOwned = false
                 let code = terminatedProc.terminationStatus
+                let uptime = Date().timeIntervalSince1970 - self.activeServerStartTime
+                // Auto-rollback if a newly applied hot-server crashes within 6s of boot
+                if self.activeServerIsHot && uptime < 6.0 {
+                    let marker = self.hotServerRootURL().appendingPathComponent(".boot-failed")
+                    try? "exit=\(code) uptime=\(uptime)\n".write(to: marker, atomically: true, encoding: .utf8)
+                    self.activeServerIsHot = false
+                    self.serverStatusText = "热更新版本启动异常，已自动回退内置版本…"
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                        guard let self, !self.isTerminatingApp else { return }
+                        self.startEmbeddedServer()
+                        self.pollUntilServerReady(attemptsRemaining: 40)
+                    }
+                    return
+                }
                 self.serverStatusText = "内置服务已退出 (code \(code))"
                 if self.serverRestartAttempts < 3 {
                     self.serverRestartAttempts += 1
@@ -1623,6 +1832,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
                     }
                 }
             }
+            return
+        }
+
+        if message.name == "applyHotUpdate" {
+            let body = message.body as? [String: Any] ?? [:]
+            let reqId = body["reqId"] as? String ?? ""
+            let bundleUrl = body["bundle_url"] as? String ?? ""
+            let sha256 = body["sha256"] as? String ?? ""
+            let version = body["version"] as? String ?? ""
+            let build = body["build"] as? String ?? ""
+            performHotUpdate(reqId: reqId, bundleUrlString: bundleUrl, expectedSha256: sha256, version: version, build: build)
             return
         }
 

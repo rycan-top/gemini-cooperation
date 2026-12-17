@@ -1,0 +1,72 @@
+name: Publish Hot Update Bundle
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "src/**"
+      - "package.json"
+      - "bin/**"
+      - "extensions/**"
+      - "scripts/build-hot-bundle.mjs"
+  workflow_dispatch:
+    inputs:
+      min_shell_version:
+        description: "Minimum native Swift shell version required (e.g. 1.5.1)"
+        required: false
+        default: "1.5.1"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  publish-hot-bundle:
+    name: Test & Publish Hot-Update Bundle (~400 KB)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run core automated tests
+        env:
+          GEMINI_COOPERATION_ENV_FILE: /dev/null
+          MAC_MCP_ALLOWED_DIRS: ""
+        run: |
+          node test/cooperation.test.js
+          node test/cooperation_hud.test.js
+
+      - name: Build lightweight hot-update bundle & manifest
+        env:
+          COOPERATION_GITHUB_REPO: ${{ github.repository }}
+          HOT_MIN_SHELL_VERSION: ${{ inputs.min_shell_version || '1.5.1' }}
+          HOT_RELEASE_TAG: hot-latest
+        run: node scripts/build-hot-bundle.mjs
+
+      - name: Upload rolling hot-latest prerelease assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view hot-latest >/dev/null 2>&1; then
+            gh release upload hot-latest dist/hot-bundle.tar.gz dist/hot-manifest.json --clobber
+            gh release edit hot-latest --notes "Rolling hot-update channel (auto-published on push to \`main\`). Installed apps pull \`hot-manifest.json\` & \`hot-bundle.tar.gz\` silently without replacing the \`.app\` binary."
+          else
+            git tag -f hot-latest
+            git push -f origin hot-latest
+            gh release create hot-latest dist/hot-bundle.tar.gz dist/hot-manifest.json \
+              --title "Hot Update Channel (rolling)" \
+              --prerelease \
+              --notes "Rolling hot-update channel (auto-published on push to \`main\`). Installed apps pull \`hot-manifest.json\` & \`hot-bundle.tar.gz\` silently without replacing the \`.app\` binary."
+          fi

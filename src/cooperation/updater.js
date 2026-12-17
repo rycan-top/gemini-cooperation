@@ -224,3 +224,109 @@ export async function checkForUpdates({
     checked_at: checkedAt,
   };
 }
+
+const DEFAULT_HOT_MANIFEST_URL = `https://github.com/${DEFAULT_REPO}/releases/download/hot-latest/hot-manifest.json`;
+
+export function getHotUpdateRuntimeInfo() {
+  return {
+    current_version: getCurrentAppVersion(),
+    shell_version: String(process.env.GEMINI_COOPERATION_SHELL_VERSION || getCurrentAppVersion()).trim().replace(/^v/, ""),
+    hot_active: process.env.GEMINI_COOPERATION_HOT_ACTIVE === "1",
+    hot_build: String(process.env.GEMINI_COOPERATION_HOT_BUILD || "").trim(),
+  };
+}
+
+/**
+ * Check rolling lightweight hot-update manifest (~400 KB JS/UI bundle, zero .app replacement).
+ */
+export async function checkForHotUpdate({ manifestUrl, repo } = {}) {
+  const effectiveRepo = String(repo || process.env.COOPERATION_GITHUB_REPO || DEFAULT_REPO).trim();
+  const effectiveManifestUrl = String(
+    manifestUrl ||
+      process.env.COOPERATION_HOT_MANIFEST_URL ||
+      `https://github.com/${effectiveRepo}/releases/download/hot-latest/hot-manifest.json`
+  ).trim();
+  const runtime = getHotUpdateRuntimeInfo();
+  const checkedAt = new Date().toISOString();
+
+  try {
+    const res = await fetchWithTimeout(effectiveManifestUrl, {}, 6000);
+    if (!res.ok) {
+      return {
+        ok: true,
+        ...runtime,
+        has_hot_update: false,
+        needs_shell_upgrade: false,
+        status: res.status === 404 ? "no_hot_channel" : "offline",
+        message:
+          res.status === 404
+            ? "热更新通道尚未初始化，推送 main 分支后自动生成"
+            : `暂时无法拉取热更新清单（HTTP ${res.status}）`,
+        checked_at: checkedAt,
+      };
+    }
+    const manifest = await res.json();
+    const latestVersion = String(manifest?.version || "").trim().replace(/^v/, "");
+    const latestBuild = String(manifest?.build || "").trim();
+    const minShell = String(manifest?.min_shell_version || "1.5.1").trim().replace(/^v/, "");
+    const bundleUrl = String(manifest?.bundle_url || "").trim();
+    const sha256 = String(manifest?.sha256 || "").trim().toLowerCase();
+    const sizeBytes = Number(manifest?.size_bytes || 0);
+    const notes = String(manifest?.notes || "").trim();
+
+    if (!latestVersion || !latestBuild || !bundleUrl || sha256.length !== 64) {
+      return {
+        ok: true,
+        ...runtime,
+        has_hot_update: false,
+        needs_shell_upgrade: false,
+        status: "invalid_manifest",
+        message: "热更新清单格式不完整，已跳过",
+        checked_at: checkedAt,
+      };
+    }
+
+    const needsShellUpgrade = compareSemver(minShell, runtime.shell_version) > 0;
+    const versionNewer = compareSemver(latestVersion, runtime.current_version) > 0;
+    const versionEqual = compareSemver(latestVersion, runtime.current_version) === 0;
+    const buildChanged = Boolean(latestBuild) && latestBuild !== runtime.hot_build;
+    const hasHotUpdate = !needsShellUpgrade && (versionNewer || (versionEqual && buildChanged));
+
+    return {
+      ok: true,
+      ...runtime,
+      latest_version: latestVersion,
+      latest_build: latestBuild,
+      min_shell_version: minShell,
+      has_hot_update: hasHotUpdate,
+      needs_shell_upgrade: needsShellUpgrade,
+      bundle_url: bundleUrl,
+      sha256,
+      size_bytes: sizeBytes,
+      notes,
+      published_at: String(manifest?.published_at || ""),
+      status: needsShellUpgrade
+        ? "shell_upgrade_required"
+        : hasHotUpdate
+          ? "hot_update_available"
+          : "up_to_date",
+      message: needsShellUpgrade
+        ? `新版本需要原生壳 v${minShell} 以上（当前壳 v${runtime.shell_version}），请下载新版 .dmg`
+        : hasHotUpdate
+          ? `发现热更新 v${latestVersion}（${latestBuild}，约 ${Math.max(1, Math.round(sizeBytes / 1024))} KB）`
+          : `已是最新热更新（v${runtime.current_version}${runtime.hot_build ? " · " + runtime.hot_build : ""}）`,
+      releases_url: `https://github.com/${effectiveRepo}/releases/latest`,
+      checked_at: checkedAt,
+    };
+  } catch (err) {
+    return {
+      ok: true,
+      ...runtime,
+      has_hot_update: false,
+      needs_shell_upgrade: false,
+      status: "offline",
+      message: `检查热更新失败：${err?.name === "AbortError" ? "网络超时" : String(err?.message || err)}`,
+      checked_at: checkedAt,
+    };
+  }
+}
