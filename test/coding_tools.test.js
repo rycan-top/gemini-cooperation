@@ -8,6 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { findLocalChromeBinary } from "../src/tools/browser_check.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectDir = path.resolve(__dirname, "..");
@@ -30,11 +31,11 @@ fs.writeFileSync(path.join(repoDir, "README.md"), "# Demo\n\n## Architecture\nDe
 // Dangling symlink test fixture
 fs.symlinkSync(path.join(tmpRoot, "does-not-exist-target"), path.join(repoDir, "dangling.link"));
 
-execFileSync("/usr/bin/git", ["-C", repoDir, "init", "-q"]);
-execFileSync("/usr/bin/git", ["-C", repoDir, "config", "user.email", "test@example.com"]);
-execFileSync("/usr/bin/git", ["-C", repoDir, "config", "user.name", "Test User"]);
-execFileSync("/usr/bin/git", ["-C", repoDir, "add", "-A"]);
-execFileSync("/usr/bin/git", ["-C", repoDir, "commit", "-q", "-m", "init"]);
+execFileSync("git", ["-C", repoDir, "init", "-q"]);
+execFileSync("git", ["-C", repoDir, "config", "user.email", "test@example.com"]);
+execFileSync("git", ["-C", repoDir, "config", "user.name", "Test User"]);
+execFileSync("git", ["-C", repoDir, "add", "-A"]);
+execFileSync("git", ["-C", repoDir, "commit", "-q", "-m", "init"]);
 
 const testHtmlServer = http.createServer((req, res) => {
   res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
@@ -192,6 +193,11 @@ try {
   assert.equal(stopJson.ok, true);
 
   // 7. Isolated headless browser QA check (inspect_web_page)
+  // Environment gate only: skip when no Chrome/Chromium binary is discoverable
+  // by the same lookup the product uses (MAC_MCP_CHROME_BIN or known app paths).
+  if (!findLocalChromeBinary()) {
+    console.log("SKIP: inspect_web_page section (no local Chrome/Chromium binary; set MAC_MCP_CHROME_BIN to enable)");
+  } else {
   const shotPath = path.join(tmpRoot, "qa-shot.png");
   const webRes = await client.callTool({
     name: "inspect_web_page",
@@ -211,6 +217,7 @@ try {
   assert.ok(webJson.console_error_count >= 1);
   assert.ok(webJson.console_errors.some((e) => e.includes("demo_console_boom")));
   assert.ok(fs.existsSync(shotPath) && fs.statSync(shotPath).size > 1000);
+  }
 
   console.log("ALL CODING TOOLS TESTS PASSED!");
 } finally {

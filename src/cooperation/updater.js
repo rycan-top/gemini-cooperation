@@ -8,6 +8,7 @@ const PKG_PATH = path.resolve(__dirname, "..", "..", "package.json");
 const DEFAULT_REPO = "rycan-top/gemini-cooperation";
 const DEFAULT_APPCAST_URL = `https://github.com/${DEFAULT_REPO}/releases/latest/download/appcast.xml`;
 
+/** @returns {string} current app version without leading v */
 export function getCurrentAppVersion() {
   const fromEnv = String(process.env.GEMINI_COOPERATION_APP_VERSION || "").trim().replace(/^v/, "");
   if (fromEnv) return fromEnv;
@@ -19,6 +20,7 @@ export function getCurrentAppVersion() {
   }
 }
 
+/** @param {string} a @param {string} b @returns {number} -1, 0 or 1 */
 export function compareSemver(a, b) {
   const parse = (v) =>
     String(v || "0.0.0")
@@ -62,6 +64,7 @@ function stripHtml(s) {
     .trim();
 }
 
+/** @param {string} xml @returns {Record<string, any> | null} */
 export function parseAppcastXml(xml) {
   const text = String(xml || "");
   const itemMatch = text.match(/<item\b[^>]*>([\s\S]*?)<\/item>/i);
@@ -118,6 +121,7 @@ async function fetchWithTimeout(url, opts = {}, timeoutMs = 6000) {
   }
 }
 
+/** @param {{ repo?: string, appcastUrl?: string, currentVersion?: string }} [options] @returns {Promise<Record<string, any>>} */
 export async function checkForUpdates({
   repo = process.env.COOPERATION_GITHUB_REPO || DEFAULT_REPO,
   appcastUrl = process.env.COOPERATION_APPCAST_URL || "",
@@ -227,6 +231,7 @@ export async function checkForUpdates({
 
 const DEFAULT_HOT_MANIFEST_URL = `https://github.com/${DEFAULT_REPO}/releases/download/hot-latest/hot-manifest.json`;
 
+/** @returns {{ current_version: string, shell_version: string, hot_active: boolean, hot_build: string }} */
 export function getHotUpdateRuntimeInfo() {
   return {
     current_version: getCurrentAppVersion(),
@@ -238,6 +243,8 @@ export function getHotUpdateRuntimeInfo() {
 
 /**
  * Check rolling lightweight hot-update manifest (~400 KB JS/UI bundle, zero .app replacement).
+ * @param {{ manifestUrl?: string, repo?: string }} [options]
+ * @returns {Promise<Record<string, any>>}
  */
 export async function checkForHotUpdate({ manifestUrl, repo } = {}) {
   const effectiveRepo = String(repo || process.env.COOPERATION_GITHUB_REPO || DEFAULT_REPO).trim();

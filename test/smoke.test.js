@@ -7,6 +7,11 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
+if (process.platform !== "darwin") {
+  console.log(`SKIP: smoke.test.js requires macOS (osascript / running-apps); platform=${process.platform}`);
+  process.exit(0);
+}
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectDir = path.resolve(__dirname, "..");
 const binPath = path.join(projectDir, "bin", "mac-mcp-server");

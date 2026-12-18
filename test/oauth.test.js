@@ -4,13 +4,22 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
+import net from "node:net";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectDir = path.resolve(__dirname, "..");
 const binPath = path.join(projectDir, "bin", "mac-mcp-server");
 
-const port = 13849;
+// Free ephemeral port: fixed ports collide when suites run in parallel.
+const port = await new Promise((resolve, reject) => {
+  const srv = net.createServer();
+  srv.once("error", reject);
+  srv.listen(0, "127.0.0.1", () => {
+    const { port: freePort } = srv.address();
+    srv.close(() => resolve(freePort));
+  });
+});
 const testPassword = "test-secret-pass-2026";
 const tmpStateDir = await fs.mkdtemp(path.join(os.tmpdir(), "mac-mcp-oauth-test-"));
 

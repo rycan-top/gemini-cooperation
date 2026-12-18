@@ -32,11 +32,11 @@ fs.writeFileSync(
   "utf8",
 );
 
-execFileSync("/usr/bin/git", ["-C", repoDir, "init", "-q"]);
-execFileSync("/usr/bin/git", ["-C", repoDir, "config", "user.email", "test@example.com"]);
-execFileSync("/usr/bin/git", ["-C", repoDir, "config", "user.name", "Test User"]);
-execFileSync("/usr/bin/git", ["-C", repoDir, "add", "-A"]);
-execFileSync("/usr/bin/git", ["-C", repoDir, "commit", "-q", "-m", "initial"]);
+execFileSync("git", ["-C", repoDir, "init", "-q"]);
+execFileSync("git", ["-C", repoDir, "config", "user.email", "test@example.com"]);
+execFileSync("git", ["-C", repoDir, "config", "user.name", "Test User"]);
+execFileSync("git", ["-C", repoDir, "add", "-A"]);
+execFileSync("git", ["-C", repoDir, "commit", "-q", "-m", "initial"]);
 
 process.env.GEMINI_COOPERATION_DB_PATH = path.join(tmpRoot, "cooperation.db");
 process.env.GEMINI_COOPERATION_EXPORT_DIR = path.join(tmpRoot, "exports");

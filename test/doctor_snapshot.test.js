@@ -44,20 +44,33 @@ await fs.mkdir(outsideDir, { recursive: true });
 const secretFile = path.join(outsideDir, "secret.txt");
 await fs.writeFile(secretFile, "top-secret", "utf8");
 const escapeLink = path.join(allowedDir, "escape.txt");
-await fs.symlink(secretFile, escapeLink);
-
-const prevAllowed = process.env.MAC_MCP_ALLOWED_DIRS;
+let symlinkAvailable = true;
 try {
-  process.env.MAC_MCP_ALLOWED_DIRS = allowedDir;
-  assertPathAllowed(path.join(allowedDir, "new-file.txt"));
-  assert.throws(
-    () => assertPathAllowed(escapeLink),
-    /Access denied/,
-    "Symlink pointing outside MAC_MCP_ALLOWED_DIRS must be rejected",
-  );
-} finally {
-  if (prevAllowed === undefined) delete process.env.MAC_MCP_ALLOWED_DIRS;
-  else process.env.MAC_MCP_ALLOWED_DIRS = prevAllowed;
+  await fs.symlink(secretFile, escapeLink);
+} catch (err) {
+  // Environment gate only (e.g. Windows without symlink privilege / Developer Mode).
+  if (process.platform === "win32" && (err?.code === "EPERM" || err?.code === "EACCES")) {
+    symlinkAvailable = false;
+    console.log("SKIP: symlink-escape section (symlink creation not permitted on this Windows host)");
+  } else {
+    throw err;
+  }
+}
+
+if (symlinkAvailable) {
+  const prevAllowed = process.env.MAC_MCP_ALLOWED_DIRS;
+  try {
+    process.env.MAC_MCP_ALLOWED_DIRS = allowedDir;
+    assertPathAllowed(path.join(allowedDir, "new-file.txt"));
+    assert.throws(
+      () => assertPathAllowed(escapeLink),
+      /Access denied/,
+      "Symlink pointing outside MAC_MCP_ALLOWED_DIRS must be rejected",
+    );
+  } finally {
+    if (prevAllowed === undefined) delete process.env.MAC_MCP_ALLOWED_DIRS;
+    else process.env.MAC_MCP_ALLOWED_DIRS = prevAllowed;
+  }
 }
 
 // 3. Shell safe mode & allowlist policy

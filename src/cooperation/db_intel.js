@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { getDb, nowIso } from "./db.js";
+import { emitChange, getDb, nowIso } from "./db.js";
 import { normalizeDbTags, parseDbJsonArray } from "./db_shared.js";
 
 function parseJsonArray(raw) { return parseDbJsonArray(raw); }
