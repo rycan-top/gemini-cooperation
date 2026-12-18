@@ -6,7 +6,7 @@ import { execFile } from "node:child_process";
 import { homeDir, openExternal, resolveGit } from "./platform.js";
 import { getControlState, setControlPaused } from "./control.js";
 import { getSnapshotDir, listAllSnapshots } from "./snapshot.js";
-import { getTransportTracePath, isTransportTraceEnabled } from "./audit.js";
+import { getAuditLogPath, getTransportTracePath, isTransportTraceEnabled } from "./audit.js";
 
 const TASKS_ROOT = path.join(homeDir(), ".gemini", "mac-mcp-run", "agy-tasks");
 
