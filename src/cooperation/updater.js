@@ -350,3 +350,5 @@ export async function checkForHotUpdate({ manifestUrl, repo } = {}) {
     };
   }
 }
+
+// Hot bundle signing enabled 2026-12-19 (Ed25519, verified in shell).

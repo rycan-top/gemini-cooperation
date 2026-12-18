@@ -14,7 +14,7 @@ import Sparkle
 /// private key in the HOT_BUNDLE_SIGNING_KEY GitHub Secret, paste the public
 /// key here and ship a new shell. While empty, signatures are not enforced
 /// (legacy SHA256-only behaviour) so existing installs keep updating.
-let HOT_BUNDLE_PUBLIC_KEY_B64 = ""
+let HOT_BUNDLE_PUBLIC_KEY_B64 = "nLlA2Ya78W/jCdxvcb+rS2O0OyziuZlSLLkqqHzk9wQ="
 
 
 final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler, UNUserNotificationCenterDelegate {
