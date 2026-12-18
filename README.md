@@ -17,14 +17,14 @@
 curl -fsSL https://raw.githubusercontent.com/rycan-top/gemini-cooperation/main/scripts/install-app.sh | bash
 ```
 
-> 自动检测本机环境：已有 Node.js ≥ 22.5 时自动下载 **9.9 MB 轻量版**，否则自动下载 **36 MB 独立版**；也可在末尾加 `-s -- --lite` 或 `-s -- --standalone` 手动指定。
+> 自动检测本机环境：已有 Node.js ≥ 22.5 时自动下载 **12 MB 轻量版**，否则自动下载 **40 MB 独立版**；也可在末尾加 `-s -- --lite` 或 `-s -- --standalone` 手动指定。
 
 ### 📦 直接下载 `.dmg` 安装包
 
 | 版本 | 体积 | 直接下载链接 | 说明 |
 | --- | ---: | --- | --- |
-| **轻量版（Lite）** | **9.9 MB** | [点击下载 Gemini-Cooperation-1.5.1-arm64-lite.dmg](https://github.com/rycan-top/gemini-cooperation/releases/latest/download/Gemini-Cooperation-1.5.1-arm64-lite.dmg) | 推荐开发者，本机已有 Node.js ≥ 22.5 即可双击即用 |
-| **独立版（Standalone）** | **36 MB** | [点击下载 Gemini-Cooperation-1.5.1-arm64-standalone.dmg](https://github.com/rycan-top/gemini-cooperation/releases/latest/download/Gemini-Cooperation-1.5.1-arm64-standalone.dmg) | 内置 Node.js 22 运行时，完全零依赖开箱即用 |
+| **轻量版（Lite）** | **12 MB** | [点击下载 Gemini-Cooperation-1.5.1-arm64-lite.dmg](https://github.com/rycan-top/gemini-cooperation/releases/latest/download/Gemini-Cooperation-1.5.1-arm64-lite.dmg) | 推荐开发者，本机已有 Node.js ≥ 22.5 即可双击即用 |
+| **独立版（Standalone）** | **40 MB** | [点击下载 Gemini-Cooperation-1.5.1-arm64-standalone.dmg](https://github.com/rycan-top/gemini-cooperation/releases/latest/download/Gemini-Cooperation-1.5.1-arm64-standalone.dmg) | 内置 Node.js 22 运行时，完全零依赖开箱即用 |
 
 > *浏览器直接下载 `.dmg` 拖入 `/Applications` 后，如首次打开提示「无法验证开发者」，执行一次 `xattr -dr com.apple.quarantine "/Applications/Gemini Cooperation.app"` 即可直接双击启动（无需进入系统设置）。*
 
@@ -52,14 +52,14 @@ curl -fsSL https://raw.githubusercontent.com/rycan-top/gemini-cooperation/main/s
 ### 方式一：安装独立 `Gemini Cooperation.app` / `.dmg`（推荐，双击即用）
 
 1. **直接安装打包好的 `.dmg` 或源码一键构建安装**：
-   - 直接点击上方表格中的 **轻量版（9.9 MB）** 或 **独立版（36 MB）** 链接下载 `.dmg`，打开后将 **`Gemini Cooperation.app`** 拖入 **`Applications`（应用程序）** 文件夹；
+   - 直接点击上方表格中的 **轻量版（12 MB）** 或 **独立版（40 MB）** 链接下载 `.dmg`，打开后将 **`Gemini Cooperation.app`** 拖入 **`Applications`（应用程序）** 文件夹；
    - 或在本地仓库中一行命令打包安装：
      ```bash
      git clone https://github.com/rycan-top/gemini-cooperation.git gemini-cooperation
      cd gemini-cooperation
      npm install
      npm run install:app    # 构建独立版 Gemini Cooperation.app 并安装到 /Applications
-     npm run build:dmg:lite # 生成 ~9.9 MB 轻量版 .dmg
+     npm run build:dmg:lite # 生成 ~12 MB 轻量版 .dmg
      npm run build:dmg:all  # 同时生成 lite + standalone 双版本 .dmg 与 SHA256SUMS
      ```
 2. **双击启动（首次打开解除安全拦截提示）**：
