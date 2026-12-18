@@ -65,7 +65,7 @@ async function walkWorkspaceFiles(rootDir, { maxFiles = 2500, maxDepth = 7 } = {
       if (entry.isDirectory()) {
         await walk(full, depth + 1);
       } else if (entry.isFile()) {
-        results.push(path.relative(rootDir, full));
+        results.push(path.relative(rootDir, full).split(path.sep).join("/")); // API paths are posix-style on every platform
       }
     }
   }
