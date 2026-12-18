@@ -169,7 +169,7 @@ jobs:
           SPARKLE_PUBLIC_ED_KEY: ${{ secrets.SPARKLE_PUBLIC_ED_KEY }}
           COOPERATION_SPARKLE_FEED_URL: https://github.com/${{ github.repository }}/releases/latest/download/appcast.xml
         run: |
-          ARGS=(--dmg --version "${{ steps.meta.outputs.version }}")
+          ARGS=(--both --version "${{ steps.meta.outputs.version }}")
           if [[ "${{ steps.sparkle.outputs.enabled }}" == "true" ]]; then
             export SPARKLE_FRAMEWORK_PATH="${PWD}/apps/gemini-cooperation-menubar/vendor/Sparkle.framework"
           fi
@@ -181,7 +181,7 @@ jobs:
       - name: Verify built DMG & embedded standalone Node runtime
         run: |
           VER="${{ steps.meta.outputs.version }}"
-          DMG_PATH="dist/Gemini-Cooperation-${VER}-arm64.dmg"
+          DMG_PATH="dist/Gemini-Cooperation-${VER}-arm64-standalone.dmg"
           VERIFY_MNT="${RUNNER_TEMP}/verify-dmg-mnt"
           mkdir -p "${VERIFY_MNT}"
           trap 'hdiutil detach "${VERIFY_MNT}" -quiet 2>/dev/null || true; rmdir "${VERIFY_MNT}" 2>/dev/null || true' EXIT
@@ -200,7 +200,7 @@ jobs:
         env:
           SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
         run: |
-          DMG_PATH="dist/Gemini-Cooperation-${{ steps.meta.outputs.version }}-arm64.dmg"
+          DMG_PATH="dist/Gemini-Cooperation-${{ steps.meta.outputs.version }}-arm64-standalone.dmg"
           SIGN_BIN="apps/gemini-cooperation-menubar/vendor/sparkle-bin/sign_update"
           if [[ -n "${SPARKLE_PRIVATE_ED_KEY}" && -x "${SIGN_BIN}" ]]; then
             SIG_OUT="$(printf '%s' "${SPARKLE_PRIVATE_ED_KEY}" | "${SIGN_BIN}" --ed-key-file - "${DMG_PATH}")"
@@ -218,7 +218,7 @@ jobs:
           SPARKLE_ED_SIGNATURE: ${{ steps.eddsa.outputs.signature }}
         run: |
           VER="${{ steps.meta.outputs.version }}"
-          DMG_PATH="dist/Gemini-Cooperation-${VER}-arm64.dmg"
+          DMG_PATH="dist/Gemini-Cooperation-${VER}-arm64-standalone.dmg"
           NOTES="Gemini Cooperation v${VER} macOS 独立安装镜像（arm64）。"
           if [[ "${{ steps.notary.outputs.enabled }}" == "true" ]]; then
             NOTES="${NOTES} 已通过 Apple Developer ID 签名与公证。"
@@ -232,6 +232,7 @@ jobs:
             --output "dist/appcast.xml" \
             --checksums "dist/SHA256SUMS.txt" \
             --notes "${NOTES}"
+          (cd dist && shasum -a 256 Gemini-Cooperation-*.dmg > SHA256SUMS.txt)
 
       - name: Generate release notes body
         run: |
@@ -239,7 +240,7 @@ jobs:
           cat > dist/RELEASE_BODY.md <<BODY
           ### macOS 独立安装版（Apple Silicon / M 系列芯片 · macOS 13+）
 
-          1. 下载下方 **\`Gemini-Cooperation-${VER}-arm64.dmg\`**，双击打开并将 **\`Gemini Cooperation.app\`** 拖入 **\`Applications\`（应用程序）**。
+          1. 下载下方 **\`Gemini-Cooperation-${VER}-arm64-standalone.dmg\`**，双击打开并将 **\`Gemini Cooperation.app\`** 拖入 **\`Applications\`（应用程序）**。
           2. **首次打开解除安全拦截**（当前未配置付费 Developer ID 公证时）：
              - 前往 **「系统设置 → 隐私与安全性」**，在拦截提示旁点击 **「仍要打开」**；
              - 或在终端执行一次：\`xattr -cr "/Applications/Gemini Cooperation.app"\`
@@ -257,7 +258,8 @@ jobs:
           body_path: dist/RELEASE_BODY.md
           generate_release_notes: true
           files: |
-            dist/Gemini-Cooperation-${{ steps.meta.outputs.version }}-arm64.dmg
+            dist/Gemini-Cooperation-${{ steps.meta.outputs.version }}-arm64-standalone.dmg
+            dist/Gemini-Cooperation-${{ steps.meta.outputs.version }}-arm64-lite.dmg
             dist/appcast.xml
             dist/SHA256SUMS.txt
 
