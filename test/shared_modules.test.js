@@ -10,6 +10,8 @@ import {
   createPromptsRepository,
   createQueueRepository,
 } from "../src/cooperation/db_repositories.js";
+import { resolveCooperationDbPath } from "../src/cooperation/db_connection.js";
+import { isLoopbackRemoteAddress } from "../src/cooperation/web_server_helpers.js";
 import { COOPERATION_TABS, isOptionalTab } from "../src/cooperation/web_shared.js";
 
 test("db_shared: parseJsonArray & normalizeTags", () => {
@@ -61,4 +63,8 @@ test("web_shared: tab metadata & optional module flags", () => {
   assert.equal(isOptionalTab("mcp"), true);
   assert.equal(isOptionalTab("quota"), false);
   assert.equal(isOptionalTab("queue"), false);
+  assert.equal(isLoopbackRemoteAddress("127.0.0.1"), true);
+  assert.equal(isLoopbackRemoteAddress("::1"), true);
+  assert.equal(isLoopbackRemoteAddress("8.8.8.8"), false);
+  assert.ok(resolveCooperationDbPath({ GEMINI_COOPERATION_DB_PATH: "/tmp/test.db" }).endsWith("/tmp/test.db"));
 });
