@@ -1,5 +1,7 @@
 // Extracted HTML/CSS/client-script renderer for Cooperation Panel (P1-2).
 
+import { getCurrentAppVersion } from "./updater.js";
+
 export function renderCooperationHtml(token) {
   return `<!DOCTYPE html>
 <html lang="zh-CN" data-style="song" data-theme="light">
