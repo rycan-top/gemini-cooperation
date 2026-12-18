@@ -1,4 +1,16 @@
-name: Release macOS DMG & Appcast
+# Gemini Cooperation — Release workflow (Universal / 双架构 DMG)
+#
+# 本文件由本地生成，尚未推送到仓库（.github/workflows/release.yml 的新版草稿）。
+# 与现行版差异：
+#   1. 同时下载官方 Node darwin-arm64 + darwin-x64，分别导出
+#      COOPERATION_NODE_BIN_ARM64 / COOPERATION_NODE_BIN_X86_64；
+#   2. build.sh --both --arch universal（Swift 主程序与内嵌 Node 均 lipo 合并）；
+#   3. 校验 DMG 内 App 与 Node 均含 arm64 + x86_64 切片；
+#   4. 产物命名改为 *-universal-{standalone,lite}.dmg，appcast/EdDSA/Release 说明同步。
+# 推送前注意：GitHub App 集成无 workflows 权限，需 Can 手动在 GitHub 上替换该文件。
+# Intel 切片未经 Intel 真机验证（CI 仅做 lipo 架构校验 + arm64 切片运行验证）。
+#
+name: Release macOS Universal DMG & Appcast
 
 on:
   push:
@@ -25,7 +37,7 @@ env:
 
 jobs:
   build-and-release:
-    name: Build macOS arm64 DMG & Publish Release
+    name: Build macOS Universal (arm64 + x86_64) DMG & Publish Release
     runs-on: macos-15
     timeout-minutes: 25
 
@@ -39,29 +51,38 @@ jobs:
           node-version: "22"
           cache: "npm"
 
-      - name: Download official standalone Node.js 22 binary (darwin-arm64)
+      - name: Download official standalone Node.js 22 binaries (darwin-arm64 + darwin-x64)
         run: |
           NODE_DIST_DIR="${RUNNER_TEMP}/standalone-node"
           mkdir -p "${NODE_DIST_DIR}"
           BASE_URL="https://nodejs.org/dist/latest-v22.x"
-          SHA_LINE="$(curl -fsSL "${BASE_URL}/SHASUMS256.txt" | grep 'darwin-arm64\.tar\.gz$' | head -n 1)"
-          [[ -n "${SHA_LINE}" ]] || { echo "Failed to locate darwin-arm64 tarball in SHASUMS256.txt" >&2; exit 1; }
-          TARBALL="$(echo "${SHA_LINE}" | awk '{print $2}')"
-          echo "Downloading standalone ${TARBALL}..."
-          curl -fL "${BASE_URL}/${TARBALL}" -o "${NODE_DIST_DIR}/${TARBALL}"
-          (cd "${NODE_DIST_DIR}" && echo "${SHA_LINE}" | shasum -a 256 -c -)
-          tar -xzf "${NODE_DIST_DIR}/${TARBALL}" -C "${NODE_DIST_DIR}"
-          STANDALONE_BIN="$(find "${NODE_DIST_DIR}" -maxdepth 3 -path "*/bin/node" -type f | head -n 1)"
-          [[ -x "${STANDALONE_BIN}" ]] || { echo "Extracted node binary missing" >&2; exit 1; }
-          echo "=== otool -L ${STANDALONE_BIN} ==="
-          otool -L "${STANDALONE_BIN}"
-          NON_SYS="$(otool -L "${STANDALONE_BIN}" | tail -n +2 | awk '{print $1}' | grep -Ev '^(/System/Library/|/usr/lib/)' || true)"
-          if [[ -n "${NON_SYS}" ]]; then
-            echo "Unexpected non-system dylibs: ${NON_SYS}" >&2
-            exit 1
-          fi
-          echo "Standalone Node version: $("${STANDALONE_BIN}" -v) ($(ls -lh "${STANDALONE_BIN}" | awk '{print $5}'))"
-          echo "COOPERATION_NODE_BIN=${STANDALONE_BIN}" >> "$GITHUB_ENV"
+          SHASUMS="$(curl -fsSL "${BASE_URL}/SHASUMS256.txt")"
+          for dist_arch in arm64 x64; do
+            SHA_LINE="$(echo "${SHASUMS}" | grep "darwin-${dist_arch}\\.tar\\.gz$" | head -n 1)"
+            [[ -n "${SHA_LINE}" ]] || { echo "Failed to locate darwin-${dist_arch} tarball in SHASUMS256.txt" >&2; exit 1; }
+            TARBALL="$(echo "${SHA_LINE}" | awk '{print $2}')"
+            echo "Downloading standalone ${TARBALL}..."
+            curl -fL "${BASE_URL}/${TARBALL}" -o "${NODE_DIST_DIR}/${TARBALL}"
+            (cd "${NODE_DIST_DIR}" && echo "${SHA_LINE}" | shasum -a 256 -c -)
+            tar -xzf "${NODE_DIST_DIR}/${TARBALL}" -C "${NODE_DIST_DIR}"
+            STANDALONE_BIN="$(find "${NODE_DIST_DIR}" -maxdepth 3 -path "*darwin-${dist_arch}/bin/node" -type f | head -n 1)"
+            [[ -x "${STANDALONE_BIN}" ]] || { echo "Extracted node binary missing for darwin-${dist_arch}" >&2; exit 1; }
+            echo "=== otool -L ${STANDALONE_BIN} ==="
+            otool -L "${STANDALONE_BIN}"
+            NON_SYS="$(otool -L "${STANDALONE_BIN}" | tail -n +2 | awk '{print $1}' | grep -Ev '^(/System/Library/|/usr/lib/)' || true)"
+            if [[ -n "${NON_SYS}" ]]; then
+              echo "Unexpected non-system dylibs: ${NON_SYS}" >&2
+              exit 1
+            fi
+            echo "Standalone Node (darwin-${dist_arch}) archs: $(lipo -archs "${STANDALONE_BIN}")"
+            if [[ "${dist_arch}" == "arm64" ]]; then
+              echo "COOPERATION_NODE_BIN=${STANDALONE_BIN}" >> "$GITHUB_ENV"
+              echo "COOPERATION_NODE_BIN_ARM64=${STANDALONE_BIN}" >> "$GITHUB_ENV"
+              echo "Standalone Node version: $("${STANDALONE_BIN}" -v)"
+            else
+              echo "COOPERATION_NODE_BIN_X86_64=${STANDALONE_BIN}" >> "$GITHUB_ENV"
+            fi
+          done
 
       - name: Resolve release version
         id: meta
@@ -169,7 +190,7 @@ jobs:
           SPARKLE_PUBLIC_ED_KEY: ${{ secrets.SPARKLE_PUBLIC_ED_KEY }}
           COOPERATION_SPARKLE_FEED_URL: https://github.com/${{ github.repository }}/releases/latest/download/appcast.xml
         run: |
-          ARGS=(--both --version "${{ steps.meta.outputs.version }}")
+          ARGS=(--both --arch universal --version "${{ steps.meta.outputs.version }}")
           if [[ "${{ steps.sparkle.outputs.enabled }}" == "true" ]]; then
             export SPARKLE_FRAMEWORK_PATH="${PWD}/apps/gemini-cooperation-menubar/vendor/Sparkle.framework"
           fi
@@ -181,7 +202,7 @@ jobs:
       - name: Verify built DMG & embedded standalone Node runtime
         run: |
           VER="${{ steps.meta.outputs.version }}"
-          DMG_PATH="dist/Gemini-Cooperation-${VER}-arm64-standalone.dmg"
+          DMG_PATH="dist/Gemini-Cooperation-${VER}-universal-standalone.dmg"
           VERIFY_MNT="${RUNNER_TEMP}/verify-dmg-mnt"
           mkdir -p "${VERIFY_MNT}"
           trap 'hdiutil detach "${VERIFY_MNT}" -quiet 2>/dev/null || true; rmdir "${VERIFY_MNT}" 2>/dev/null || true' EXIT
@@ -190,6 +211,12 @@ jobs:
           APP_PATH="${VERIFY_MNT}/Gemini Cooperation.app"
           codesign --verify --deep --strict "${APP_PATH}"
           echo "Embedded node size: $(ls -lh "${APP_PATH}/Contents/MacOS/node" | awk '{print $5}')"
+          echo "App binary archs: $(lipo -archs "${APP_PATH}/Contents/MacOS/GeminiCooperation")"
+          echo "Embedded node archs: $(lipo -archs "${APP_PATH}/Contents/MacOS/node")"
+          for arch in arm64 x86_64; do
+            lipo -archs "${APP_PATH}/Contents/MacOS/GeminiCooperation" | grep -qw "${arch}" || { echo "App binary missing ${arch} slice" >&2; exit 1; }
+            lipo -archs "${APP_PATH}/Contents/MacOS/node" | grep -qw "${arch}" || { echo "Embedded node missing ${arch} slice" >&2; exit 1; }
+          done
           otool -L "${APP_PATH}/Contents/MacOS/node"
           "${APP_PATH}/Contents/MacOS/node" -v
           "${APP_PATH}/Contents/MacOS/node" "${APP_PATH}/Contents/Resources/server/src/index.js" --doctor | head -n 15
@@ -200,7 +227,7 @@ jobs:
         env:
           SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
         run: |
-          DMG_PATH="dist/Gemini-Cooperation-${{ steps.meta.outputs.version }}-arm64-standalone.dmg"
+          DMG_PATH="dist/Gemini-Cooperation-${{ steps.meta.outputs.version }}-universal-standalone.dmg"
           SIGN_BIN="apps/gemini-cooperation-menubar/vendor/sparkle-bin/sign_update"
           if [[ -n "${SPARKLE_PRIVATE_ED_KEY}" && -x "${SIGN_BIN}" ]]; then
             SIG_OUT="$(printf '%s' "${SPARKLE_PRIVATE_ED_KEY}" | "${SIGN_BIN}" --ed-key-file - "${DMG_PATH}")"
@@ -218,8 +245,8 @@ jobs:
           SPARKLE_ED_SIGNATURE: ${{ steps.eddsa.outputs.signature }}
         run: |
           VER="${{ steps.meta.outputs.version }}"
-          DMG_PATH="dist/Gemini-Cooperation-${VER}-arm64-standalone.dmg"
-          NOTES="Gemini Cooperation v${VER} macOS 独立安装镜像（arm64）。"
+          DMG_PATH="dist/Gemini-Cooperation-${VER}-universal-standalone.dmg"
+          NOTES="Gemini Cooperation v${VER} macOS Universal 独立安装镜像（Apple Silicon + Intel）。"
           if [[ "${{ steps.notary.outputs.enabled }}" == "true" ]]; then
             NOTES="${NOTES} 已通过 Apple Developer ID 签名与公证。"
           else
@@ -238,15 +265,15 @@ jobs:
         run: |
           VER="${{ steps.meta.outputs.version }}"
           cat > dist/RELEASE_BODY.md <<BODY
-          ### macOS 独立安装版（Apple Silicon / M 系列芯片 · macOS 13+）
+          ### macOS 独立安装版（Universal：Apple Silicon + Intel · macOS 13+）
 
-          1. 下载下方 **\`Gemini-Cooperation-${VER}-arm64-standalone.dmg\`**，双击打开并将 **\`Gemini Cooperation.app\`** 拖入 **\`Applications\`（应用程序）**。
+          1. 下载下方 **\`Gemini-Cooperation-${VER}-universal-standalone.dmg\`**，双击打开并将 **\`Gemini Cooperation.app\`** 拖入 **\`Applications\`（应用程序）**。
           2. **首次打开解除安全拦截**（当前未配置付费 Developer ID 公证时）：
              - 前往 **「系统设置 → 隐私与安全性」**，在拦截提示旁点击 **「仍要打开」**；
              - 或在终端执行一次：\`xattr -cr "/Applications/Gemini Cooperation.app"\`
           3. 双击启动即可自动唤醒内置协作引擎（已内嵌官方独立 Node.js 22 运行时，无需本地安装 Node.js 或 Git），首次启动将弹出 3 步权限引导向导。
 
-          > Intel Mac 用户请克隆仓库后运行 \`npm install && npm run install:app\` 本地构建。
+          > Universal 包同时包含 arm64 与 x86_64 切片，Apple Silicon 与 Intel Mac 均可直接安装。Windows 用户请克隆仓库后双击 \`start-windows.bat\`（见 docs/windows.md）。
           BODY
 
       - name: Publish GitHub Release
@@ -258,8 +285,8 @@ jobs:
           body_path: dist/RELEASE_BODY.md
           generate_release_notes: true
           files: |
-            dist/Gemini-Cooperation-${{ steps.meta.outputs.version }}-arm64-standalone.dmg
-            dist/Gemini-Cooperation-${{ steps.meta.outputs.version }}-arm64-lite.dmg
+            dist/Gemini-Cooperation-${{ steps.meta.outputs.version }}-universal-standalone.dmg
+            dist/Gemini-Cooperation-${{ steps.meta.outputs.version }}-universal-lite.dmg
             dist/appcast.xml
             dist/SHA256SUMS.txt
 

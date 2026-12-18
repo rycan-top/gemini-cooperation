@@ -17,11 +17,14 @@ jobs:
   core-tests:
     name: Core tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15]
+        # test:core is the cross-platform must-pass set (macOS / Windows / Linux).
+        # It excludes tests that spawn bin/mac-mcp-server (a bash script) or need
+        # osascript/Chrome; those live in test:mac and run on macos-15 below.
+        os: [ubuntu-latest, macos-15, windows-latest]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -36,18 +39,78 @@ jobs:
         run: npm ci
 
       - name: Check no hardcoded platform paths outside src/platform.js
+        if: runner.os != 'Windows'
         run: |
           if grep -rn "/bin/zsh\|/usr/bin/osascript\|/usr/bin/git" src/ --exclude=platform.js --exclude=shell.js; then
             echo "Found hardcoded platform binary paths outside src/platform.js"
             exit 1
           fi
 
-      - name: Run core automated tests
+      - name: Typecheck (checkJs whitelist)
+        if: runner.os == 'Linux'
+        run: npm run typecheck
+
+      - name: Run core tests (test:core)
+        env:
+          # /dev/null does not exist on Windows; env.js treats a missing file as
+          # "load nothing", which is exactly the isolation CI wants.
+          GEMINI_COOPERATION_ENV_FILE: /dev/null
+          MAC_MCP_ALLOWED_DIRS: ""
+        run: npm run test:core
+
+      - name: Coverage summary (Node built-in)
+        if: runner.os == 'Linux'
         env:
           GEMINI_COOPERATION_ENV_FILE: /dev/null
           MAC_MCP_ALLOWED_DIRS: ""
         run: |
-          node --test --experimental-test-coverage test/platform.test.js test/hot_signing.test.js test/quota_health.test.js test/shared_modules.test.js || \
-            node --test test/platform.test.js test/hot_signing.test.js test/quota_health.test.js test/shared_modules.test.js
-          node test/cooperation.test.js
-          node test/cooperation_hud.test.js
+          set -o pipefail
+          npm run test:coverage 2>&1 | tee coverage.log
+          {
+            echo "## Coverage (test:core, Node --experimental-test-coverage)"
+            echo ""
+            echo '```'
+            grep -E "all files|platform\.js|quota_health\.js|updater\.js|db_intel\.js" coverage.log || true
+            echo '```'
+            echo ""
+            echo "Baseline and per-module numbers: docs/quality-baseline.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run macOS / integration tests (test:mac)
+        if: runner.os == 'macOS'
+        env:
+          GEMINI_COOPERATION_ENV_FILE: /dev/null
+          MAC_MCP_ALLOWED_DIRS: ""
+        run: npm run test:mac
+
+      - name: Swift typecheck (macOS shell)
+        if: runner.os == 'macOS'
+        run: |
+          APP_SRC="apps/gemini-cooperation-menubar"
+          # Same framework set as build.sh; -typecheck only, no linking/signing.
+          FLAGS=(
+            -typecheck
+            -framework Cocoa
+            -framework WebKit
+            -framework Carbon
+            -framework ServiceManagement
+            -framework UserNotifications
+          )
+          # Sparkle handling mirrors build.sh: it looks at $SPARKLE_FRAMEWORK_PATH
+          # first, then $APP_SRC/vendor/Sparkle.framework, and only then defines
+          # SPARKLE_ENABLED. A plain CI checkout has neither (vendor/ is not in
+          # the repo), so we typecheck without SPARKLE_ENABLED -- the same
+          # zero-dependency fallback build.sh uses. If a Sparkle.framework is
+          # ever vendored or provided via env, it is picked up automatically.
+          if [ -n "${SPARKLE_FRAMEWORK_PATH:-}" ] && [ -d "${SPARKLE_FRAMEWORK_PATH}" ]; then
+            FLAGS+=(-DSPARKLE_ENABLED -F "$(dirname "${SPARKLE_FRAMEWORK_PATH}")" -framework Sparkle)
+          elif [ -d "${APP_SRC}/vendor/Sparkle.framework" ]; then
+            FLAGS+=(-DSPARKLE_ENABLED -F "${APP_SRC}/vendor" -framework Sparkle)
+          else
+            echo "::notice::Sparkle.framework not available in CI; typechecking without SPARKLE_ENABLED (build.sh fallback path)"
+          fi
+          swiftc "${FLAGS[@]}" \
+            "${APP_SRC}/main.swift" \
+            "${APP_SRC}/hot_update_verifier.swift" \
+            "${APP_SRC}/ui_shell.swift" \
+            "${APP_SRC}/web_delegates.swift"
