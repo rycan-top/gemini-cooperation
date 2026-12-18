@@ -213,6 +213,10 @@ async function testHttp() {
   const child = spawn(binPath, ["--http", "--port", String(port)], {
     stdio: ["ignore", "pipe", "pipe"],
   });
+  let childLog = "";
+  child.stdout.on("data", (d) => { childLog += d; });
+  child.stderr.on("data", (d) => { childLog += d; });
+  child.once("exit", (code) => { childLog += `\n[child exit ${code}]`; });
 
   try {
     await new Promise((resolve, reject) => {
@@ -254,7 +258,7 @@ async function testHttp() {
     const fetchRetry = async (url) => {
       for (let i = 0; ; i++) {
         try { return await fetch(url, { headers: { Connection: "close" } }); }
-        catch (e) { if (i >= 2) throw e; await new Promise((r) => setTimeout(r, 300)); }
+        catch (e) { if (i >= 2) { console.log("child log tail:", childLog.slice(-2000)); throw e; } await new Promise((r) => setTimeout(r, 300)); }
       }
     };
     const auditPageRes = await fetchRetry(`http://127.0.0.1:${port}/audit`);
