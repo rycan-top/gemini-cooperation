@@ -84,7 +84,7 @@ jobs:
         run: npm run test:mac
 
       - name: Swift typecheck (macOS shell)
-        if: runner.os == 'macOS'
+        if: always() && runner.os == 'macOS'
         run: |
           APP_SRC="apps/gemini-cooperation-menubar"
           # Same framework set as build.sh; -typecheck only, no linking/signing.
