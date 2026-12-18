@@ -11,6 +11,11 @@ import { DatabaseSync } from "node:sqlite";
 import { makeSessionKeyFromTitle } from "./gemini_store.js";
 import { getSetting } from "./db_sync.js";
 import { removeConversationFromFts, indexConversationContent, stripHtml } from "./db_search.js";
+import {
+  appendQueueAttachmentSections,
+  buildQueueAttachmentSection,
+  normalizeQueueFileAttachments,
+} from "./queue_attachments.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -252,6 +257,9 @@ export function getDb() {
   }
   if (!queueCols.some((col) => col.name === "folder_id")) {
     db.exec("ALTER TABLE queue_items ADD COLUMN folder_id TEXT NOT NULL DEFAULT '';");
+  }
+  if (!queueCols.some((col) => col.name === "attachments_json")) {
+    db.exec("ALTER TABLE queue_items ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]';");
   }
 
   // Safe schema migrations for folders (Folder-as-Project)
@@ -1184,6 +1192,108 @@ function removeAllQueueRowImages(row) {
   }
 }
 
+function getQueueFilesDir() {
+  const dir = path.join(path.dirname(getCooperationDbPath()), "queue-files");
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function parseStoredQueueAttachments(row) {
+  let parsed = [];
+  if (row?.attachments_json) {
+    try {
+      const arr = JSON.parse(row.attachments_json);
+      if (Array.isArray(arr)) parsed = arr;
+    } catch {
+      parsed = [];
+    }
+  }
+  return parsed
+    .filter((e) => e && typeof e === "object" && String(e.name || "").trim())
+    .map((e) => ({
+      path: String(e.path || ""),
+      name: String(e.name),
+      ext: String(e.ext || ""),
+      size: Number(e.size || 0),
+      cleaned: Boolean(e.cleaned),
+    }));
+}
+
+function saveQueueAttachmentFile(id, att, index, uniqueTag = "") {
+  const suffix = uniqueTag ? `_${uniqueTag}_${index}` : `_${index}`;
+  const safeExt = att.ext ? `.${att.ext}` : ".txt";
+  const outPath = path.join(getQueueFilesDir(), `${id}${suffix}${safeExt}`);
+  fs.writeFileSync(outPath, att.buffer);
+  return { path: outPath, name: att.name, ext: att.ext, size: att.size, cleaned: false };
+}
+
+function removeQueueAttachmentFile(attPath) {
+  if (!attPath) return;
+  try {
+    const dir = getQueueFilesDir();
+    const resolved = path.resolve(attPath);
+    if (resolved.startsWith(dir + path.sep) && fs.existsSync(resolved)) {
+      fs.unlinkSync(resolved);
+    }
+  } catch {
+    // ignore cleanup error
+  }
+}
+
+function removeAllQueueRowAttachments(row) {
+  if (!row) return;
+  for (const att of parseStoredQueueAttachments(row)) {
+    removeQueueAttachmentFile(att.path);
+  }
+}
+
+/** Inline sections for a queue item's file attachments, ready to append to the message. */
+export function readQueueItemAttachmentSections(id) {
+  const db = getDb();
+  const row = db.prepare("SELECT attachments_json FROM queue_items WHERE id = ?").get(id);
+  if (!row) return [];
+  const sections = [];
+  for (const att of parseStoredQueueAttachments(row)) {
+    if (att.cleaned || !att.path || !fs.existsSync(att.path)) continue;
+    try {
+      sections.push(buildQueueAttachmentSection(att.name, fs.readFileSync(att.path, "utf8")));
+    } catch {
+      // skip unreadable attachment; metadata stays visible in the queue UI
+    }
+  }
+  return sections;
+}
+
+/** Compose the exact text delivered to Gemini for a queue item (content + file sections). */
+export function composeQueueItemSendText(item) {
+  if (!item) return "";
+  return appendQueueAttachmentSections(item.content || "", readQueueItemAttachmentSections(item.id));
+}
+
+/**
+ * Delete stored attachment files after a confirmed send, keeping name/size
+ * metadata so the completed queue entry still shows what was attached.
+ */
+export function cleanupQueueItemAttachments(id) {
+  const db = getDb();
+  const row = db.prepare("SELECT attachments_json FROM queue_items WHERE id = ?").get(id);
+  if (!row) return { cleaned: 0 };
+  const atts = parseStoredQueueAttachments(row);
+  let cleaned = 0;
+  const next = atts.map((att) => {
+    if (att.cleaned) return att;
+    removeQueueAttachmentFile(att.path);
+    cleaned += 1;
+    return { ...att, path: "", cleaned: true };
+  });
+  if (cleaned > 0) {
+    db.prepare("UPDATE queue_items SET attachments_json = ?, updated_at = ? WHERE id = ?")
+      .run(JSON.stringify(next), nowIso(), id);
+    emitChange("queue", "attachments_cleaned", id);
+  }
+  return { cleaned };
+}
+
 export function getQueueItemImageFile(id, index = 0) {
   const db = getDb();
   const row = db.prepare("SELECT image_path, images_json FROM queue_items WHERE id = ?").get(id);
@@ -1239,6 +1349,14 @@ function formatQueueRow(row) {
       name: img.name || `image-${idx + 1}.png`,
       url: `/api/cooperation/queue/${encodeURIComponent(row.id)}/images/${idx}`,
     })),
+    attachments: parseStoredQueueAttachments(row).map((att, idx) => ({
+      index: idx,
+      name: att.name,
+      ext: att.ext,
+      size: att.size,
+      cleaned: att.cleaned || !att.path || !fs.existsSync(att.path),
+    })),
+    attachment_count: parseStoredQueueAttachments(row).length,
     plan_file: row.plan_file || "",
     plan_line_text: row.plan_line_text || "",
     folder_id: row.folder_id || "",
@@ -1290,6 +1408,7 @@ export function addQueueItem({
   image_base64 = "",
   image_name = "",
   images = [],
+  attachments = [],
   plan_file = "",
   plan_line_text = "",
   folder_id = "",
@@ -1312,7 +1431,10 @@ export function addQueueItem({
       name: String(image_name || "image.png"),
     });
   }
-  if (!clean && incomingImages.length === 0) throw new Error("queue content is required");
+  const incomingAttachments = normalizeQueueFileAttachments(attachments);
+  if (!clean && incomingImages.length === 0 && incomingAttachments.length === 0) {
+    throw new Error("queue content is required");
+  }
   const ts = nowIso();
   let order = Number(sort_order);
   if (!Number.isFinite(order)) {
@@ -1326,9 +1448,10 @@ export function addQueueItem({
     if (p) savedImages.push({ path: p, name: img.name });
   });
   const savedImagePath = savedImages[0]?.path || "";
+  const savedAttachments = incomingAttachments.map((att, idx) => saveQueueAttachmentFile(id, att, idx));
   db.prepare(
-    `INSERT INTO queue_items (id, content, status, result_summary, updated_by, session_key, session_title, gemini_conv_id, image_path, images_json, plan_file, plan_line_text, folder_id, sort_order, created_at, updated_at)
-     VALUES (?, ?, 'pending', '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO queue_items (id, content, status, result_summary, updated_by, session_key, session_title, gemini_conv_id, image_path, images_json, attachments_json, plan_file, plan_line_text, folder_id, sort_order, created_at, updated_at)
+     VALUES (?, ?, 'pending', '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     clean,
@@ -1338,6 +1461,7 @@ export function addQueueItem({
     extractGeminiConvId(gemini_conv_id),
     savedImagePath,
     JSON.stringify(savedImages),
+    JSON.stringify(savedAttachments),
     String(plan_file || "").trim(),
     String(plan_line_text || ""),
     String(folder_id || "").trim(),
@@ -1403,7 +1527,7 @@ export function reorderQueueItems(orderedIds = []) {
 
 export function updateQueueItem(
   id,
-  { content, status, sort_order, result_summary, updated_by, session_key, session_title, gemini_conv_id, images, keep_image_indices },
+  { content, status, sort_order, result_summary, updated_by, session_key, session_title, gemini_conv_id, images, keep_image_indices, attachments, keep_attachment_indices, cleanup_attachments },
 ) {
   const db = getDb();
   const existing = db.prepare("SELECT * FROM queue_items WHERE id = ?").get(id);
@@ -1458,8 +1582,53 @@ export function updateQueueItem(
     finalImageCount = kept.length;
   }
 
+  let nextAttachmentsJson = existing.attachments_json || "[]";
+  let finalAttachmentCount = parseStoredQueueAttachments(existing).filter((a) => !a.cleaned).length;
+  const updatingAttachments = keep_attachment_indices !== undefined || Array.isArray(attachments);
+  if (cleanup_attachments) {
+    const atts = parseStoredQueueAttachments(existing);
+    for (const att of atts) removeQueueAttachmentFile(att.path);
+    nextAttachmentsJson = JSON.stringify(atts.map((att) => ({ ...att, path: "", cleaned: true })));
+    finalAttachmentCount = 0;
+  } else if (updatingAttachments) {
+    const existingAtts = parseStoredQueueAttachments(existing);
+    const kept = [];
+    const keptPaths = new Set();
+    if (Array.isArray(keep_attachment_indices)) {
+      const seenIdx = new Set();
+      for (const rawIdx of keep_attachment_indices) {
+        const idx = Number(rawIdx);
+        if (!Number.isInteger(idx) || idx < 0 || idx >= existingAtts.length || seenIdx.has(idx)) continue;
+        seenIdx.add(idx);
+        kept.push(existingAtts[idx]);
+        if (existingAtts[idx].path) keptPaths.add(existingAtts[idx].path);
+      }
+    } else {
+      for (const att of existingAtts) {
+        kept.push(att);
+        if (att.path) keptPaths.add(att.path);
+      }
+    }
+    const liveKept = kept.filter((a) => !a.cleaned);
+    const incoming = normalizeQueueFileAttachments(Array.isArray(attachments) ? attachments : [], {
+      existingCount: liveKept.length,
+      existingBytes: liveKept.reduce((sum, a) => sum + Number(a.size || 0), 0),
+    });
+    const tag = String(Date.now());
+    incoming.forEach((att, i) => {
+      const saved = saveQueueAttachmentFile(id, att, i, tag);
+      kept.push(saved);
+      keptPaths.add(saved.path);
+    });
+    for (const oldAtt of existingAtts) {
+      if (oldAtt.path && !keptPaths.has(oldAtt.path)) removeQueueAttachmentFile(oldAtt.path);
+    }
+    nextAttachmentsJson = JSON.stringify(kept);
+    finalAttachmentCount = kept.filter((a) => !a.cleaned).length;
+  }
+
   const nextContent = content !== undefined
-    ? (String(content).trim() || (finalImageCount > 0 ? "" : existing.content))
+    ? (String(content).trim() || (finalImageCount > 0 || finalAttachmentCount > 0 ? "" : existing.content))
     : existing.content;
   const nextStatus = status && VALID_QUEUE_STATUSES.has(status) ? status : existing.status;
   const nextOrder =
@@ -1473,7 +1642,7 @@ export function updateQueueItem(
   const nextConvId = gemini_conv_id !== undefined ? extractGeminiConvId(gemini_conv_id) : existing.gemini_conv_id || "";
   db.prepare(
     `UPDATE queue_items
-     SET content = ?, status = ?, result_summary = ?, updated_by = ?, session_key = ?, session_title = ?, gemini_conv_id = ?, image_path = ?, images_json = ?, sort_order = ?, updated_at = ?
+     SET content = ?, status = ?, result_summary = ?, updated_by = ?, session_key = ?, session_title = ?, gemini_conv_id = ?, image_path = ?, images_json = ?, attachments_json = ?, sort_order = ?, updated_at = ?
      WHERE id = ?`,
   ).run(
     nextContent,
@@ -1485,6 +1654,7 @@ export function updateQueueItem(
     nextConvId,
     nextImagePath,
     nextImagesJson,
+    nextAttachmentsJson,
     nextOrder,
     nowIso(),
     id,
@@ -1496,9 +1666,10 @@ export function updateQueueItem(
 
 export function deleteQueueItem(id) {
   const db = getDb();
-  const row = db.prepare("SELECT id, image_path, images_json FROM queue_items WHERE id = ?").get(id);
+  const row = db.prepare("SELECT id, image_path, images_json, attachments_json FROM queue_items WHERE id = ?").get(id);
   if (!row) return { deleted: false };
   removeAllQueueRowImages(row);
+  removeAllQueueRowAttachments(row);
   db.prepare("DELETE FROM queue_items WHERE id = ?").run(id);
   emitChange("queue", "deleted", id);
   return { deleted: true, id };
@@ -1557,14 +1728,14 @@ export function completeQueueItem(id, { status = "done", result_summary = "", up
 export function clearQueueItems(mode = "sent") {
   const db = getDb();
   if (mode === "all") {
-    const imgs = db.prepare("SELECT image_path, images_json FROM queue_items WHERE image_path != '' OR images_json != '[]'").all();
-    for (const r of imgs) removeAllQueueRowImages(r);
+    const imgs = db.prepare("SELECT image_path, images_json, attachments_json FROM queue_items WHERE image_path != '' OR images_json != '[]' OR attachments_json != '[]'").all();
+    for (const r of imgs) { removeAllQueueRowImages(r); removeAllQueueRowAttachments(r); }
     const info = db.prepare("DELETE FROM queue_items").run();
     emitChange("queue", "cleared", null);
     return { cleared: Number(info.changes || 0), mode: "all" };
   }
-  const imgs = db.prepare("SELECT image_path, images_json FROM queue_items WHERE status IN ('sent', 'done') AND (image_path != '' OR images_json != '[]')").all();
-  for (const r of imgs) removeAllQueueRowImages(r);
+  const imgs = db.prepare("SELECT image_path, images_json, attachments_json FROM queue_items WHERE status IN ('sent', 'done') AND (image_path != '' OR images_json != '[]' OR attachments_json != '[]')").all();
+  for (const r of imgs) { removeAllQueueRowImages(r); removeAllQueueRowAttachments(r); }
   const info = db.prepare("DELETE FROM queue_items WHERE status IN ('sent', 'done')").run();
   emitChange("queue", "cleared", null);
   return { cleared: Number(info.changes || 0), mode: "sent" };

@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   addQueueItem,
   claimNextQueueItem,
+  composeQueueItemSendText,
   completeQueueItem,
   deleteConversation,
   deleteFolder,
@@ -294,7 +295,7 @@ export function registerCooperationTools(server) {
       if (!item) {
         return textResult(JSON.stringify({ ok: true, item: null, message: "No pending tasks left in queue." }, null, 2));
       }
-      return textResult(JSON.stringify({ ok: true, item }, null, 2));
+      return textResult(JSON.stringify({ ok: true, item: { ...item, send_text: composeQueueItemSendText(item) } }, null, 2));
     },
   );
 

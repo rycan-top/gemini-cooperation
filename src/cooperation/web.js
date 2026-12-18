@@ -9,7 +9,9 @@ import {
   addQueueItem,
   appendFileToActiveCheckpoint,
   batchUpdateConversations,
+  cleanupQueueItemAttachments,
   clearQueueItems,
+  composeQueueItemSendText,
   cooperationEvents,
   deleteConversation,
   deleteFolder,
@@ -940,7 +942,7 @@ export async function handleCooperationRequest(req, res, pathname, url) {
           sendJson(res, 404, { ok: false, error: "Queue item not found" });
           return true;
         }
-        textToSend = item.content;
+        textToSend = composeQueueItemSendText(item);
         item = updateQueueItem(item.id, { status: "sent", updated_by: "User" });
       } else if (body.pop_next) {
         item = popNextQueueItem();
@@ -948,7 +950,7 @@ export async function handleCooperationRequest(req, res, pathname, url) {
           sendJson(res, 200, { ok: true, item: null, copied: false, pasted: false });
           return true;
         }
-        textToSend = item.content;
+        textToSend = composeQueueItemSendText(item);
       } else {
         sendJson(res, 400, { ok: false, error: "Provide id, pop_next: true, or text" });
         return true;
@@ -973,6 +975,9 @@ export async function handleCooperationRequest(req, res, pathname, url) {
       });
       if (item && item.id && !pasteRes.pasted) {
         item = updateQueueItem(item.id, { status: "pending", updated_by: "User" }) || item;
+      }
+      if (item && item.id && pasteRes.pasted) {
+        cleanupQueueItemAttachments(item.id);
       }
       sendJson(res, 200, { ...pasteRes, item });
       return true;

@@ -1038,6 +1038,111 @@ export const COOPERATION_STYLE = `  :root {
   }
   .sess-marker.live { background: var(--ok); }
   .sess-marker.open { background: var(--accent); }
+  .queue-subtabs {
+    display: flex;
+    gap: 4px;
+    margin-bottom: 10px;
+    padding: 3px;
+    border: 1px solid var(--border);
+    border-radius: var(--r-lg);
+    background: var(--panel-2);
+  }
+  .queue-subtab {
+    flex: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 6px 10px;
+    border: 0;
+    border-radius: var(--r-md);
+    background: transparent;
+    color: var(--muted);
+    font-size: var(--fs-sm);
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 160ms ease, color 160ms ease;
+  }
+  .queue-subtab:hover { color: var(--text); }
+  .queue-subtab.active {
+    background: var(--panel-solid);
+    color: var(--text);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+  }
+  .queue-subtab-count {
+    font-size: var(--fs-xs);
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    border-radius: 999px;
+    padding: 0 6px;
+    line-height: 1.5;
+  }
+  .queue-subtab-count:empty { display: none; }
+  .queue-session-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    text-align: left;
+  }
+  .queue-session-chevron {
+    flex-shrink: 0;
+    font-size: var(--fs-xs);
+    color: var(--muted);
+    transition: transform 160ms ease;
+  }
+  .queue-session-chevron.collapsed { transform: rotate(-90deg); }
+  .queue-session-group.collapsed { padding-bottom: 12px; }
+  .queue-session-group.collapsed .queue-session-header {
+    margin-bottom: 0;
+    padding-bottom: 0;
+    border-bottom: 0;
+  }
+  .queue-file-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    align-items: center;
+  }
+  .queue-file-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: 100%;
+    padding: 2px 4px 2px 8px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--panel-2);
+    font-size: var(--fs-xs);
+    color: var(--text);
+  }
+  .queue-file-chip-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 180px;
+  }
+  .queue-file-chip-rm {
+    flex-shrink: 0;
+    width: 16px;
+    height: 16px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+    line-height: 1;
+  }
+  .queue-file-chip-rm:hover { color: var(--danger); }
   .queue-session-id {
     font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
     font-size: var(--fs-xs);

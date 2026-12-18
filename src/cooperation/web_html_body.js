@@ -125,15 +125,15 @@ export function renderCooperationBody() {
       <div id="composerChipsBar" class="composer-chips-bar"></div>
       <div id="unifiedComposerBox" class="unified-input-box">
         <div id="composerCmdPopover" class="composer-cmd-popover" role="listbox" aria-label="快捷指令与 @ 提及补全"></div>
-        <textarea id="queueInput" rows="3" placeholder="输入消息，输入 @ 提及扩展/MCP，输入 / 调用模板，⌘V 粘贴或拖入图片…（↵ 发送，⇧↵ 换行）"></textarea>
+        <textarea id="queueInput" rows="3" placeholder="输入消息，输入 @ 提及扩展/MCP，输入 / 调用模板，⌘V 粘贴或拖入图片与文件…（↵ 发送，⇧↵ 换行）"></textarea>
         <div id="queueImagePreviewBar" class="unified-img-strip" style="display:none;"></div>
         <div class="unified-composer-footer">
           <div style="display:flex; align-items:center; gap:8px;">
-            <button id="btnAddQueueImages" class="btn xs" type="button" title="选择或追加多张图片">
+            <button id="btnAddQueueImages" class="btn xs" type="button" title="选择或追加附件：图片直接发送；文本类文件（txt/md/json/csv/代码等，单文件 ≤512 KB）随消息附上；PDF/Office/压缩包暂不支持">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
-              <span>+ 图片</span>
+              <span>+ 附件</span>
             </button>
-            <input id="queueImageFileInput" type="file" accept="image/*" multiple style="display:none;" />
+            <input id="queueImageFileInput" type="file" multiple style="display:none;" />
             <span id="queueImageCountHint" class="card-meta" style="display:none;"></span>
           </div>
           <button id="btnAddQueueSingle" class="btn ok sm" style="display:inline-flex; align-items:center; justify-content:center; gap:6px; padding:6px 14px;" type="button">
@@ -144,6 +144,10 @@ export function renderCooperationBody() {
       </div>
     </div>
     <div id="researchJobsQueueSlot"></div>
+    <div class="queue-subtabs" role="tablist" aria-label="队列分类">
+      <button id="queueTabPending" class="queue-subtab active" type="button" role="tab" aria-selected="true">待发送<span id="queueTabPendingCount" class="queue-subtab-count"></span></button>
+      <button id="queueTabDone" class="queue-subtab" type="button" role="tab" aria-selected="false">已完成<span id="queueTabDoneCount" class="queue-subtab-count"></span></button>
+    </div>
     <div id="queueList"></div>
   </section>
 
