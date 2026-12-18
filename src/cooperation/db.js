@@ -2658,16 +2658,18 @@ export function upsertQueueRun(session_key = "sess_default", patch = {}) {
 
 // ==================== INTEL / DAILY AI NEWS (extracted to db_intel.js) ====================
 export {
+  countIntelItems,
+  getIntelItemById,
+  getIntelTabCounts,
   upsertIntelItems,
-  listIntelItems,
-  getIntelUnreadCounts,
-  markIntelState,
-  markIntelReadByIds,
-  deleteIntelItems,
-  resetIntelDay,
-  getIntelResetLog,
-  recordIntelResetLog,
-  getIntelPendingSummaries,
-  saveIntelSummary,
+  upsertIntelDailyBrief,
+  getLatestIntelDailyBrief,
+  listIntelFeed,
+  updateIntelItemState,
+  markIntelDayRead,
+  pruneOldIntelItems,
+  listIntelItemsNeedingSummary,
+  applyIntelSummaries,
+  markIntelItemsProcessStatus,
   getIntelSummaryStats,
 } from "./db_intel.js";
