@@ -20,7 +20,7 @@ for (const file of files) {
   if (res.status !== 0) {
     failed.push(file);
     if (process.env.GITHUB_ACTIONS) {
-      const errLines = (res.stderr || "").trim().split("\n").filter((l) => !l.startsWith("warning:") && !l.includes("ExperimentalWarning") && !l.includes("trace-warnings")); const outLines = (res.stdout || "").trim().split("\n"); const tail = ["STDERR:", ...errLines.slice(-30), "STDOUT tail:", ...outLines.slice(-10)].join("%0A").replace(/%/g, "%25").replace(/%250A/g, "%0A");
+      const errLines = (res.stderr || "").trim().split("\n").filter((l) => !l.startsWith("warning:") && !l.includes("ExperimentalWarning") && !l.includes("trace-warnings")); const outLines = (res.stdout || "").trim().split("\n"); const tail = ["STDERR:", ...errLines.slice(-30), "STDOUT tail:", ...outLines.slice(-10)].join("\n").replace(/%/g, "%25").replace(/\r/g, "").replace(/\n/g, "%0A");
       console.log(`::error title=${file} failed::${tail}`);
     }
   }
