@@ -115,6 +115,10 @@ REPO_SLUG="${COOPERATION_GITHUB_REPO:-rycan-top/gemini-cooperation}"
 BUNDLE_ID="${COOPERATION_BUNDLE_ID:-local.macmcp.gemini-cooperation-menubar}"
 SPARKLE_FEED_URL="${COOPERATION_SPARKLE_FEED_URL:-https://github.com/${REPO_SLUG}/releases/latest/download/appcast.xml}"
 SPARKLE_PUBLIC_KEY="${SPARKLE_PUBLIC_ED_KEY:-}"
+# Build stamp in the same YYYYMMDDHHMMSS-<commit> format as hot-update
+# bundles, so the shell can tell whether an applied hot bundle is older
+# than the UI bundled in this .app (same-version stale hot-server guard).
+BUNDLED_BUILD="$(date -u +%Y%m%d%H%M%S)-$(git -C "${REPO_ROOT}" rev-parse --short=8 HEAD 2>/dev/null || echo local)"
 
 SPARKLE_FW=""
 if [[ -n "${SPARKLE_FRAMEWORK_PATH:-}" && -d "${SPARKLE_FRAMEWORK_PATH}" ]]; then
@@ -157,6 +161,8 @@ cat > "${CONTENTS_DIR}/Info.plist" <<PLIST
   <string>${APP_VERSION}</string>
   <key>CFBundleShortVersionString</key>
   <string>${APP_VERSION}</string>
+  <key>GCBundledBuild</key>
+  <string>${BUNDLED_BUILD}</string>
   <key>CFBundleExecutable</key>
   <string>GeminiCooperation</string>
   <key>CFBundlePackageType</key>

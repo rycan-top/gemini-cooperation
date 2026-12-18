@@ -580,7 +580,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             let hotVer = (obj["version"] as? String) ?? ""
             let hotBuild = (obj["build"] as? String) ?? ""
-            if !hotVer.isEmpty && compareSemverStrings(hotVer, appShortVersion()) >= 0 {
+            let shellVer = appShortVersion()
+            let bundledBuild = (Bundle.main.infoDictionary?["GCBundledBuild"] as? String) ?? ""
+            // A same-version hot bundle older than the bundled UI must not
+            // shadow it (installing a newer DMG of the same version would
+            // otherwise stay stuck on the old interface, possibly one
+            // without a hot-update entry point). Hot builds and bundled
+            // builds share the YYYYMMDDHHMMSS-<commit> stamp format, so the
+            // timestamp prefix compares lexicographically. Shells built
+            // before GCBundledBuild existed keep the legacy behaviour.
+            let hotIsStale = compareSemverStrings(hotVer, shellVer) == 0
+                && !bundledBuild.isEmpty
+                && (hotBuild.isEmpty || hotBuild < bundledBuild)
+            if !hotVer.isEmpty && compareSemverStrings(hotVer, shellVer) >= 0 && !hotIsStale {
                 ensureHotNodeModulesSymlink(at: hotRoot)
                 return (hotRoot, hotEntry, true, hotBuild)
             }
