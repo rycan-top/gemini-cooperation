@@ -515,28 +515,27 @@ flowchart LR
   </form>
 </dialog>
 
-<!-- LOW-QUOTA ALERT DIALOG (DECOUPLED) -->
-<dialog id="quotaNotifyDialog">
+<!-- FEEDBACK / PROBLEM REPORT DIALOG -->
+<dialog id="feedbackDialog" aria-labelledby="feedbackDialogTitle">
   <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:10px;">
-    <h3 style="margin:0;">低额度 macOS 系统通知</h3>
-    <button type="button" class="btn xs" onclick="document.getElementById('quotaNotifyDialog').close()">完成</button>
+    <h3 id="feedbackDialogTitle" style="margin:0;">反馈 / 报告问题</h3>
+    <button type="button" class="btn xs" onclick="document.getElementById('feedbackDialog').close()">关闭</button>
   </div>
-  <form id="quotaNotifyForm" method="dialog">
-    <div class="field" style="margin-bottom:10px;">
-      <label style="font-size:12px; cursor:pointer;"><input id="qcfNotifyEnabled" type="checkbox" checked /> 任一模型池剩余额度低于阈值时推送系统通知</label>
-    </div>
-    <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:14px;">
-      <div style="display:flex; align-items:center; gap:6px;">
-        <label style="font-size:12px;">预警阈值 (%)</label>
-        <input id="qcfNotifyThreshold" type="number" min="5" max="80" step="5" value="20" style="width:72px;" />
-      </div>
-      <button id="btnTestLowQuotaNotify" type="button" class="btn xs">测通知</button>
-    </div>
-    <div style="display:flex; justify-content:flex-end; gap:8px;">
-      <button type="button" class="btn" onclick="document.getElementById('quotaNotifyDialog').close()">取消</button>
-      <button type="submit" class="btn primary">保存提醒</button>
-    </div>
-  </form>
+  <div class="field">
+    <label for="feedbackDescInput">问题描述（发生了什么、期望是什么、如何复现）</label>
+    <textarea id="feedbackDescInput" rows="4" maxlength="4000" placeholder="例如：队列页输入 @ 后列表文字发糊，看不清会话名…" style="width:100%; resize:vertical; line-height:1.55;"></textarea>
+  </div>
+  <div class="field">
+    <label for="feedbackPreviewInput">报告预览（已脱敏，可直接编辑；含版本 / 系统 / 最近事件）</label>
+    <textarea id="feedbackPreviewInput" rows="12" spellcheck="false" style="width:100%; resize:vertical; line-height:1.5; font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-size:12px;"></textarea>
+  </div>
+  <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+    <span id="feedbackPreviewHint" class="card-meta">填写描述后预览会自动更新；手动改过预览则以预览为准。</span>
+    <span style="display:flex; gap:8px;">
+      <button id="btnFeedbackRegen" type="button" class="btn">重新生成预览</button>
+      <button id="btnFeedbackCopy" type="button" class="btn primary">复制报告</button>
+    </span>
+  </div>
 </dialog>
 
 <!-- SYNC / IMPORT / SETTINGS DIALOG -->
@@ -604,19 +603,12 @@ flowchart LR
   <div class="settings-group">
     <div class="settings-row">
       <div class="settings-row-info">
-        <div class="settings-row-label">低额度自动推送（默认开启）</div>
-        <div class="settings-row-desc">额度剩余比例跌破两档阈值（默认 20% / 10%）时推送桌面通知；同一额度窗口每档只提醒一次，额度恢复后自动重新武装。可在此关闭或改阈值，额度页「用量告警」可细选监控模型。</div>
+        <div class="settings-row-label">低额度自动推送</div>
+        <div class="settings-row-desc">开关、监控模型与两档阈值统一在「额度」页「用量告警」中配置，此处只显示当前状态。</div>
       </div>
       <div class="settings-row-actions">
-        <input id="inpQuotaAlertTier1" type="number" min="5" max="80" step="1" value="20" aria-label="低额度提醒第一档阈值（百分比）" style="width:56px;" />
-        <span class="card-meta">% /</span>
-        <input id="inpQuotaAlertTier2" type="number" min="1" max="79" step="1" value="10" aria-label="低额度提醒第二档阈值（百分比）" style="width:56px;" />
-        <span class="card-meta">%</span>
-        <button id="btnSaveQuotaAlertTiers" class="btn xs primary" type="button">应用阈值</button>
-        <label class="hig-switch" aria-label="低额度自动推送">
-          <input id="chkQuotaAlertSettingsEnabled" type="checkbox" checked />
-          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
-        </label>
+        <span id="quotaAlertSettingsStatus" class="card-meta">读取中…</span>
+        <button id="btnGotoQuotaAlerts" class="btn xs primary" type="button">前往额度页配置</button>
       </div>
     </div>
     <div class="settings-row">

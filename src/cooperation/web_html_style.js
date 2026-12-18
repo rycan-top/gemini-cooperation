@@ -76,6 +76,11 @@ export const COOPERATION_STYLE = `  :root {
     --feibai-h: linear-gradient(90deg, transparent, rgba(240, 237, 230, 0.28) 16%, rgba(240, 237, 230, 0.75) 50%, rgba(240, 237, 230, 0.24) 84%, transparent);
     --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
     --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+    /* Aliases (resolve per-theme at use site). These were referenced but
+       never defined, leaving popovers transparent over the background art. */
+    --bg-elevated: var(--panel-solid);
+    --bg-card: var(--panel-2);
+    --text-dim: var(--muted);
   }
   :root[data-theme="light"] {
     /* ===== 风格 A：水墨风 · 烟波素宣（Prism Ink 五色素宣） ===== */
@@ -355,9 +360,8 @@ export const COOPERATION_STYLE = `  :root {
   }
   :root[data-style="song"] .card,
   :root[data-style="song"] .folder-sidebar,
-  :root[data-style="song"] .queue-session-group,
   :root[data-style="song"] .preview-box,
-  :root[data-style="song"] .section-box {
+  :root[data-style="song"] .section-box:not(.queue-composer-card) {
     backdrop-filter: blur(6px);
     -webkit-backdrop-filter: blur(6px);
     box-shadow: var(--card-glaze);
@@ -943,7 +947,7 @@ export const COOPERATION_STYLE = `  :root {
   .prompt-preview:hover { border-color: var(--border-strong); }
   .card-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: auto; }
   .queue-item {
-    background: var(--panel);
+    background: var(--panel-solid);
     border: 1px solid var(--border);
     border-radius: var(--r-lg);
     padding: 12px 14px;
@@ -954,7 +958,7 @@ export const COOPERATION_STYLE = `  :root {
     margin-bottom: 8px;
     transition: border-color 200ms ease, background-color 200ms ease;
   }
-  .queue-item.sent, .queue-item.done { opacity: 0.65; }
+  .queue-item.sent, .queue-item.done { opacity: 0.82; }
   .queue-item.sent .queue-text, .queue-item.done .queue-text { text-decoration: line-through; }
   .queue-item.in_progress {
     border-color: var(--accent-border);
@@ -994,7 +998,7 @@ export const COOPERATION_STYLE = `  :root {
   .queue-session-group {
     border: 1px solid var(--border);
     border-radius: var(--r-lg);
-    background: var(--panel);
+    background: var(--panel-solid);
     box-shadow: none;
     padding: 12px 14px 8px;
     margin-bottom: 12px;
@@ -1009,9 +1013,9 @@ export const COOPERATION_STYLE = `  :root {
     justify-content: space-between;
     gap: 8px;
     font-family: var(--font-title);
-    font-size: var(--fs-sm);
+    font-size: var(--fs-md);
     font-weight: 600;
-    letter-spacing: 0.06em;
+    letter-spacing: 0.02em;
     color: var(--text);
     margin-bottom: 8px;
     padding-bottom: 7px;
@@ -1044,7 +1048,7 @@ export const COOPERATION_STYLE = `  :root {
     border-radius: var(--r-sm);
     padding: 1px 6px;
   }
-  .queue-text { white-space: pre-wrap; flex: 1; font-size: var(--fs-md); word-break: break-word; }
+  .queue-text { white-space: pre-wrap; flex: 1; font-size: var(--fs-md); line-height: 1.55; color: var(--text); word-break: break-word; }
   .queue-edit-box {
     display: flex;
     flex-direction: column;
@@ -2067,7 +2071,7 @@ export const COOPERATION_STYLE = `  :root {
       border: 1px solid #d0d7de !important;
     }
   }
-  .queue-composer-card { overflow: visible !important; position: relative; z-index: 30; }
+  .queue-composer-card { overflow: visible !important; position: relative; z-index: 30; background: var(--panel-solid); backdrop-filter: none; -webkit-backdrop-filter: none; }
   .unified-input-box { position: relative; overflow: visible !important; }
   .composer-cmd-popover {
     display: none;
@@ -2075,20 +2079,22 @@ export const COOPERATION_STYLE = `  :root {
     left: 0;
     right: 0;
     top: calc(100% + 6px);
-    max-height: 280px;
+    max-height: 300px;
     overflow-y: auto;
-    background: var(--bg-elevated);
+    background: var(--panel-solid);
+    color: var(--text);
     border: 1px solid var(--border-strong);
     border-radius: 10px;
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+    box-shadow: var(--shadow-lg);
     z-index: 120;
-    padding: 4px;
+    padding: 5px;
   }
   .composer-cmd-popover.open { display: block; }
   .composer-cmd-head {
-    font-size: 11px;
-    color: var(--text-dim);
-    padding: 4px 8px 6px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted);
+    padding: 5px 9px 7px;
     display: flex;
     justify-content: space-between;
     align-items: center;
@@ -2100,15 +2106,18 @@ export const COOPERATION_STYLE = `  :root {
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 6px 8px;
+    padding: 7px 9px;
     border-radius: 7px;
     cursor: pointer;
-    font-size: 12.5px;
+    font-size: 13px;
+    line-height: 1.45;
     color: var(--text);
   }
+  .composer-cmd-item strong { font-weight: 600; }
   .composer-cmd-item:hover,
   .composer-cmd-item.active {
     background: var(--accent-soft);
+    box-shadow: inset 0 0 0 1px var(--accent-border);
   }
   .composer-cmd-item-main {
     min-width: 0;
@@ -2118,17 +2127,18 @@ export const COOPERATION_STYLE = `  :root {
     white-space: nowrap;
   }
   .composer-cmd-item-sub {
-    font-size: 11px;
-    color: var(--text-dim);
-    margin-left: 6px;
+    font-size: 12px;
+    color: var(--muted);
+    margin-left: 7px;
   }
   .composer-cmd-tag {
-    font-size: 10px;
-    padding: 1px 6px;
+    font-size: 11px;
+    font-weight: 500;
+    padding: 1px 7px;
     border-radius: 999px;
-    background: var(--bg-card);
-    border: 1px solid var(--border);
-    color: var(--text-dim);
+    background: var(--panel-2);
+    border: 1px solid var(--border-strong);
+    color: var(--muted);
     flex-shrink: 0;
   }
   .queue-item.pending[draggable="true"] .queue-num { cursor: grab; }

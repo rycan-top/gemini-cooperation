@@ -498,7 +498,12 @@ export async function handleCooperationRequest(req, res, pathname, url) {
     return true;
   }
 
-  if (pathname === "/api/cooperation/feedback/report" && req.method === "GET") {
+  if (pathname === "/api/cooperation/feedback/report" && (req.method === "GET" || req.method === "POST")) {
+    let description = "";
+    if (req.method === "POST") {
+      const body = await readJsonBody(req, 64 * 1024).catch(() => ({}));
+      description = String(body?.description || "").slice(0, 4000);
+    }
     sendJson(res, 200, {
       ok: true,
       report: buildFeedbackReport({
@@ -507,6 +512,7 @@ export async function handleCooperationRequest(req, res, pathname, url) {
         arch: process.arch,
         node: process.version,
         osRelease: os.release(),
+        description,
         recentEvents: getRecentToolEvents(20),
       }),
     });

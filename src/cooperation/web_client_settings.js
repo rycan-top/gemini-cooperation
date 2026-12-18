@@ -102,36 +102,22 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     }
   }
 
+  // Low-quota alert config lives ONLY on the quota page （用量告警）;
+  // the settings page just mirrors status + jumps there.
   function applyQuotaAlertSettingsUi(notifyCfg) {
     const cfg = notifyCfg || latestQuotaData?.quota_config?.notify || {};
+    const el = document.getElementById("quotaAlertSettingsStatus");
+    if (!el) return;
+    if (cfg.enabled === false) {
+      el.textContent = "当前：已关闭";
+      return;
+    }
     const tiers = Array.isArray(cfg.thresholds_pct) && cfg.thresholds_pct.length
       ? cfg.thresholds_pct
       : [cfg.threshold_pct || 20, 10];
-    const chk = document.getElementById("chkQuotaAlertSettingsEnabled");
-    if (chk) chk.checked = cfg.enabled !== false;
-    const t1 = document.getElementById("inpQuotaAlertTier1");
-    const t2 = document.getElementById("inpQuotaAlertTier2");
-    if (t1) t1.value = String(tiers[0] ?? 20);
-    if (t2) t2.value = String(tiers[1] ?? 10);
-  }
-
-  async function saveQuotaAlertSettings(patch, successMsg) {
-    try {
-      const res = await api("/api/cooperation/quota/config", {
-        method: "POST",
-        body: JSON.stringify(patch),
-      });
-      if (res?.quota) {
-        latestQuotaData = res.quota;
-        renderQuotaDashboard(res.quota);
-      } else if (res?.config?.notify) {
-        applyQuotaAlertSettingsUi(res.config.notify);
-      }
-      if (successMsg) toast(successMsg);
-    } catch (err) {
-      toast("保存低额度推送设置失败：" + (err?.message || err));
-      applyQuotaAlertSettingsUi(null);
-    }
+    const pools = Array.isArray(cfg.selected_pools) ? cfg.selected_pools : [];
+    el.textContent = "当前：已开启 · " + (pools.length ? ("已选 " + pools.length + " 个模型") : "全部模型")
+      + " · " + (tiers[0] ?? 20) + "% / " + (tiers[1] ?? 10) + "% 两档";
   }
 
   document.getElementById("chkNewsEnabled")?.addEventListener("change", async (e) => {
@@ -149,22 +135,17 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       toast("保存资讯开关失败：" + (err?.message || err));
     }
   });
-  document.getElementById("chkQuotaAlertSettingsEnabled")?.addEventListener("change", (e) => {
-    const on = Boolean(e.target.checked);
-    saveQuotaAlertSettings(
-      { low_quota_notify_enabled: on },
-      on ? "✓ 已开启低额度自动推送（默认 20% / 10% 两档）" : "已关闭低额度自动推送",
-    );
-  });
-  document.getElementById("btnSaveQuotaAlertTiers")?.addEventListener("click", () => {
-    const raw1 = Number(document.getElementById("inpQuotaAlertTier1")?.value || 20);
-    const raw2 = Number(document.getElementById("inpQuotaAlertTier2")?.value || 10);
-    const t1 = Number.isFinite(raw1) ? Math.max(5, Math.min(80, Math.round(raw1))) : 20;
-    const t2 = Number.isFinite(raw2) ? Math.max(1, Math.min(t1 - 1, Math.round(raw2))) : 10;
-    saveQuotaAlertSettings(
-      { low_quota_thresholds_pct: [t1, t2] },
-      "低额度推送阈值已设为 " + t1 + "% / " + t2 + "% 两档",
-    );
+  document.getElementById("btnGotoQuotaAlerts")?.addEventListener("click", () => {
+    document.getElementById("syncDialog")?.close();
+    setQuotaFoldOpen("alerts", true);
+    document.querySelector('.tab-btn[data-tab="quota"]')?.click();
+    setTimeout(() => {
+      const det = document.querySelector('details[data-quota-fold="alerts"]');
+      if (det) {
+        det.open = true;
+        det.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    }, 60);
   });
 
   function renderMcpGuidePrompts() {
@@ -671,16 +652,63 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
   document.getElementById("btnOnbSkipTop")?.addEventListener("click", () => completeOnboarding({ silent: true }));
   document.getElementById("btnOnbFinish")?.addEventListener("click", () => completeOnboarding({ silent: false }));
   document.getElementById("btnReopenOnboarding")?.addEventListener("click", () => openOnboardingWizard(1));
+  // Feedback dialog: user writes a description, preview (redacted,
+  // version/system/recent events) regenerates from it and stays editable.
+  let feedbackPreviewEdited = false;
+  let feedbackRegenTimer = 0;
+  async function regenFeedbackPreview() {
+    const descEl = document.getElementById("feedbackDescInput");
+    const prevEl = document.getElementById("feedbackPreviewInput");
+    if (!prevEl) return;
+    const data = await api("/api/cooperation/feedback/report", {
+      method: "POST",
+      body: JSON.stringify({ description: descEl?.value || "" }),
+    });
+    const report = String(data?.report || "");
+    if (!report) throw new Error("报告为空");
+    prevEl.value = report;
+    feedbackPreviewEdited = false;
+  }
   document.getElementById("btnFeedbackReport")?.addEventListener("click", async () => {
+    const dlg = document.getElementById("feedbackDialog");
+    if (!dlg) return;
     try {
-      const data = await api("/api/cooperation/feedback/report");
-      const report = String(data?.report || "");
-      if (!report) throw new Error("报告为空");
-      if (!window.confirm("将生成一份已脱敏的问题报告（版本/系统/最近事件）并复制到剪贴板，确认？" + String.fromCharCode(10,10) + report.slice(0, 600))) return;
-      await navigator.clipboard.writeText(report);
-      toast("✓ 问题报告已复制，可粘贴到 GitHub Issue");
+      await regenFeedbackPreview();
+      if (!dlg.open) dlg.showModal();
+      document.getElementById("feedbackDescInput")?.focus();
     } catch (err) {
       toast("生成报告失败：" + (err?.message || err));
+    }
+  });
+  document.getElementById("feedbackDescInput")?.addEventListener("input", () => {
+    if (feedbackPreviewEdited) return;
+    if (feedbackRegenTimer) clearTimeout(feedbackRegenTimer);
+    feedbackRegenTimer = setTimeout(() => {
+      regenFeedbackPreview().catch(() => {});
+    }, 350);
+  });
+  document.getElementById("feedbackPreviewInput")?.addEventListener("input", () => {
+    feedbackPreviewEdited = true;
+  });
+  document.getElementById("btnFeedbackRegen")?.addEventListener("click", async () => {
+    try {
+      await regenFeedbackPreview();
+      toast("预览已按当前描述重新生成");
+    } catch (err) {
+      toast("生成报告失败：" + (err?.message || err));
+    }
+  });
+  document.getElementById("btnFeedbackCopy")?.addEventListener("click", async () => {
+    const text = document.getElementById("feedbackPreviewInput")?.value || "";
+    if (!text.trim()) {
+      toast("报告为空，先填写问题描述");
+      return;
+    }
+    try {
+      await copyText(text);
+      toast("✓ 问题报告已复制，可粘贴到 GitHub Issue");
+    } catch (err) {
+      toast("复制失败：" + (err?.message || err));
     }
   });
 
@@ -1020,6 +1048,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
   }
 
   const QUOTA_FOLD_KEY = "gemini_cooperation_quota_folds_v1";
+  // Signature of the stale-channel set the user manually collapsed;
+  // a different stale set re-expands the health strip automatically.
+  let healthStaleDismissedSig = "";
   function readQuotaFoldMap() {
     try { return JSON.parse(localStorage.getItem(QUOTA_FOLD_KEY) || "{}") || {}; } catch { return {}; }
   }
@@ -1149,22 +1180,44 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       const d = new Date(iso);
       return Number.isNaN(d.getTime()) ? "时间未知" : d.toLocaleString([], { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
     };
+    // Collapsed to a one-line status by default; auto-expands only when
+    // a channel is stale/expired (or the user opens it manually).
+    const staleChannels = healthChannels.filter((ch) => ch.stale);
+    const healthStaleSig = staleChannels.map((ch) => ch.channel).join(",");
+    const healthOpen = staleChannels.length
+      ? healthStaleDismissedSig !== healthStaleSig
+      : getQuotaFoldOpen("health", false);
+    const latestSyncIso = healthChannels
+      .map((ch) => ch.last_synced_at)
+      .filter(Boolean)
+      .sort()
+      .pop() || "";
+    const healthSummaryText = staleChannels.length
+      ? (staleChannels.length + " 个通道可能已过期：" + staleChannels.map((ch) => ch.label_text || ch.channel).join("、"))
+      : ("全部已同步" + (latestSyncIso ? (" · 最近同步 " + fmtSyncTime(latestSyncIso)) : ""));
     const healthHtml = healthChannels.length
-      ? '<div class="quota-card" style="display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;">' +
-          '<span class="quota-card-title" style="font-size:12.5px;">额度同步健康</span>' +
-          healthChannels.map((ch) => {
-            const dotCls = ch.stale ? "warn" : "ok";
-            const statusText = ch.stale ? (ch.label || "数据可能已过期") : "已同步";
-            return '<span class="card-meta" title="' + esc(ch.hint || "") + '">' +
-              '<span class="ink-dot ' + dotCls + '"></span>' +
-              esc(ch.label_text || ch.channel) + ' · 最近同步 ' + esc(fmtSyncTime(ch.last_synced_at)) +
-              ' · <strong style="' + (ch.stale ? "color:var(--warn,#d97706);" : "") + '">' + esc(statusText) + '</strong>' +
-              (ch.stale
-                ? ' <button class="btn xs" type="button" data-quota-doctor="' + esc(ch.hint || "") + '" style="padding:1px 7px;font-size:11px;">一键排查</button>'
-                : '') +
-            '</span>';
-          }).join("") +
-        '</div>'
+      ? '<details class="quota-health-fold' + (staleChannels.length ? " is-stale" : "") + '" data-health-sig="' + esc(healthStaleSig) + '"' + (healthOpen ? " open" : "") + '>' +
+          '<summary class="quota-health-summary">' +
+            '<span class="ink-dot ' + (staleChannels.length ? "warn" : "ok") + '"></span>' +
+            '<span class="quota-health-title">额度同步健康</span>' +
+            '<span class="card-meta' + (staleChannels.length ? " quota-health-stale-text" : "") + '">' + esc(healthSummaryText) + '</span>' +
+            '<span class="fold-caret" aria-hidden="true">▸</span>' +
+          '</summary>' +
+          '<div class="quota-health-body">' +
+            healthChannels.map((ch) => {
+              const dotCls = ch.stale ? "warn" : "ok";
+              const statusText = ch.stale ? (ch.label || "数据可能已过期") : "已同步";
+              return '<span class="card-meta" title="' + esc(ch.hint || "") + '">' +
+                '<span class="ink-dot ' + dotCls + '"></span>' +
+                esc(ch.label_text || ch.channel) + ' · 最近同步 ' + esc(fmtSyncTime(ch.last_synced_at)) +
+                ' · <strong style="' + (ch.stale ? "color:var(--warn,#d97706);" : "") + '">' + esc(statusText) + '</strong>' +
+                (ch.stale
+                  ? ' <button class="btn xs" type="button" data-quota-doctor="' + esc(ch.hint || "") + '" style="padding:1px 7px;font-size:11px;">一键排查</button>'
+                  : '') +
+              '</span>';
+            }).join("") +
+          '</div>' +
+        '</details>'
       : "";
 
     // 1.5 Collapsible Multi-Account Comparison Bar
@@ -1772,6 +1825,18 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       };
     });
 
+    const healthFold = root.querySelector(".quota-health-fold");
+    if (healthFold) {
+      healthFold.addEventListener("toggle", () => {
+        const sig = healthFold.dataset.healthSig || "";
+        if (sig) {
+          if (!healthFold.open) healthStaleDismissedSig = sig;
+        } else {
+          setQuotaFoldOpen("health", healthFold.open);
+        }
+      });
+    }
+
     root.querySelectorAll("details[data-quota-fold]").forEach((det) => {
       det.addEventListener("toggle", () => {
         if (det.dataset.quotaFold) setQuotaFoldOpen(det.dataset.quotaFold, det.open);
@@ -2281,21 +2346,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       };
     }
 
-    const openNotifyBtn = document.getElementById("btnOpenQuotaNotify") || document.getElementById("btnOpenQuotaNotifyInSettings");
-    if (openNotifyBtn) {
-      openNotifyBtn.onclick = () => {
-        document.getElementById("syncDialog")?.close?.();
-        const dlg = document.getElementById("quotaNotifyDialog");
-        if (!dlg) return;
-        const cfg = latestQuotaData?.quota_config || data.quota_config || {};
-        const notifyChk = document.getElementById("qcfNotifyEnabled");
-        const thInp = document.getElementById("qcfNotifyThreshold");
-        if (notifyChk) notifyChk.checked = cfg.notify?.enabled !== false;
-        if (thInp) thInp.value = String(cfg.notify?.threshold_pct ?? 20);
-        dlg.showModal();
-      };
-    }
-
     const syncGcpBtn = document.getElementById("btnSyncGcpCredits");
     if (syncGcpBtn) {
       syncGcpBtn.onclick = async () => {
@@ -2572,44 +2622,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         toast("GCP 赠金预算已保存");
       } catch (err) {
         toast("保存预算失败：" + err.message);
-      }
-    };
-  }
-
-  const quotaNotifyForm = document.getElementById("quotaNotifyForm");
-  if (quotaNotifyForm) {
-    quotaNotifyForm.onsubmit = async (e) => {
-      e.preventDefault();
-      const low_quota_notify_enabled = Boolean(document.getElementById("qcfNotifyEnabled")?.checked);
-      const low_quota_threshold_pct = Number(document.getElementById("qcfNotifyThreshold")?.value || 20);
-      try {
-        const res = await api("/api/cooperation/quota/config", {
-          method: "POST",
-          body: JSON.stringify({ low_quota_notify_enabled, low_quota_threshold_pct }),
-        });
-        document.getElementById("quotaNotifyDialog")?.close();
-        if (res?.quota) {
-          latestQuotaData = res.quota;
-          renderQuotaDashboard(res.quota);
-        }
-        toast("低额度提醒设置已保存");
-      } catch (err) {
-        toast("保存提醒设置失败：" + err.message);
-      }
-    };
-  }
-
-  const btnTestLowNotify = document.getElementById("btnTestLowQuotaNotify");
-  if (btnTestLowNotify) {
-    btnTestLowNotify.onclick = () => {
-      if (window.webkit?.messageHandlers?.notifyLowQuota) {
-        window.webkit.messageHandlers.notifyLowQuota.postMessage({
-          title: "Gemini Cooperation 低额度测试提醒",
-          body: "系统通知链路正常：当任一模型池剩余额度低于阈值时会自动推送提醒。",
-        });
-        toast("已发送测试系统通知");
-      } else {
-        toast("请在原生 Gemini Cooperation 浮窗中测试系统通知");
       }
     };
   }
