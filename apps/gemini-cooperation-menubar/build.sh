@@ -249,6 +249,13 @@ fi
 
 SWIFT_SOURCES=(
   "${APP_SRC_DIR}/main.swift"
+  "${APP_SRC_DIR}/updater_shell.swift"
+  "${APP_SRC_DIR}/menubar.swift"
+  "${APP_SRC_DIR}/engine_process.swift"
+  "${APP_SRC_DIR}/bridge.swift"
+  "${APP_SRC_DIR}/gemini_ax.swift"
+  "${APP_SRC_DIR}/gemini_quota.swift"
+  "${APP_SRC_DIR}/gemini_paste.swift"
   "${APP_SRC_DIR}/hot_update_verifier.swift"
   "${APP_SRC_DIR}/ui_shell.swift"
   "${APP_SRC_DIR}/web_delegates.swift"

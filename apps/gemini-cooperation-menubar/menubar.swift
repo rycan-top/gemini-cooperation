@@ -1,0 +1,882 @@
+import ApplicationServices
+import Carbon
+import Cocoa
+import CryptoKit
+import ServiceManagement
+import UserNotifications
+import WebKit
+#if SPARKLE_ENABLED
+import Sparkle
+#endif
+
+// Menu bar, floating panel, hotkeys, notifications, reply monitor.
+// Split from main.swift (pure move; private -> internal for cross-file access).
+
+extension AppDelegate {
+    func setupNotifications() {
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        // Only auto-prompt system notifications once onboarding is completed; first launch uses the Onboarding wizard.
+        if UserDefaults.standard.bool(forKey: "onboardingPromptedOnce") {
+            center.getNotificationSettings { settings in
+                if settings.authorizationStatus == .notDetermined {
+                    center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+                }
+            }
+        }
+    }
+
+    func setupMainMenu() {
+        let mainMenu = NSMenu()
+
+        let appMenuItem = NSMenuItem()
+        let appMenu = NSMenu()
+        let aboutItem = NSMenuItem(title: "关于 Gemini Cooperation", action: #selector(showAboutPanel), keyEquivalent: "")
+        aboutItem.target = self
+        appMenu.addItem(aboutItem)
+        let updateItem = NSMenuItem(title: "检查更新…", action: #selector(checkForUpdatesAction), keyEquivalent: "")
+        updateItem.target = self
+        appMenu.addItem(updateItem)
+        let onbItem = NSMenuItem(title: "首次启动向导…", action: #selector(openOnboardingWizardAction), keyEquivalent: "")
+        onbItem.target = self
+        appMenu.addItem(onbItem)
+        appMenu.addItem(NSMenuItem.separator())
+        let toggleWinItem = NSMenuItem(title: "显示 / 隐藏主窗口", action: #selector(togglePanel), keyEquivalent: "")
+        toggleWinItem.target = self
+        appMenu.addItem(toggleWinItem)
+        appMenu.addItem(NSMenuItem.separator())
+        appMenu.addItem(withTitle: "退出 Gemini Cooperation", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: "编辑")
+        editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
+        let redoItem = NSMenuItem(title: "重做", action: Selector(("redo:")), keyEquivalent: "Z")
+        redoItem.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(redoItem)
+        editMenu.addItem(NSMenuItem.separator())
+        editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+
+        let windowMenuItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "窗口")
+        windowMenu.addItem(withTitle: "隐藏窗口", action: #selector(togglePanel), keyEquivalent: "w")
+        windowMenuItem.submenu = windowMenu
+        mainMenu.addItem(windowMenuItem)
+
+        NSApp.mainMenu = mainMenu
+    }
+
+    func setupMenuBar() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let button = statusItem.button {
+            if let img = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Gemini Cooperation") {
+                img.isTemplate = true
+                button.image = img
+            } else {
+                button.title = "✦"
+            }
+            button.target = self
+            button.action = #selector(statusItemClicked(_:))
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        }
+
+        pinMenuItem = NSMenuItem(title: "窗口始终置顶", action: #selector(togglePinOnTop), keyEquivalent: "")
+        pinMenuItem.target = self
+        pinMenuItem.state = isPinnedOnTop ? .on : .off
+
+        notifyMenuItem = NSMenuItem(title: "回复完成时系统通知", action: #selector(toggleReplyNotify), keyEquivalent: "")
+        notifyMenuItem.target = self
+        notifyMenuItem.state = replyNotifyEnabled ? .on : .off
+
+        dockMenuItem = NSMenuItem(title: "在 Dock 中显示图标", action: #selector(toggleDockIcon), keyEquivalent: "")
+        dockMenuItem.target = self
+        dockMenuItem.state = showDockIcon ? .on : .off
+
+        launchAtLoginMenuItem = NSMenuItem(title: "开机自动启动", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
+        launchAtLoginMenuItem.target = self
+        launchAtLoginMenuItem.state = isLaunchAtLoginEnabled() ? .on : .off
+    }
+
+    func buildContextMenu() -> NSMenu {
+        let menu = NSMenu()
+
+        let statusInfoItem = NSMenuItem(title: "● \(serverStatusText)", action: nil, keyEquivalent: "")
+        statusInfoItem.isEnabled = false
+        menu.addItem(statusInfoItem)
+        menu.addItem(NSMenuItem.separator())
+
+        let toggleItem = NSMenuItem(title: "显示 / 隐藏浮窗 (⌘⇧G)", action: #selector(togglePanel), keyEquivalent: "")
+        toggleItem.target = self
+        menu.addItem(toggleItem)
+
+        let quoteItem = NSMenuItem(title: "引用选中文本追问 (⌘⇧R)", action: #selector(quoteSelectionToCooperation), keyEquivalent: "")
+        quoteItem.target = self
+        menu.addItem(quoteItem)
+
+        let errItem = NSMenuItem(title: "报错一键送修 (⌘⇧E)", action: #selector(captureErrorToCooperation), keyEquivalent: "")
+        errItem.target = self
+        menu.addItem(errItem)
+
+        let shotItem = NSMenuItem(title: "区域截图提问 (⌘⇧S)", action: #selector(captureRegionScreenshotToCooperation), keyEquivalent: "")
+        shotItem.target = self
+        menu.addItem(shotItem)
+
+        menu.addItem(NSMenuItem.separator())
+        menu.addItem(pinMenuItem)
+        menu.addItem(notifyMenuItem)
+        dockMenuItem.state = showDockIcon ? .on : .off
+        menu.addItem(dockMenuItem)
+        launchAtLoginMenuItem.state = isLaunchAtLoginEnabled() ? .on : .off
+        menu.addItem(launchAtLoginMenuItem)
+
+        // Server runtime mode submenu
+        let modeMenuItem = NSMenuItem(title: "协作引擎运行模式", action: nil, keyEquivalent: "")
+        let modeSubmenu = NSMenu()
+        let coopOnlyItem = NSMenuItem(title: "纯协作模式（仅本机 :3848）", action: #selector(selectCooperationOnlyMode), keyEquivalent: "")
+        coopOnlyItem.target = self
+        coopOnlyItem.state = (serverMode == "cooperation") ? .on : .off
+        modeSubmenu.addItem(coopOnlyItem)
+
+        let mcpModeItem = NSMenuItem(title: "完整协作 + Mac MCP（:3847 + :3848）", action: #selector(selectMcpMode), keyEquivalent: "")
+        mcpModeItem.target = self
+        mcpModeItem.state = (serverMode == "mcp") ? .on : .off
+        modeSubmenu.addItem(mcpModeItem)
+
+        if hasEmbeddedServerRuntime() {
+            modeSubmenu.addItem(NSMenuItem.separator())
+            let restartSrvItem = NSMenuItem(title: "重启内置协作引擎", action: #selector(restartEmbeddedServerAction), keyEquivalent: "")
+            restartSrvItem.target = self
+            modeSubmenu.addItem(restartSrvItem)
+        }
+        modeMenuItem.submenu = modeSubmenu
+        menu.addItem(modeMenuItem)
+
+        menu.addItem(NSMenuItem.separator())
+
+        let reloadItem = NSMenuItem(title: "刷新页面", action: #selector(reloadWebView), keyEquivalent: "r")
+        reloadItem.target = self
+        menu.addItem(reloadItem)
+
+        let openBrowserItem = NSMenuItem(title: "在默认浏览器打开", action: #selector(openInBrowser), keyEquivalent: "")
+        openBrowserItem.target = self
+        menu.addItem(openBrowserItem)
+
+        let openDataItem = NSMenuItem(title: "打开数据与配置目录 (~/.gemini-cooperation)", action: #selector(openDataDirectory), keyEquivalent: "")
+        openDataItem.target = self
+        menu.addItem(openDataItem)
+
+        let openLogItem = NSMenuItem(title: "查看内置服务日志", action: #selector(openServerLogFile), keyEquivalent: "")
+        openLogItem.target = self
+        menu.addItem(openLogItem)
+
+        let axItem = NSMenuItem(title: "辅助功能权限设置...", action: #selector(openAccessibilitySettings), keyEquivalent: "")
+        axItem.target = self
+        menu.addItem(axItem)
+
+        let onbMenuItem = NSMenuItem(title: "首次启动向导…", action: #selector(openOnboardingWizardAction), keyEquivalent: "")
+        onbMenuItem.target = self
+        menu.addItem(onbMenuItem)
+
+        let checkUpdItem = NSMenuItem(title: "检查更新…", action: #selector(checkForUpdatesAction), keyEquivalent: "")
+        checkUpdItem.target = self
+        menu.addItem(checkUpdItem)
+
+        menu.addItem(NSMenuItem.separator())
+
+        let aboutMenuItem = NSMenuItem(title: "关于 Gemini Cooperation", action: #selector(showAboutPanel), keyEquivalent: "")
+        aboutMenuItem.target = self
+        menu.addItem(aboutMenuItem)
+
+        let quitItem = NSMenuItem(title: "退出 Gemini Cooperation", action: #selector(quitApp), keyEquivalent: "q")
+        quitItem.target = self
+        menu.addItem(quitItem)
+        return menu
+    }
+
+    func computeDefaultPanelFrame() -> NSRect {
+        let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let minW: CGFloat = 640
+        let minH: CGFloat = 560
+        let maxW: CGFloat = max(minW, screenFrame.width - 32)
+        let maxH: CGFloat = max(minH, screenFrame.height - 32)
+
+        var targetW: CGFloat = min(920, max(680, round(screenFrame.width * 0.62)))
+        var targetH: CGFloat = min(820, max(640, round(screenFrame.height * 0.82)))
+
+        if AXIsProcessTrusted(),
+           let geminiApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.GeminiMacOS").first {
+            let appEl = AXUIElementCreateApplication(geminiApp.processIdentifier)
+            let (focused, all) = getGeminiWindows(appEl)
+            if let win = focused ?? all.first, let gFrame = axFrame(win),
+               gFrame.width >= 500, gFrame.height >= 450 {
+                // Slightly smaller (~94%) than Gemini.app's window, while guaranteeing single-row header width
+                targetW = round(gFrame.width * 0.94)
+                targetH = round(gFrame.height * 0.94)
+            }
+        }
+
+        let panelWidth = min(maxW, max(minW, targetW))
+        let panelHeight = min(maxH, max(minH, targetH))
+        let originX = screenFrame.maxX - panelWidth - 16
+        let originY = screenFrame.maxY - panelHeight - 16
+        return NSRect(x: originX, y: originY, width: panelWidth, height: panelHeight)
+    }
+
+    func applyWindowTheme(_ theme: String, style: String = "song") {
+        guard let panel else { return }
+        let isSong = style != "ink"
+        if theme == "dark" {
+            panel.backgroundColor = isSong
+                ? NSColor(srgbRed: 0.107, green: 0.112, blue: 0.083, alpha: 1.0) // 宋韵玄金暗卷 #1B1C15
+                : NSColor(srgbRed: 0.039, green: 0.039, blue: 0.039, alpha: 1.0) // 玄墨朱砂 #0A0A0A
+            panel.appearance = NSAppearance(named: .darkAqua)
+        } else {
+            panel.backgroundColor = isSong
+                ? NSColor(srgbRed: 0.969, green: 0.961, blue: 0.918, alpha: 1.0) // 宋韵暖米白 #F7F5EA
+                : NSColor(srgbRed: 0.957, green: 0.937, blue: 0.886, alpha: 1.0) // 烟波素宣 #F4EFE2
+            panel.appearance = NSAppearance(named: .aqua)
+        }
+    }
+
+    func setupFloatingPanel() {
+        let initialFrame = computeDefaultPanelFrame()
+
+        let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
+        panel = FloatingPanel(
+            contentRect: initialFrame,
+            styleMask: style,
+            backing: .buffered,
+            defer: false
+        )
+        panel.minSize = NSSize(width: 580, height: 480)
+        panel.title = ""
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
+        panel.titlebarAppearsTransparent = true
+        let initialTheme = UserDefaults.standard.string(forKey: "cooperationWindowTheme") ?? "light"
+        let initialStyle = UserDefaults.standard.string(forKey: "cooperationWindowStyle") ?? "song"
+        applyWindowTheme(initialTheme, style: initialStyle)
+        applyWindowPinBehavior()
+
+        let config = WKWebViewConfiguration()
+        config.preferences.setValue(true, forKey: "developerExtrasEnabled")
+        config.userContentController.add(self, name: "pasteToGemini")
+        config.userContentController.add(self, name: "checkGeminiBusy")
+        config.userContentController.add(self, name: "pickFolder")
+        config.userContentController.add(self, name: "openAccessibilitySettings")
+        config.userContentController.add(self, name: "switchGeminiConversation")
+        config.userContentController.add(self, name: "deleteGeminiConversation")
+        config.userContentController.add(self, name: "syncGeminiAppQuota")
+        config.userContentController.add(self, name: "openGeminiAccountSwitcher")
+        config.userContentController.add(self, name: "notifyLowQuota")
+        config.userContentController.add(self, name: "setReplyNotifyConfig")
+        config.userContentController.add(self, name: "testReplyNotify")
+        config.userContentController.add(self, name: "fetchGeminiMentions")
+        config.userContentController.add(self, name: "registerCooperationToken")
+        config.userContentController.add(self, name: "setWindowTheme")
+        config.userContentController.add(self, name: "getPermissionsStatus")
+        config.userContentController.add(self, name: "requestNotificationPermission")
+        config.userContentController.add(self, name: "openNotificationSettings")
+        config.userContentController.add(self, name: "checkForUpdates")
+        config.userContentController.add(self, name: "applyHotUpdate")
+        config.userContentController.add(self, name: "openExternalUrl")
+        webView = DragInterceptWebView(frame: panel.contentView!.bounds, configuration: config)
+        webView.autoresizingMask = [.width, .height]
+        webView.uiDelegate = self
+        webView.navigationDelegate = self
+        webView.setValue(false, forKey: "drawsBackground")
+        webView.registerForDraggedTypes([.fileURL])
+        webView.onNonImageFilesDropped = { [weak self] paths in
+            guard let self else { return }
+            if let data = try? JSONSerialization.data(withJSONObject: paths),
+               let jsonStr = String(data: data, encoding: .utf8) {
+                let js = "window.__injectDroppedPaths && window.__injectDroppedPaths(\(jsonStr));"
+                DispatchQueue.main.async {
+                    self.webView?.evaluateJavaScript(js, completionHandler: nil)
+                }
+            }
+        }
+
+        panel.contentView?.addSubview(webView)
+        webView.loadHTMLString(renderBootLoadingHTML(subtitle: "正在唤醒本地协作引擎…"), baseURL: nil)
+    }
+
+    // MARK: - Standalone Embedded Server & Native App Lifecycle
+    func isLaunchAtLoginEnabled() -> Bool {
+        if #available(macOS 13.0, *) {
+            return SMAppService.mainApp.status == .enabled
+        }
+        return false
+    }
+
+    @objc func toggleLaunchAtLogin() {
+        if #available(macOS 13.0, *) {
+            do {
+                if SMAppService.mainApp.status == .enabled {
+                    try SMAppService.mainApp.unregister()
+                } else {
+                    try SMAppService.mainApp.register()
+                }
+                launchAtLoginMenuItem?.state = isLaunchAtLoginEnabled() ? .on : .off
+            } catch {
+                let alert = NSAlert()
+                alert.messageText = "开机自启设置提示"
+                alert.informativeText = "请先将 Gemini Cooperation.app 放入 /Applications（应用程序）目录后再开启开机自启。\n\n详情：\(error.localizedDescription)"
+                alert.addButton(withTitle: "好")
+                alert.runModal()
+            }
+        }
+    }
+
+    @objc func toggleDockIcon() {
+        showDockIcon.toggle()
+        UserDefaults.standard.set(showDockIcon, forKey: "showDockIcon")
+        NSApp.setActivationPolicy(showDockIcon ? .regular : .accessory)
+        dockMenuItem?.state = showDockIcon ? .on : .off
+        showPanel()
+    }
+
+    @objc func selectCooperationOnlyMode() {
+        guard serverMode != "cooperation" else { return }
+        serverMode = "cooperation"
+        UserDefaults.standard.set(serverMode, forKey: "cooperationServerMode")
+        restartEmbeddedServerAction()
+    }
+
+    @objc func selectMcpMode() {
+        guard serverMode != "mcp" else { return }
+        serverMode = "mcp"
+        UserDefaults.standard.set(serverMode, forKey: "cooperationServerMode")
+        restartEmbeddedServerAction()
+    }
+
+    @objc func restartEmbeddedServerAction() {
+        serverRestartAttempts = 0
+        serverReadyLoaded = false
+        didFallbackToMainPort = false
+        cooperationURL = makeCooperationURL()
+        webView.loadHTMLString(renderBootLoadingHTML(subtitle: "正在切换并重启协作引擎…"), baseURL: nil)
+        if hasEmbeddedServerRuntime() {
+            startEmbeddedServer()
+            pollUntilServerReady(attemptsRemaining: 55)
+        } else {
+            bootstrapServerAndLoadUI()
+        }
+    }
+
+    @objc func openDataDirectory() {
+        ensureUserDataSetup()
+        NSWorkspace.shared.open(userDataDirectoryURL())
+    }
+
+    @objc func openServerLogFile() {
+        ensureUserDataSetup()
+        let logURL = appServerLogURL()
+        if !FileManager.default.fileExists(atPath: logURL.path) {
+            FileManager.default.createFile(atPath: logURL.path, contents: nil)
+        }
+        NSWorkspace.shared.open(logURL)
+    }
+
+    @objc func showAboutPanel() {
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.orderFrontStandardAboutPanel(options: [
+            .applicationName: "Gemini Cooperation",
+            .credits: NSAttributedString(
+                string: "面向 macOS 的 Gemini 桌面协作面板与本地智能工作台\n支持宋韵工笔 / 水墨双美学主题、多平台额度监控、40+ 全球 AI 热点、提示词与会话归档及可选 Mac MCP 协同。",
+                attributes: [
+                    .font: NSFont.systemFont(ofSize: 11),
+                    .foregroundColor: NSColor.secondaryLabelColor
+                ]
+            )
+        ])
+    }
+
+    // Register global hotkeys:
+    // 1) Command + Shift + G -> Toggle Cooperation floating panel
+    // 2) Command + Shift + R -> Quote current selection into Cooperation input
+    func registerGlobalHotKeys() {
+        var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        let selfPtr = Unmanaged.passUnretained(self).toOpaque()
+        InstallEventHandler(
+            GetApplicationEventTarget(),
+            { _, event, userData -> OSStatus in
+                guard let userData, let event else { return noErr }
+                var hkID = EventHotKeyID()
+                let status = GetEventParameter(
+                    event,
+                    EventParamName(kEventParamDirectObject),
+                    EventParamType(typeEventHotKeyID),
+                    nil,
+                    MemoryLayout<EventHotKeyID>.size,
+                    nil,
+                    &hkID
+                )
+                let delegate = Unmanaged<AppDelegate>.fromOpaque(userData).takeUnretainedValue()
+                let id = (status == noErr) ? hkID.id : 1
+                DispatchQueue.main.async {
+                    if id == 2 {
+                        delegate.quoteSelectionToCooperation()
+                    } else if id == 3 {
+                        delegate.captureErrorToCooperation()
+                    } else if id == 4 {
+                        delegate.captureRegionScreenshotToCooperation()
+                    } else {
+                        delegate.togglePanel()
+                    }
+                }
+                return noErr
+            },
+            1,
+            &eventType,
+            selfPtr,
+            nil
+        )
+
+        let modifiers = UInt32(cmdKey | shiftKey)
+        let toggleID = EventHotKeyID(signature: OSType(0x47434D50), id: 1) // 'GCMP'
+        RegisterEventHotKey(UInt32(kVK_ANSI_G), modifiers, toggleID, GetApplicationEventTarget(), 0, &hotKeyToggleRef)
+
+        let quoteID = EventHotKeyID(signature: OSType(0x47434D50), id: 2)
+        RegisterEventHotKey(UInt32(kVK_ANSI_R), modifiers, quoteID, GetApplicationEventTarget(), 0, &hotKeyQuoteRef)
+
+        let errorID = EventHotKeyID(signature: OSType(0x47434D50), id: 3)
+        RegisterEventHotKey(UInt32(kVK_ANSI_E), modifiers, errorID, GetApplicationEventTarget(), 0, &hotKeyErrorRef)
+
+        let shotID = EventHotKeyID(signature: OSType(0x47434D50), id: 4)
+        RegisterEventHotKey(UInt32(kVK_ANSI_S), modifiers, shotID, GetApplicationEventTarget(), 0, &hotKeyShotRef)
+    }
+
+    @objc func captureErrorToCooperation() {
+        let pb = NSPasteboard.general
+        let savedClipboard = snapshotPasteboard(pb)
+        let trusted = AXIsProcessTrusted()
+
+        if trusted {
+            postKeyPress(keyCode: CGKeyCode(kVK_ANSI_C), flags: .maskCommand)
+        }
+
+        let delay: TimeInterval = trusted ? 0.18 : 0.02
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            let rawText = pb.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            // Restore original clipboard cleanly after grabbing selection
+            if trusted && !savedClipboard.isEmpty {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                    self.restorePasteboard(pb, snapshot: savedClipboard)
+                }
+            }
+            self.showPanel()
+            guard !rawText.isEmpty else { return }
+            if let data = try? JSONSerialization.data(withJSONObject: ["text": rawText]),
+               let jsonStr = String(data: data, encoding: .utf8) {
+                let js = "window.__injectErrorToQueue && window.__injectErrorToQueue(\(jsonStr).text);"
+                self.webView?.evaluateJavaScript(js, completionHandler: nil)
+            }
+        }
+    }
+
+    @objc func captureRegionScreenshotToCooperation() {
+        let tmpFile = NSTemporaryDirectory() + "gemini-cooperation-shot-\(Int(Date().timeIntervalSince1970)).png"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            proc.arguments = ["-i", "-x", tmpFile]
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+            } catch {
+                return
+            }
+            guard proc.terminationStatus == 0,
+                  let imgData = try? Data(contentsOf: URL(fileURLWithPath: tmpFile)),
+                  !imgData.isEmpty else {
+                try? FileManager.default.removeItem(atPath: tmpFile)
+                return
+            }
+            try? FileManager.default.removeItem(atPath: tmpFile)
+            let b64 = imgData.base64EncodedString()
+            let fileName = "region-\(Int(Date().timeIntervalSince1970) % 100000).png"
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.showPanel()
+                if let data = try? JSONSerialization.data(withJSONObject: ["b64": b64, "name": fileName]),
+                   let jsonStr = String(data: data, encoding: .utf8) {
+                    let js = "window.__injectScreenshotBase64 && window.__injectScreenshotBase64(\(jsonStr).b64, \(jsonStr).name);"
+                    self.webView?.evaluateJavaScript(js, completionHandler: nil)
+                }
+            }
+        }
+    }
+
+    @objc func quoteSelectionToCooperation() {
+        let pb = NSPasteboard.general
+        let prevChangeCount = pb.changeCount
+        let trusted = AXIsProcessTrusted()
+
+        if trusted {
+            postKeyPress(keyCode: CGKeyCode(kVK_ANSI_C), flags: .maskCommand)
+        }
+
+        let delay: TimeInterval = trusted ? 0.16 : 0.02
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            let rawText = pb.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let copiedFresh = pb.changeCount != prevChangeCount
+            self.logPaste("quoteSelection trusted=\(trusted) copiedFresh=\(copiedFresh) len=\(rawText.count)")
+            guard !rawText.isEmpty else {
+                self.showPanel()
+                return
+            }
+            let quotedLines = rawText
+                .components(separatedBy: .newlines)
+                .map { "> \($0)" }
+                .joined(separator: "\n") + "\n\n"
+
+            self.showPanel()
+            if let data = try? JSONSerialization.data(withJSONObject: ["text": quotedLines]),
+               let jsonStr = String(data: data, encoding: .utf8) {
+                let js = "window.__injectQuoteToQueue && window.__injectQuoteToQueue(\(jsonStr).text);"
+                self.webView?.evaluateJavaScript(js, completionHandler: nil)
+            }
+        }
+    }
+
+    @objc func toggleReplyNotify() {
+        replyNotifyEnabled.toggle()
+        UserDefaults.standard.set(replyNotifyEnabled, forKey: "replyNotifyEnabled")
+        notifyMenuItem.state = replyNotifyEnabled ? .on : .off
+    }
+
+    func startReplyCompletionMonitor() {
+        monitorTimer?.invalidate()
+        // Pre-warm sidebar AX button cache once shortly after launch so first click is ~2ms
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.0) { [weak self] in
+            guard let self, AXIsProcessTrusted(),
+                  let geminiApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.GeminiMacOS").first else { return }
+            let appEl = AXUIElementCreateApplication(geminiApp.processIdentifier)
+            let (focused, all) = self.getGeminiWindows(appEl)
+            if let win = focused ?? all.first {
+                _ = self.collectVisibleSidebarConversationButtons(win)
+            }
+        }
+        monitorTimer = Timer.scheduledTimer(withTimeInterval: 6.0, repeats: true) { [weak self] _ in
+            self?.pollGeminiReplyCompletion()
+        }
+        quotaPassiveTimer?.invalidate()
+        quotaPassiveTimer = Timer.scheduledTimer(withTimeInterval: 30.0, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.monitorQueue.async {
+                self.maybePassiveReadGeminiQuota()
+            }
+        }
+    }
+
+    func pollGeminiReplyCompletion() {
+        guard replyNotifyEnabled, !isPollingBusy else { return }
+        sidebarCacheLock.lock()
+        let userBusy = activeUserActionCount > 0
+        sidebarCacheLock.unlock()
+        if userBusy { return }
+        // No need to poll for reply-complete desktop notification while Gemini.app is already frontmost
+        if !wasGeminiBusy && NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.google.GeminiMacOS" {
+            return
+        }
+        isPollingBusy = true
+        monitorQueue.async { [weak self] in
+            guard let self else { return }
+            defer { self.isPollingBusy = false }
+            let fast = self.fastFocusedWindowBusyCheck()
+            let running = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.GeminiMacOS").first != nil
+            let busy = fast.busy
+            let title = fast.sessionTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            if !running {
+                self.wasGeminiBusy = false
+                self.consecutiveIdleChecks = 0
+                return
+            }
+
+            if busy {
+                self.wasGeminiBusy = true
+                self.consecutiveIdleChecks = 0
+                if !title.isEmpty {
+                    self.lastBusySessionTitle = title
+                }
+                return
+            }
+
+            if self.wasGeminiBusy {
+                self.consecutiveIdleChecks += 1
+                if self.consecutiveIdleChecks >= 1 {
+                    let finishedTitle = self.lastBusySessionTitle.isEmpty ? "当前会话" : self.lastBusySessionTitle
+                    self.wasGeminiBusy = false
+                    self.consecutiveIdleChecks = 0
+                    self.pendingQuotaRefreshAfterReply = true
+                    DispatchQueue.main.async {
+                        let frontId = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
+                        if !self.replyNotifySkipFrontmost || frontId != "com.google.GeminiMacOS" {
+                            self.postReplyCompleteNotification(sessionTitle: finishedTitle)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func activateGeminiApp() {
+        let geminiBundleId = "com.google.GeminiMacOS"
+        if let geminiApp = NSRunningApplication.runningApplications(withBundleIdentifier: geminiBundleId).first {
+            if #available(macOS 14.0, *) {
+                NSApp.yieldActivation(to: geminiApp)
+                geminiApp.activate()
+            } else {
+                geminiApp.activate(options: [.activateIgnoringOtherApps])
+            }
+        } else {
+            let openCfg = NSWorkspace.OpenConfiguration()
+            openCfg.activates = true
+            NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: "/Applications/Gemini.app"), configuration: openCfg, completionHandler: nil)
+        }
+    }
+
+    @objc func hudBannerClicked() {
+        let action = hudBannerAction
+        dismissAppIconBanner()
+        action?()
+    }
+
+    func dismissAppIconBanner() {
+        hudBannerTimer?.invalidate()
+        hudBannerTimer = nil
+        hudBannerPanel?.orderOut(nil)
+        hudBannerPanel = nil
+        hudBannerAction = nil
+    }
+
+    /// Native macOS floating notification banner using our own App Icon (never falls back to Script Editor white scroll icon).
+    func showAppIconBanner(title: String, body: String, onClick: @escaping () -> Void) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.dismissAppIconBanner()
+            let width: CGFloat = 340
+            let height: CGFloat = 76
+            let screen = NSScreen.main ?? NSScreen.screens.first
+            let vf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+            let frame = NSRect(x: vf.maxX - width - 16, y: vf.maxY - height - 16, width: width, height: height)
+
+            let banner = NSPanel(
+                contentRect: frame,
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered,
+                defer: false
+            )
+            banner.level = .statusBar
+            banner.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle]
+            banner.isOpaque = false
+            banner.backgroundColor = .clear
+            banner.hasShadow = true
+
+            let effectView = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+            effectView.material = .hudWindow
+            effectView.state = .active
+            effectView.wantsLayer = true
+            effectView.layer?.cornerRadius = 14
+            effectView.layer?.masksToBounds = true
+            effectView.layer?.borderWidth = 0.8
+            effectView.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.35).cgColor
+
+            let iconView = NSImageView(frame: NSRect(x: 14, y: 16, width: 44, height: 44))
+            iconView.image = NSApp.applicationIconImage
+            iconView.imageScaling = .scaleProportionallyUpOrDown
+            effectView.addSubview(iconView)
+
+            let titleField = NSTextField(labelWithString: title)
+            titleField.frame = NSRect(x: 68, y: 42, width: width - 82, height: 20)
+            titleField.font = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
+            titleField.lineBreakMode = .byTruncatingTail
+            effectView.addSubview(titleField)
+
+            let bodyField = NSTextField(labelWithString: body)
+            bodyField.frame = NSRect(x: 68, y: 14, width: width - 82, height: 26)
+            bodyField.font = NSFont.systemFont(ofSize: 12, weight: .regular)
+            bodyField.textColor = .secondaryLabelColor
+            bodyField.lineBreakMode = .byTruncatingTail
+            bodyField.maximumNumberOfLines = 2
+            effectView.addSubview(bodyField)
+
+            let clickBtn = NSButton(frame: NSRect(x: 0, y: 0, width: width, height: height))
+            clickBtn.title = ""
+            clickBtn.isBordered = false
+            clickBtn.isTransparent = true
+            clickBtn.target = self
+            clickBtn.action = #selector(self.hudBannerClicked)
+            effectView.addSubview(clickBtn)
+
+            banner.contentView = effectView
+            banner.alphaValue = 0
+            banner.orderFrontRegardless()
+            self.hudBannerPanel = banner
+            self.hudBannerAction = onClick
+
+            NSSound(named: NSSound.Name("Glass"))?.play()
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.18
+                banner.animator().alphaValue = 1.0
+            }
+            self.hudBannerTimer = Timer.scheduledTimer(withTimeInterval: 4.5, repeats: false) { [weak self] _ in
+                self?.dismissAppIconBanner()
+            }
+        }
+    }
+
+    func postReplyCompleteNotification(sessionTitle: String) {
+        let safeBody = "会话「\(sessionTitle)」已生成完毕，点击返回查看"
+        let center = UNUserNotificationCenter.current()
+        center.getNotificationSettings { [weak self] settings in
+            guard let self else { return }
+            let canUseUN = settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
+            if canUseUN {
+                let content = UNMutableNotificationContent()
+                content.title = "Gemini 回复已完成"
+                content.body = safeBody
+                content.sound = .default
+                let req = UNNotificationRequest(identifier: "gemini_reply_\(UUID().uuidString)", content: content, trigger: nil)
+                center.add(req, withCompletionHandler: nil)
+            } else {
+                // Use our own native App-Icon floating banner instead of osascript (Script Editor scroll icon)
+                self.showAppIconBanner(title: "Gemini 回复已完成", body: safeBody) { [weak self] in
+                    self?.activateGeminiApp()
+                }
+            }
+            self.logPaste("replyCompleteNotify session=\(sessionTitle) unAuthorized=\(canUseUN)")
+        }
+    }
+
+    func postLowQuotaNotification(title: String, body: String) {
+        let safeTitle = title.isEmpty ? "额度预警" : title
+        let safeBody = body.isEmpty ? "检测到有模型额度低于预警阈值，请及时切换池或账号。" : body
+        let center = UNUserNotificationCenter.current()
+        center.getNotificationSettings { [weak self] settings in
+            guard let self else { return }
+            let canUseUN = settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
+            if canUseUN {
+                let content = UNMutableNotificationContent()
+                content.title = safeTitle
+                content.body = safeBody
+                content.sound = .default
+                let req = UNNotificationRequest(identifier: "quota_alert_\(UUID().uuidString)", content: content, trigger: nil)
+                center.add(req, withCompletionHandler: nil)
+            } else {
+                self.showAppIconBanner(title: safeTitle, body: safeBody) { [weak self] in
+                    self?.showPanel()
+                }
+            }
+            self.logPaste("lowQuotaNotify title=\(safeTitle) unAuthorized=\(canUseUN)")
+        }
+    }
+
+    // MARK: - UNUserNotificationCenterDelegate
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        if #available(macOS 11.0, *) {
+            completionHandler([.banner, .sound])
+        } else {
+            completionHandler([.alert, .sound])
+        }
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
+        let id = response.notification.request.identifier
+        DispatchQueue.main.async { [weak self] in
+            if id.hasPrefix("quota_alert_") {
+                self?.showPanel()
+            } else {
+                self?.activateGeminiApp()
+            }
+        }
+        completionHandler()
+    }
+
+    @objc func statusItemClicked(_ sender: NSStatusBarButton) {
+        if let event = NSApp.currentEvent, event.type == .rightMouseUp {
+            statusItem.menu = buildContextMenu()
+            statusItem.button?.performClick(nil)
+            statusItem.menu = nil
+        } else {
+            togglePanel()
+        }
+    }
+
+    @objc func togglePanel() {
+        if panel.isVisible && panel.isKeyWindow {
+            panel.orderOut(nil)
+        } else if panel.isVisible {
+            NSApp.activate(ignoringOtherApps: true)
+            panel.makeKeyAndOrderFront(nil)
+        } else {
+            showPanel()
+        }
+    }
+
+    func showPanel() {
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+    }
+
+    func applyWindowPinBehavior() {
+        panel.isFloatingPanel = isPinnedOnTop
+        panel.level = isPinnedOnTop ? .floating : .normal
+        panel.collectionBehavior = isPinnedOnTop
+            ? [.canJoinAllSpaces, .fullScreenAuxiliary]
+            : [.moveToActiveSpace]
+        pinMenuItem?.state = isPinnedOnTop ? .on : .off
+    }
+
+    @objc func togglePinOnTop() {
+        isPinnedOnTop.toggle()
+        UserDefaults.standard.set(isPinnedOnTop, forKey: "isPinnedOnTop")
+        applyWindowPinBehavior()
+    }
+
+    @objc func reloadWebView() {
+        didFallbackToMainPort = false
+        cooperationURL = makeCooperationURL()
+        if !serverReadyLoaded {
+            bootstrapServerAndLoadUI()
+        } else {
+            webView.load(URLRequest(url: cooperationURL))
+        }
+    }
+
+    @objc func openInBrowser() {
+        NSWorkspace.shared.open(cooperationURL)
+    }
+
+    @objc func openAccessibilitySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    @objc func openNotificationSettings() {
+        let primary = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")
+        let fallback = URL(string: "x-apple.systempreferences:com.apple.preference.notifications")
+        if let primary, NSWorkspace.shared.open(primary) {
+            return
+        }
+        if let fallback {
+            NSWorkspace.shared.open(fallback)
+        }
+    }
+
+    @objc func openOnboardingWizardAction() {
+        showPanel()
+        webView?.evaluateJavaScript("window.__openOnboardingWizard && window.__openOnboardingWizard();", completionHandler: nil)
+    }
+}
