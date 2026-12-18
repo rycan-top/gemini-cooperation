@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { getEffectiveServerName } from "./control.js";
+import { getSavedCustomPublicOrigin } from "./tunnel.js";
 
 const DEFAULT_STATE_PATH = path.join(homeDir(), ".gemini", "mac-mcp-oauth-state.json");
 const DEFAULT_SECRETS_PATH = path.join(homeDir(), ".gemini", "mac-mcp-secrets.json");
@@ -81,6 +82,14 @@ export function ensureApprovalPassword(secretsPath = DEFAULT_SECRETS_PATH) {
   return { password, secretsPath, generated: true };
 }
 
+function isLoopbackHost(host) {
+  const h = String(host || "").trim().toLowerCase();
+  if (!h) return true;
+  if (h.startsWith("[::1]")) return true;
+  const bare = h.replace(/:\d+$/, "");
+  return bare === "127.0.0.1" || bare === "localhost" || bare === "::1" || bare === "0.0.0.0";
+}
+
 /**
  * Determine the public HTTPS origin seen by the remote client (e.g. Gemini Spark).
  */
@@ -91,10 +100,20 @@ export function getPublicOrigin(req, fallbackHost, fallbackPort) {
   }
   const forwardedProto = (req.headers["x-forwarded-proto"] || "").toString().split(",")[0].trim();
   const forwardedHost = (req.headers["x-forwarded-host"] || "").toString().split(",")[0].trim();
-  const host = forwardedHost || req.headers.host || `${fallbackHost}:${fallbackPort}`;
+  if (forwardedHost) {
+    const proto = forwardedProto || (isLoopbackHost(forwardedHost) ? "http" : "https");
+    return `${proto}://${forwardedHost}`;
+  }
+  const savedCustom = getSavedCustomPublicOrigin();
+  if (savedCustom) {
+    return savedCustom;
+  }
+  const host = req.headers.host || `${fallbackHost}:${fallbackPort}`;
   const proto =
     forwardedProto ||
-    (host.includes("trycloudflare.com") || host.includes("ngrok") ? "https" : "http");
+    (host.includes("trycloudflare.com") || host.includes("ngrok") || host.includes(".ts.net") || !isLoopbackHost(host)
+      ? "https"
+      : "http");
   return `${proto}://${host}`;
 }
 

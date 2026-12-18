@@ -6,7 +6,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { getTunnelStatus } from "../src/tunnel.js";
+import {
+  getSavedCustomPublicOrigin,
+  getTunnelStatus,
+  normalizeCustomPublicUrl,
+  normalizeNgrokDomain,
+} from "../src/tunnel.js";
+import { getPublicOrigin } from "../src/oauth.js";
 import {
   getPinGateStatus,
   requestPinApproval,
@@ -35,11 +41,63 @@ process.env.GEMINI_COOPERATION_DB_PATH = path.join(tmpDir, "cooperation.db");
 resetWebBridgeStateForTest();
 
 try {
-  // ===== 1. TUNNEL STATUS =====
+  // ===== 1. TUNNEL STATUS & CUSTOM DOMAIN NORMALIZATION =====
   const tunnelStatus = await getTunnelStatus();
   assert.equal(tunnelStatus.ok, true);
-  assert.ok(["ngrok", "cloudflare", "tailscale", "off"].includes(tunnelStatus.active_provider));
-  assert.ok(tunnelStatus.providers.ngrok && tunnelStatus.providers.cloudflare && tunnelStatus.providers.tailscale);
+  assert.ok(["ngrok", "cloudflare", "tailscale", "custom", "off"].includes(tunnelStatus.active_provider));
+  assert.ok(
+    tunnelStatus.providers.ngrok &&
+      tunnelStatus.providers.cloudflare &&
+      tunnelStatus.providers.tailscale &&
+      tunnelStatus.providers.custom,
+  );
+
+  // 1a. Domain normalization helpers
+  assert.equal(normalizeNgrokDomain("https://Demo-Host.ngrok-free.dev/mcp"), "demo-host.ngrok-free.dev");
+  assert.equal(normalizeNgrokDomain(""), "");
+  assert.throws(() => normalizeNgrokDomain("bad host name"), /无效的 ngrok 域名/);
+
+  assert.equal(normalizeCustomPublicUrl("mcp.example.com/mcp"), "https://mcp.example.com");
+  assert.equal(normalizeCustomPublicUrl("https://mcp.example.com/"), "https://mcp.example.com");
+  assert.equal(normalizeCustomPublicUrl(""), "");
+  assert.throws(() => normalizeCustomPublicUrl("ftp://mcp.example.com"), /仅支持 https:\/\/ 或 http:\/\//);
+
+  // 1b. Saved custom public origin integrates with getPublicOrigin()
+  const prevRunDir = process.env.MAC_MCP_RUN_DIR;
+  const prevPublicUrl = process.env.MAC_MCP_PUBLIC_URL;
+  try {
+    delete process.env.MAC_MCP_PUBLIC_URL;
+    process.env.MAC_MCP_RUN_DIR = path.join(tmpDir, "run");
+    await fsp.mkdir(process.env.MAC_MCP_RUN_DIR, { recursive: true });
+    await fsp.writeFile(
+      path.join(process.env.MAC_MCP_RUN_DIR, "tunnel-state.json"),
+      JSON.stringify({
+        active_provider: "custom",
+        custom_public_url: "https://mcp.user-domain.com",
+        ngrok_domain: "my-box.ngrok-free.dev",
+      }),
+      "utf8",
+    );
+    assert.equal(getSavedCustomPublicOrigin(), "https://mcp.user-domain.com");
+    assert.equal(
+      getPublicOrigin({ headers: { host: "127.0.0.1:3847" } }, "127.0.0.1", 3847),
+      "https://mcp.user-domain.com",
+    );
+    // Explicit X-Forwarded-Host still takes precedence over saved custom domain
+    assert.equal(
+      getPublicOrigin({ headers: { "x-forwarded-host": "proxy.example.org" } }, "127.0.0.1", 3847),
+      "https://proxy.example.org",
+    );
+    const customStatus = await getTunnelStatus();
+    assert.equal(customStatus.ngrok_domain, "my-box.ngrok-free.dev");
+    assert.equal(customStatus.custom_public_url, "https://mcp.user-domain.com");
+    assert.equal(customStatus.providers.custom.mcp_url, "https://mcp.user-domain.com/mcp");
+  } finally {
+    if (prevRunDir === undefined) delete process.env.MAC_MCP_RUN_DIR;
+    else process.env.MAC_MCP_RUN_DIR = prevRunDir;
+    if (prevPublicUrl === undefined) delete process.env.MAC_MCP_PUBLIC_URL;
+    else process.env.MAC_MCP_PUBLIC_URL = prevPublicUrl;
+  }
 
   // ===== 2. LOCAL PIN AUTHORIZATION GATE =====
   updatePinGateConfig({ enabled: true, ttl_minutes: 30, lock_now: true });

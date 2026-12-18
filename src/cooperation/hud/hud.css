@@ -2940,12 +2940,31 @@
 
 .ops-seg-bar {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 4px;
   padding: 3px;
   border-radius: 9px;
   background: var(--panel-2);
   border: 1px solid var(--border);
+}
+
+.ops-domain-row {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ops-domain-row input {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  padding: 5px 8px;
+}
+
+.ops-seg-btn.focus {
+  border: 1px dashed var(--accent, #2563eb);
+  color: var(--text);
 }
 
 .ops-seg-btn {

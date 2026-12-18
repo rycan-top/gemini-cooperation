@@ -280,7 +280,7 @@ flowchart LR
     </details>
 
     <details class="settings-advanced-details mcp-fold" id="mcpFoldTunnel" open>
-      <summary class="settings-advanced-summary">公网隧道一键选择器（ngrok / Cloudflare / Tailscale）</summary>
+      <summary class="settings-advanced-summary">公网隧道与域名选择器（ngrok / Cloudflare / Tailscale / 自定义）</summary>
       <div class="settings-advanced-body" style="padding:12px 14px 14px;">
         <div id="tunnelSelectorRoot"><div class="card-meta">切换到 MCP 标签时自动检测隧道状态…</div></div>
       </div>

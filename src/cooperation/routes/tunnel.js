@@ -15,10 +15,13 @@ export async function handleTunnelRoutes(req, res, pathname, _url, ctx) {
     if (!ctx.verifyMutationAuth(req, res)) return true;
     const body = await readJsonBody(req).catch(() => ({}));
     try {
+      const hasNgrokDomain = Object.prototype.hasOwnProperty.call(body || {}, "ngrok_domain");
+      const hasCustomPublicUrl = Object.prototype.hasOwnProperty.call(body || {}, "custom_public_url");
       const status = await switchTunnel({
         provider: body?.provider,
         port: Number(body?.port || process.env.MAC_MCP_PORT || 3847),
-        ngrokDomain: String(body?.ngrok_domain || "").trim(),
+        ...(hasNgrokDomain ? { ngrokDomain: String(body?.ngrok_domain ?? "").trim() } : {}),
+        ...(hasCustomPublicUrl ? { customPublicUrl: String(body?.custom_public_url ?? "").trim() } : {}),
       });
       ctx.broadcastSse?.("tunnel_updated", status);
       sendJson(res, 200, status);

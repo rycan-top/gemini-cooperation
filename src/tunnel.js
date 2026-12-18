@@ -98,6 +98,60 @@ function loadTunnelState() {
   }
 }
 
+/**
+ * Normalize an ngrok domain input (e.g. "https://foo.ngrok-free.dev/mcp" -> "foo.ngrok-free.dev").
+ * Returns "" for empty input; throws on invalid hostname.
+ */
+export function normalizeNgrokDomain(raw) {
+  let s = String(raw || "").trim();
+  if (!s) return "";
+  s = s.replace(/^https?:\/\//i, "").replace(/\/mcp\/?$/i, "").replace(/\/+$/, "");
+  if (s.includes("/") || s.includes("?") || s.includes("#") || /\s/.test(s)) {
+    throw new Error(`无效的 ngrok 域名: "${raw}"（请填写纯域名，例如 your-domain.ngrok-free.dev）`);
+  }
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9.-]*\.[a-zA-Z]{2,}$/.test(s)) {
+    throw new Error(`无效的 ngrok 域名格式: "${raw}"（例如 your-domain.ngrok-free.dev）`);
+  }
+  return s.toLowerCase();
+}
+
+/**
+ * Normalize a custom public origin / domain input (e.g. "mcp.example.com/mcp" -> "https://mcp.example.com").
+ * Returns "" for empty input; throws on invalid URL.
+ */
+export function normalizeCustomPublicUrl(raw) {
+  let s = String(raw || "").trim();
+  if (!s) return "";
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(s)) {
+    s = `https://${s}`;
+  }
+  let parsed;
+  try {
+    parsed = new URL(s);
+  } catch {
+    throw new Error(`无效的自定义公网域名: "${raw}"（例如 https://mcp.yourdomain.com）`);
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new Error("自定义公网地址仅支持 https:// 或 http://");
+  }
+  if (!parsed.hostname || /\s/.test(parsed.hostname)) {
+    throw new Error(`无效的自定义公网域名: "${raw}"`);
+  }
+  const cleanPath = parsed.pathname.replace(/\/mcp\/?$/i, "").replace(/\/+$/, "");
+  return `${parsed.origin}${cleanPath}`;
+}
+
+/**
+ * Return the user-configured custom public origin when custom domain mode is active.
+ */
+export function getSavedCustomPublicOrigin() {
+  const saved = loadTunnelState();
+  if (saved.active_provider === "custom" && typeof saved.custom_public_url === "string" && saved.custom_public_url.trim()) {
+    return saved.custom_public_url.trim().replace(/\/+$/, "");
+  }
+  return "";
+}
+
 async function saveTunnelState(state) {
   const runDir = getRunDir();
   await fsp.mkdir(runDir, { recursive: true });
@@ -221,7 +275,25 @@ export async function getTunnelStatus() {
     probeTailscale(),
   ]);
   const saved = loadTunnelState();
-  const runningList = [ngrok, cloudflare, tailscale].filter((p) => p.running);
+  const savedNgrokDomain =
+    (typeof saved.ngrok_domain === "string" ? saved.ngrok_domain.trim() : "") ||
+    process.env.MAC_MCP_NGROK_DOMAIN?.trim() ||
+    "";
+  const savedCustomPublicUrl =
+    (typeof saved.custom_public_url === "string" ? saved.custom_public_url.trim() : "") ||
+    process.env.MAC_MCP_PUBLIC_URL?.trim()?.replace(/\/+$/, "") ||
+    "";
+
+  const custom = {
+    provider: "custom",
+    label: "自定义域名",
+    installed: true,
+    running: saved.active_provider === "custom" && Boolean(savedCustomPublicUrl),
+    public_url: savedCustomPublicUrl,
+    mcp_url: savedCustomPublicUrl ? `${savedCustomPublicUrl}/mcp` : "",
+  };
+
+  const runningList = [ngrok, cloudflare, tailscale, custom].filter((p) => p.running);
   const preferred =
     runningList.find((p) => p.provider === saved.active_provider) ||
     runningList[0] ||
@@ -241,8 +313,10 @@ export async function getTunnelStatus() {
     active_provider: preferred ? preferred.provider : "off",
     public_url: preferred?.public_url || "",
     mcp_url: preferred?.mcp_url || (preferred ? persistedUrl : ""),
+    ngrok_domain: savedNgrokDomain,
+    custom_public_url: savedCustomPublicUrl,
     running_providers: runningList.map((p) => p.provider),
-    providers: { ngrok, cloudflare, tailscale },
+    providers: { ngrok, cloudflare, tailscale, custom },
     updated_at: saved.updated_at || null,
   };
 }
@@ -354,17 +428,42 @@ async function startTailscaleTunnel({ port = 3847 } = {}) {
   return probeTailscale();
 }
 
-const VALID_TUNNEL_PROVIDERS = new Set(["ngrok", "cloudflare", "tailscale", "off"]);
+const VALID_TUNNEL_PROVIDERS = new Set(["ngrok", "cloudflare", "tailscale", "custom", "off"]);
 
 /**
  * Mutually exclusively switch the active public tunnel provider (or turn all tunnels off)
  * without disturbing the running mac-mcp-server process.
  */
-export async function switchTunnel({ provider, port = 3847, ngrokDomain = "" } = {}) {
+export async function switchTunnel({ provider, port = 3847, ngrokDomain, customPublicUrl } = {}) {
   const clean = String(provider || "").trim().toLowerCase();
-  const normalized = clean === "cf" ? "cloudflare" : clean === "ts" ? "tailscale" : clean;
+  const normalized =
+    clean === "cf"
+      ? "cloudflare"
+      : clean === "ts"
+        ? "tailscale"
+        : clean === "self" || clean === "domain"
+          ? "custom"
+          : clean;
   if (!VALID_TUNNEL_PROVIDERS.has(normalized)) {
-    throw new Error(`Unsupported tunnel provider "${provider}". Use ngrok, cloudflare, tailscale, or off.`);
+    throw new Error(`Unsupported tunnel provider "${provider}". Use ngrok, cloudflare, tailscale, custom, or off.`);
+  }
+
+  const prev = loadTunnelState();
+  const nextNgrokDomain =
+    ngrokDomain !== undefined
+      ? normalizeNgrokDomain(ngrokDomain)
+      : (typeof prev.ngrok_domain === "string" ? prev.ngrok_domain.trim() : "") ||
+        process.env.MAC_MCP_NGROK_DOMAIN?.trim() ||
+        "";
+  const nextCustomPublicUrl =
+    customPublicUrl !== undefined
+      ? normalizeCustomPublicUrl(customPublicUrl)
+      : (typeof prev.custom_public_url === "string" ? prev.custom_public_url.trim() : "") ||
+        process.env.MAC_MCP_PUBLIC_URL?.trim()?.replace(/\/+$/, "") ||
+        "";
+
+  if (normalized === "custom" && !nextCustomPublicUrl) {
+    throw new Error("请先输入自定义公网域名（例如 https://mcp.yourdomain.com）");
   }
 
   // Stop all other providers first so only one tunnel owns public traffic
@@ -373,14 +472,36 @@ export async function switchTunnel({ provider, port = 3847, ngrokDomain = "" } =
   if (normalized !== "tailscale") await stopTailscaleOnly();
 
   if (normalized === "off") {
-    await saveTunnelState({ active_provider: "off", public_url: "", mcp_url: "", updated_at: new Date().toISOString() });
+    await saveTunnelState({
+      active_provider: "off",
+      public_url: "",
+      mcp_url: "",
+      ngrok_domain: nextNgrokDomain,
+      custom_public_url: nextCustomPublicUrl,
+      updated_at: new Date().toISOString(),
+    });
+    return getTunnelStatus();
+  }
+
+  if (normalized === "custom") {
+    const mcpUrl = `${nextCustomPublicUrl}/mcp`;
+    await fsp.mkdir(getRunDir(), { recursive: true });
+    await fsp.writeFile(getPublicUrlPath(), `${mcpUrl}\n`, "utf8");
+    await saveTunnelState({
+      active_provider: "custom",
+      public_url: nextCustomPublicUrl,
+      mcp_url: mcpUrl,
+      ngrok_domain: nextNgrokDomain,
+      custom_public_url: nextCustomPublicUrl,
+      updated_at: new Date().toISOString(),
+    });
     return getTunnelStatus();
   }
 
   let started = null;
   if (normalized === "ngrok") {
     await stopNgrokOnly();
-    started = await startNgrokTunnel({ port, ngrokDomain });
+    started = await startNgrokTunnel({ port, ngrokDomain: nextNgrokDomain });
   } else if (normalized === "cloudflare") {
     await stopCloudflareOnly();
     started = await startCloudflareTunnel({ port });
@@ -396,6 +517,8 @@ export async function switchTunnel({ provider, port = 3847, ngrokDomain = "" } =
     active_provider: normalized,
     public_url: started?.public_url || "",
     mcp_url: started?.mcp_url || "",
+    ngrok_domain: nextNgrokDomain,
+    custom_public_url: nextCustomPublicUrl,
     updated_at: new Date().toISOString(),
   });
   return getTunnelStatus();

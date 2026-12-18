@@ -92,6 +92,29 @@
   }
 
   // ===== 2. TUNNEL ONE-CLICK SELECTOR (IN SETTINGS DIALOG) =====
+  let tunnelConfigFocus = "";
+
+  async function submitTunnelSwitch(payload, successMsg) {
+    if (tunnelSwitching) return;
+    tunnelSwitching = true;
+    renderTunnelSelector();
+    try {
+      const res = await api("/api/cooperation/tunnel/switch", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      tunnelState = res;
+      tunnelConfigFocus = res.active_provider || "";
+      toast(successMsg);
+    } catch (err) {
+      toast("切换隧道失败：" + (err?.message || "请检查域名、二进制或网络"));
+      await refreshTunnelStatus();
+    } finally {
+      tunnelSwitching = false;
+      renderTunnelSelector();
+    }
+  }
+
   function renderTunnelSelector() {
     const root = document.getElementById("tunnelSelectorRoot");
     if (!root) return;
@@ -102,58 +125,137 @@
 
     const active = tunnelState.active_provider || "off";
     const providers = tunnelState.providers || {};
+    const panelMode = tunnelConfigFocus || active;
     const options = [
       ["ngrok", "ngrok", providers.ngrok],
       ["cloudflare", "Cloudflare", providers.cloudflare],
       ["tailscale", "Tailscale", providers.tailscale],
+      ["custom", "自定义域名", providers.custom],
       ["off", "关闭", null],
     ];
 
     const btnsHtml = options
       .map(([key, label, info]) => {
-        const disabled = tunnelSwitching || (info && !info.installed);
-        const title = info && !info.installed ? (label + " 未安装") : ("切换到 " + label);
+        const disabled = tunnelSwitching || (info && info.installed === false);
+        const title = info && info.installed === false ? (label + " 未安装") : ("切换到 " + label);
+        const isActive = active === key;
+        const isPendingFocus = !isActive && panelMode === key && (key === "ngrok" || key === "custom");
         return (
-          '<button type="button" class="ops-seg-btn ' + (active === key ? "active" : "") + '" data-tunnel-switch="' + key + '" title="' + esc(title) + '"' + (disabled ? " disabled" : "") + '>' +
-            esc(label) + (info && !info.installed ? " (未装)" : "") +
+          '<button type="button" class="ops-seg-btn ' + (isActive ? "active" : (isPendingFocus ? "focus" : "")) + '" data-tunnel-switch="' + key + '" title="' + esc(title) + '"' + (disabled ? " disabled" : "") + '>' +
+            esc(label) + (info && info.installed === false ? " (未装)" : "") +
           '</button>'
         );
       })
       .join("");
+
+    let domainEditorHtml = "";
+    if (panelMode === "ngrok") {
+      const val = tunnelState.ngrok_domain || "";
+      domainEditorHtml =
+        '<div class="ops-domain-row">' +
+          '<input id="tunnelNgrokDomainInput" type="text" value="' + esc(val) + '" placeholder="ngrok 固定域名（可选，如 xxx.ngrok-free.dev；留空则随机域名）" ' + (tunnelSwitching ? "disabled" : "") + ' />' +
+          '<button id="btnApplyNgrokDomain" class="btn xs primary" type="button"' + (tunnelSwitching ? " disabled" : "") + '>' + (active === "ngrok" ? "应用并重启" : "启动 ngrok") + '</button>' +
+        '</div>';
+    } else if (panelMode === "custom") {
+      const val = tunnelState.custom_public_url || "";
+      domainEditorHtml =
+        '<div class="ops-domain-row">' +
+          '<input id="tunnelCustomDomainInput" type="text" value="' + esc(val) + '" placeholder="自有公网域名（如 https://mcp.yourdomain.com）" ' + (tunnelSwitching ? "disabled" : "") + ' />' +
+          '<button id="btnApplyCustomDomain" class="btn xs primary" type="button"' + (tunnelSwitching ? " disabled" : "") + '>保存并启用</button>' +
+        '</div>' +
+        '<div class="card-meta" style="margin-top:4px;">适用于自建 Nginx / Caddy / frp / Cloudflare Named Tunnel，将公网 HTTPS 反向代理到 <code>127.0.0.1:3847</code>。</div>';
+    }
 
     const urlLine = tunnelState.mcp_url
       ? '<div class="ops-url-row">' +
           '<code class="ops-url-code">' + esc(tunnelState.mcp_url) + '</code>' +
           '<button id="btnCopyTunnelUrl" class="btn xs" type="button">复制</button>' +
         '</div>'
-      : '<div class="card-meta">当前未开启公网隧道（仅 127.0.0.1 本地模式）</div>';
+      : '<div class="card-meta" style="margin-top:6px;">当前未开启公网隧道（仅 127.0.0.1 本地模式）</div>';
 
     root.innerHTML =
       '<div class="ops-seg-bar">' + btnsHtml + '</div>' +
+      domainEditorHtml +
       (tunnelSwitching ? '<div class="card-meta" style="margin-top:6px;">正在切换隧道并校验公网地址…</div>' : urlLine);
 
     root.querySelectorAll("[data-tunnel-switch]").forEach((btn) => {
       btn.onclick = async () => {
         const target = btn.dataset.tunnelSwitch;
         if (!target || tunnelSwitching) return;
-        tunnelSwitching = true;
-        renderTunnelSelector();
-        try {
-          const res = await api("/api/cooperation/tunnel/switch", {
-            method: "POST",
-            body: JSON.stringify({ provider: target }),
-          });
-          tunnelState = res;
-          toast(target === "off" ? "已关闭所有公网隧道" : ("已切换隧道至 " + target));
-        } catch (err) {
-          toast("切换隧道失败：" + (err?.message || "请检查二进制与网络"));
-          await refreshTunnelStatus();
-        } finally {
-          tunnelSwitching = false;
-          renderTunnelSelector();
+        if (target === "custom") {
+          tunnelConfigFocus = "custom";
+          if (!tunnelState.custom_public_url) {
+            renderTunnelSelector();
+            document.getElementById("tunnelCustomDomainInput")?.focus();
+            return;
+          }
+          await submitTunnelSwitch(
+            { provider: "custom", custom_public_url: tunnelState.custom_public_url },
+            "已切换为自定义公网域名",
+          );
+          return;
         }
+        if (target === "ngrok") {
+          tunnelConfigFocus = "ngrok";
+          if (active !== "ngrok") {
+            await submitTunnelSwitch(
+              { provider: "ngrok", ngrok_domain: tunnelState.ngrok_domain || "" },
+              "已切换隧道至 ngrok",
+            );
+          } else {
+            renderTunnelSelector();
+            document.getElementById("tunnelNgrokDomainInput")?.focus();
+          }
+          return;
+        }
+        tunnelConfigFocus = target;
+        await submitTunnelSwitch(
+          { provider: target },
+          target === "off" ? "已关闭所有公网隧道" : ("已切换隧道至 " + target),
+        );
       };
     });
+
+    const applyNgrokBtn = document.getElementById("btnApplyNgrokDomain");
+    const ngrokInput = document.getElementById("tunnelNgrokDomainInput");
+    if (applyNgrokBtn && ngrokInput) {
+      const doApplyNgrok = () =>
+        submitTunnelSwitch(
+          { provider: "ngrok", ngrok_domain: ngrokInput.value.trim() },
+          ngrokInput.value.trim() ? "已绑定 ngrok 域名并重启隧道" : "已切换为 ngrok 随机域名",
+        );
+      applyNgrokBtn.onclick = doApplyNgrok;
+      ngrokInput.onkeydown = (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          doApplyNgrok();
+        }
+      };
+    }
+
+    const applyCustomBtn = document.getElementById("btnApplyCustomDomain");
+    const customInput = document.getElementById("tunnelCustomDomainInput");
+    if (applyCustomBtn && customInput) {
+      const doApplyCustom = () => {
+        const val = customInput.value.trim();
+        if (!val) {
+          toast("请先输入自定义公网域名（例如 https://mcp.yourdomain.com）");
+          customInput.focus();
+          return;
+        }
+        submitTunnelSwitch(
+          { provider: "custom", custom_public_url: val },
+          "已保存并启用自定义公网域名",
+        );
+      };
+      applyCustomBtn.onclick = doApplyCustom;
+      customInput.onkeydown = (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          doApplyCustom();
+        }
+      };
+    }
 
     const copyBtn = document.getElementById("btnCopyTunnelUrl");
     if (copyBtn && tunnelState.mcp_url) {
