@@ -20,7 +20,7 @@ for (const file of files) {
   if (res.status !== 0) {
     failed.push(file);
     if (process.env.GITHUB_ACTIONS) {
-      const tail = `${res.stdout || ""}\n${res.stderr || ""}`.trim().split("\n").slice(-25).join("%0A").replace(/%/g, "%25").replace(/%250A/g, "%0A");
+      const tail = `${res.stdout || ""}\n${res.stderr || ""}`.trim().split("\n").slice(-60).join("%0A").replace(/%/g, "%25").replace(/%250A/g, "%0A");
       console.log(`::error title=${file} failed::${tail}`);
     }
   }

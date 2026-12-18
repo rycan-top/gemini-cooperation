@@ -734,7 +734,7 @@ async function runTests() {
   assert.equal(deleteFolder("AI 工具研发").deleted, true);
   assert.equal(deleteFolder("Takeout 测试").deleted, true);
 
-  fs.rmSync(tmpRoot, { recursive: true, force: true });
+  try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch (e) { if (!["EBUSY","EPERM"].includes(e.code)) throw e; console.log("cleanup deferred (locked temp files):", e.code); }
   console.log("cooperation.test.js PASSED");
 }
 

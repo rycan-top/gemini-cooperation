@@ -354,5 +354,5 @@ try {
   console.log("cooperation_hud.test.js PASSED");
 } finally {
   server.close();
-  fs.rmSync(tmpRoot, { recursive: true, force: true });
+  try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch (e) { if (!["EBUSY","EPERM"].includes(e.code)) throw e; console.log("cleanup deferred (locked temp files):", e.code); }
 }

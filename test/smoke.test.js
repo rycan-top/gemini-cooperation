@@ -251,17 +251,23 @@ async function testHttp() {
     const bodyText = await mcpRes.text();
     assert.ok(bodyText.includes("run_applescript"), `Unexpected MCP HTTP response: ${bodyText}`);
 
-    const auditPageRes = await fetch(`http://127.0.0.1:${port}/audit`);
+    const fetchRetry = async (url) => {
+      for (let i = 0; ; i++) {
+        try { return await fetch(url, { headers: { Connection: "close" } }); }
+        catch (e) { if (i >= 2) throw e; await new Promise((r) => setTimeout(r, 300)); }
+      }
+    };
+    const auditPageRes = await fetchRetry(`http://127.0.0.1:${port}/audit`);
     assert.equal(auditPageRes.status, 200);
     const auditHtml = await auditPageRes.text();
     assert.ok(auditHtml.includes("Mac MCP 审计日志"), "Audit page HTML should render");
 
-    const auditApiRes = await fetch(`http://127.0.0.1:${port}/api/dashboard/audit?limit=10`);
+    const auditApiRes = await fetchRetry(`http://127.0.0.1:${port}/api/dashboard/audit?limit=10`);
     assert.equal(auditApiRes.status, 200);
     const auditApiJson = await auditApiRes.json();
     assert.ok(Array.isArray(auditApiJson.entries), "Audit API should return entries array");
 
-    const snapApiRes = await fetch(`http://127.0.0.1:${port}/api/dashboard/snapshots?limit=10`);
+    const snapApiRes = await fetchRetry(`http://127.0.0.1:${port}/api/dashboard/snapshots?limit=10`);
     assert.equal(snapApiRes.status, 200);
     const snapApiJson = await snapApiRes.json();
     assert.ok(Array.isArray(snapApiJson.snapshots), "Snapshots API should return snapshots array");

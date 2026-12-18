@@ -654,5 +654,5 @@ Adds /changelog command.
 
   console.log("PASS: news.test.js (parsers, sanitizer, 5-tab daily SQLite feed, anti-resurrection delete, README ask & HTTP routes)");
 } finally {
-  await fsp.rm(tmpDir, { recursive: true, force: true });
+  await fsp.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch((e) => { if (!["EBUSY","EPERM"].includes(e.code)) throw e; });
 }
