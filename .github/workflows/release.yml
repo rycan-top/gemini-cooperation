@@ -229,16 +229,7 @@ jobs:
         run: |
           DMG_PATH="dist/Gemini-Cooperation-${{ steps.meta.outputs.version }}-universal-standalone.dmg"
           SIGN_BIN="apps/gemini-cooperation-menubar/vendor/sparkle-bin/sign_update"
-          if [[ -n "${SPARKLE_PRIVATE_ED_KEY}" && -x "${SIGN_BIN}" ]]; then
-            SIG_OUT="$(printf '%s' "${SPARKLE_PRIVATE_ED_KEY}" | "${SIGN_BIN}" --ed-key-file - "${DMG_PATH}")"
-            ED_SIG="$(echo "${SIG_OUT}" | sed -nE 's/.*sparkle:edSignature="([^"]+)".*/\1/p')"
-            if [[ -n "${ED_SIG}" ]]; then
-              echo "signature=${ED_SIG}" >> "$GITHUB_OUTPUT"
-              echo "Sparkle EdDSA signature generated."
-            fi
-          else
-            echo "Skipping Sparkle EdDSA signature (SPARKLE_PRIVATE_ED_KEY not set or sign_update missing)."
-          fi
+          node scripts/sign-sparkle.mjs "${SIGN_BIN}" "${DMG_PATH}" >> "$GITHUB_OUTPUT"
 
       - name: Generate appcast.xml & SHA256SUMS.txt
         env:
