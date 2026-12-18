@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { runOsascript } from "../platform.js";
 import fs from "node:fs";
 
 export const CONV_ID_RE = /^[a-zA-Z0-9_-]{4,128}$/;
@@ -108,31 +108,27 @@ export async function pasteToGeminiApp(text, { autoSend = false, createNewChat =
     `end tell`,
   ];
 
-  return new Promise((resolve) => {
-    execFile("/usr/bin/osascript", ["-e", scriptLines.join("\n")], { timeout: 10000 }, (err, _stdout, stderr) => {
-      if (err) {
-        const msg = String(stderr || err.message || "").trim();
-        const needsPerm = /not allowed|assistive|1002|accessibility|permission/i.test(msg);
-        resolve({
-          ok: true,
-          copied: true,
-          pasted: false,
-          auto_sent: false,
-          needs_accessibility: needsPerm,
-          error: msg,
-          hint: needsPerm
-            ? "内容已复制到剪贴板，但自动粘贴需要 macOS 辅助功能权限（系统设置 → 隐私与安全性 → 辅助功能，允许终端/Node 或 Gemini），也可直接切到 Gemini 按 ⌘V。"
-            : `内容已复制到剪贴板，自动切窗粘贴未完成：${msg}`,
-        });
-        return;
-      }
-      resolve({
+  return runOsascript(["-e", scriptLines.join("\n")], { timeout: 10000 })
+    .then(() => ({
+      ok: true,
+      copied: true,
+      pasted: true,
+      auto_sent: Boolean(autoSend),
+      app: safeApp,
+    }))
+    .catch((err) => {
+      const msg = String(err?.stderr || err?.message || "").trim();
+      const needsPerm = /not allowed|assistive|1002|accessibility|permission/i.test(msg);
+      return {
         ok: true,
         copied: true,
-        pasted: true,
-        auto_sent: Boolean(autoSend),
-        app: safeApp,
-      });
+        pasted: false,
+        auto_sent: false,
+        needs_accessibility: needsPerm,
+        error: msg,
+        hint: needsPerm
+          ? "内容已复制到剪贴板，但自动粘贴需要 macOS 辅助功能权限（系统设置 → 隐私与安全性 → 辅助功能，允许终端/Node 或 Gemini），也可直接切到 Gemini 按 ⌘V。"
+          : `内容已复制到剪贴板，自动切窗粘贴未完成：${msg}`,
+      };
     });
-  });
 }

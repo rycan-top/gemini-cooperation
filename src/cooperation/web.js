@@ -8921,9 +8921,24 @@ flowchart LR
         }).join("")
       : '<option value="' + esc(acct.id || "default") + '" selected>' + esc(acct.email || "当前账号") + '</option>';
 
-    const liveStatusBadge = acct.is_live
-      ? '<span class="tag-quiet"><span class="ink-dot ok"></span>当前登录</span>'
-      : '<span class="tag-quiet"><span class="ink-dot"></span>历史快照</span>';
+    const fetchedIso = data?.fetched_at || acct.snapshot_at || "";
+    const fetchedMs = fetchedIso ? Date.parse(fetchedIso) : NaN;
+    const ageSec = Number.isFinite(fetchedMs) ? Math.max(0, Math.floor((Date.now() - fetchedMs) / 1000)) : null;
+    const staleThresholdSec = 180;
+    const isStale = ageSec !== null && ageSec >= staleThresholdSec;
+    const ageLabel = ageSec === null
+      ? ""
+      : ageSec < 60
+        ? (ageSec + "s 前")
+        : ageSec < 3600
+          ? (Math.floor(ageSec / 60) + "m 前")
+          : (Math.floor(ageSec / 3600) + "h 前");
+
+    const liveStatusBadge = isStale
+      ? '<span class="tag-quiet" style="border-color:var(--warn,#d97706);color:var(--warn,#d97706);" title="超过 3 分钟未同步，快照可能已过期"><span class="ink-dot warn"></span>可能已过期' + (ageLabel ? (' · ' + esc(ageLabel)) : '') + '</span>'
+      : (acct.is_live
+        ? '<span class="tag-quiet"><span class="ink-dot ok"></span>当前登录</span>'
+        : '<span class="tag-quiet"><span class="ink-dot"></span>历史快照' + (ageLabel ? (' · ' + esc(ageLabel)) : '') + '</span>');
 
     // 1. Minimalist Hero Strip: Current Account + Auto-Refresh Status (zero manual sync / config buttons)
     const acctDisplay = acct.label || acct.email || "当前登录账号";
@@ -8942,7 +8957,7 @@ flowchart LR
           '</div>' +
         '</div>' +
         '<div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">' +
-          '<span class="tag-quiet" style="font-variant-numeric:tabular-nums;"><span class="ink-dot ok"></span>自动刷新 · 5s / App 15s' + (fetchedStr ? (' · ' + esc(fetchedStr)) : '') + '</span>' +
+          '<span class="tag-quiet" style="font-variant-numeric:tabular-nums;' + (isStale ? 'border-color:var(--warn,#d97706);color:var(--warn,#d97706);' : '') + '"><span class="ink-dot ' + (isStale ? 'warn' : 'ok') + '"></span>' + (isStale ? '数据可能已过期' : '自动刷新 · 5s / App 15s') + (fetchedStr ? (' · ' + esc(fetchedStr)) : '') + '</span>' +
         '</div>' +
       '</div>';
 

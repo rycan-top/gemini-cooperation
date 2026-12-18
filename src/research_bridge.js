@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { execFile } from "node:child_process";
+import { runOsascript } from "./platform.js";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
@@ -85,7 +85,7 @@ function sendResearchNotification(title, body) {
   if (process.env.MAC_MCP_DISABLE_NOTIFY === "1" || process.platform !== "darwin") return;
   const esc = (s) => String(s || "").replaceAll("\\", "\\\\").replaceAll('"', '\\"');
   const script = `display notification "${esc(body)}" with title "${esc(title)}"`;
-  execFile("/usr/bin/osascript", ["-e", script], { timeout: 2500 }, () => {});
+  runOsascript(["-e", script], { timeout: 2500 }).catch(() => {});
 }
 
 function summarizeMarkdown(md, maxChars = 400) {

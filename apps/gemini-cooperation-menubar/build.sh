@@ -212,13 +212,18 @@ else
   echo "→ 未检测到 Sparkle.framework，启用内置零依赖 Appcast / GitHub Releases 更新检查器"
 fi
 
+SWIFT_SOURCES=(
+  "${APP_SRC_DIR}/main.swift"
+  "${APP_SRC_DIR}/hot_update_verifier.swift"
+)
+
 if [[ "${DO_UNIVERSAL}" -eq 1 ]]; then
   echo "→ 正在编译 Universal Binary (arm64 + x86_64)..."
-  swiftc "${SWIFTC_FLAGS[@]}" -target arm64-apple-macosx13.0 "${APP_SRC_DIR}/main.swift" -o "${ICON_TMP_DIR}/bin_arm64"
-  swiftc "${SWIFTC_FLAGS[@]}" -target x86_64-apple-macosx13.0 "${APP_SRC_DIR}/main.swift" -o "${ICON_TMP_DIR}/bin_x86_64"
+  swiftc "${SWIFTC_FLAGS[@]}" -target arm64-apple-macosx13.0 "${SWIFT_SOURCES[@]}" -o "${ICON_TMP_DIR}/bin_arm64"
+  swiftc "${SWIFTC_FLAGS[@]}" -target x86_64-apple-macosx13.0 "${SWIFT_SOURCES[@]}" -o "${ICON_TMP_DIR}/bin_x86_64"
   /usr/bin/lipo -create -output "${MACOS_DIR}/GeminiCooperation" "${ICON_TMP_DIR}/bin_arm64" "${ICON_TMP_DIR}/bin_x86_64"
 else
-  swiftc "${SWIFTC_FLAGS[@]}" "${APP_SRC_DIR}/main.swift" -o "${MACOS_DIR}/GeminiCooperation"
+  swiftc "${SWIFTC_FLAGS[@]}" "${SWIFT_SOURCES[@]}" -o "${MACOS_DIR}/GeminiCooperation"
 fi
 chmod +x "${MACOS_DIR}/GeminiCooperation"
 

@@ -1,5 +1,6 @@
-import crypto from "node:crypto";
 import { execFile } from "node:child_process";
+import crypto from "node:crypto";
+import { resolveGit } from "../platform.js";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -1267,7 +1268,7 @@ export function isGitHubRepoUrl(raw) {
 }
 
 async function runGitSyncCmd(args, cwd) {
-  return execFileAsync("/usr/bin/git", args, {
+  return execFileAsync(resolveGit(), args, {
     cwd,
     timeout: 25_000,
     maxBuffer: 4 * 1024 * 1024,

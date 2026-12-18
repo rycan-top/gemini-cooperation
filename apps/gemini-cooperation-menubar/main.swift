@@ -657,6 +657,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             reply(["ok": false, "error": "缺少合法的 SHA256 校验值，已拒绝安装"])
             return
         }
+        // Verify Ed25519 manifest signature before downloading when public key is baked in.
+        if !HOT_BUNDLE_PUBLIC_KEY_B64.isEmpty {
+            let preVerified = HotUpdateVerifier.verifyManifestSignature(
+                version: version,
+                build: build,
+                sha256: cleanSha,
+                signatureB64: signatureB64,
+                publicKeysB64: [HOT_BUNDLE_PUBLIC_KEY_B64] + HotUpdateVerifier.bakedPublicKeysB64
+            )
+            guard preVerified else {
+                reply(["ok": false, "error": "热更新包清单签名无效，已中止下载"])
+                return
+            }
+        }
         hotUpdateInProgress = true
 
         let task = URLSession.shared.dataTask(with: url) { [weak self] data, response, error in
@@ -692,14 +706,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             // that, unsigned or badly signed bundles are refused even if the
             // release assets (manifest + bundle) were replaced together.
             if !HOT_BUNDLE_PUBLIC_KEY_B64.isEmpty {
-                let payload = Data("\(version)\n\(build)\n\(actualSha)".utf8)
-                let verified: Bool = {
-                    guard let keyData = Data(base64Encoded: HOT_BUNDLE_PUBLIC_KEY_B64),
-                          let sigData = Data(base64Encoded: signatureB64),
-                          let publicKey = try? Curve25519.Signing.PublicKey(rawRepresentation: keyData)
-                    else { return false }
-                    return publicKey.isValidSignature(sigData, for: payload)
-                }()
+                let verified = HotUpdateVerifier.verifyManifestSignature(
+                    version: version,
+                    build: build,
+                    sha256: actualSha,
+                    signatureB64: signatureB64,
+                    publicKeysB64: [HOT_BUNDLE_PUBLIC_KEY_B64] + HotUpdateVerifier.bakedPublicKeysB64
+                )
                 guard verified else {
                     finishFail("热更新包签名校验失败，已中止安装")
                     return

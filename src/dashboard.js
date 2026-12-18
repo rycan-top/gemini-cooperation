@@ -3,7 +3,7 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
-import { getAuditLogPath, getTransportTracePath, isTransportTraceEnabled } from "./audit.js";
+import { resolveGit } from "./platform.js";
 import { getControlState, setControlPaused } from "./control.js";
 import { getSnapshotDir, listAllSnapshots } from "./snapshot.js";
 
@@ -129,9 +129,9 @@ async function getTaskDetail(taskId) {
   let git = null;
   if (meta.workspace_dir && fs.existsSync(meta.workspace_dir)) {
     const [branchRes, statusRes, statRes] = await Promise.all([
-      execFileAsync("/usr/bin/git", ["-C", meta.workspace_dir, "rev-parse", "--abbrev-ref", "HEAD"]),
-      execFileAsync("/usr/bin/git", ["-C", meta.workspace_dir, "status", "--short"]),
-      execFileAsync("/usr/bin/git", ["-C", meta.workspace_dir, "diff", "--stat"]),
+      execFileAsync(resolveGit(), ["-C", meta.workspace_dir, "rev-parse", "--abbrev-ref", "HEAD"]),
+      execFileAsync(resolveGit(), ["-C", meta.workspace_dir, "status", "--short"]),
+      execFileAsync(resolveGit(), ["-C", meta.workspace_dir, "diff", "--stat"]),
     ]);
     if (branchRes.ok) {
       git = {

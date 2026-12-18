@@ -3,6 +3,8 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
+import { resolveGit } from "../../platform.js";
 import {
   appendFileToActiveCheckpoint,
   createCheckpoint,
@@ -17,6 +19,8 @@ import { listTerminalSessions, sendTerminalCommand } from "../../tools/terminal.
 import { getEffectiveWorkspaceDir } from "../../tools/workspace.js";
 import { assertPathAllowed, resolvePath } from "../../utils.js";
 import { readJsonBody, runGit, sendJson } from "./helpers.js";
+
+const execFileAsync = promisify(execFile);
 
 const DANGEROUS_CMD_RE =
   /(\brm\s+-[a-zA-Z]*r[a-zA-Z]*f\b|\brm\s+-[a-zA-Z]*f[a-zA-Z]*r\b|\bsudo\b|\bmkfs\b|\bdd\s+if=|\bgit\s+reset\s+--hard\b|\bgit\s+push\s+--force\b|\bgit\s+clean\s+-fd|\bchmod\s+-R\s+777\b|\bshutdown\b|\breboot\b|:\(\)\{)/i;
@@ -551,12 +555,7 @@ export async function handleChangesRoutes(req, res, pathname, url, ctx) {
 
         try {
           // Mandatory pre-flight check via `git apply --check`
-          await new Promise((resolve, reject) => {
-            execFile("/usr/bin/git", ["-C", ws, "apply", "--check", tmpPatch], { timeout: 10_000 }, (err, _out, stderr) => {
-              if (err) reject(new Error(stderr?.trim() || err.message));
-              else resolve();
-            });
-          });
+          await execFileAsync(resolveGit(), ["-C", ws, "apply", "--check", tmpPatch], { timeout: 10_000 });
 
           // Snapshot every file touched by the patch before applying
           const touched = extractPatchTouchedFiles(patchText);
@@ -576,12 +575,7 @@ export async function handleChangesRoutes(req, res, pathname, url, ctx) {
             }
           }
 
-          await new Promise((resolve, reject) => {
-            execFile("/usr/bin/git", ["-C", ws, "apply", tmpPatch], { timeout: 10_000 }, (err, _out, stderr) => {
-              if (err) reject(new Error(stderr?.trim() || err.message));
-              else resolve();
-            });
-          });
+          await execFileAsync(resolveGit(), ["-C", ws, "apply", tmpPatch], { timeout: 10_000 });
 
           emitWorkspaceChange({ tool: "cooperation_apply_patch", workspace: ws, files: touched });
           sendJson(res, 200, { ok: true, workspace: ws, files: touched, snapshots });

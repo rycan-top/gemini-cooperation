@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
+import { resolveOsascript, runOsascript } from "../platform.js";
 import { z } from "zod";
 import { assertPathAllowed, resolvePath, textResult, truncateText } from "../utils.js";
 
@@ -171,7 +172,9 @@ export function registerMacOSTools(server) {
     async ({ script, language, timeout_ms }) => {
       try {
         const args = language === "javascript" ? ["-l", "JavaScript", "-"] : ["-"];
-        const { stdout, stderr } = await runWithStdin("/usr/bin/osascript", args, script, timeout_ms);
+        const osaBin = resolveOsascript();
+        if (!osaBin) throw new Error("osascript is only supported on macOS");
+        const { stdout, stderr } = await runWithStdin(osaBin, args, script, timeout_ms);
         const output = [stdout.trim(), stderr.trim()].filter(Boolean).join("\n");
         return textResult(truncateText(output || "(script completed with no output)"));
       } catch (err) {
@@ -281,8 +284,7 @@ export function registerMacOSTools(server) {
           "end run",
         ].join("\n");
 
-        await execFileAsync(
-          "/usr/bin/osascript",
+        await runOsascript(
           ["-e", script, message, title, subtitle ?? "", sound ?? ""],
           { timeout: 10_000 },
         );
@@ -315,7 +317,9 @@ export function registerMacOSTools(server) {
           }
           out.sort().join('\\n');
         `;
-        const { stdout } = await runWithStdin("/usr/bin/osascript", ["-l", "JavaScript", "-"], script, 10_000);
+        const osaBin = resolveOsascript();
+        if (!osaBin) throw new Error("osascript is only supported on macOS");
+        const { stdout } = await runWithStdin(osaBin, ["-l", "JavaScript", "-"], script, 10_000);
         return textResult(stdout.trim() || "No foreground apps detected.");
       } catch (err) {
         return textResult(`Error listing running apps: ${err.message}`, true);

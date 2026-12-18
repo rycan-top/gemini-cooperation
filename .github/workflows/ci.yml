@@ -35,10 +35,18 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Check no hardcoded platform paths outside src/platform.js
+        run: |
+          if grep -rn "/bin/zsh\|/usr/bin/osascript\|/usr/bin/git" src/ --exclude=platform.js --exclude=shell.js; then
+            echo "Found hardcoded platform binary paths outside src/platform.js"
+            exit 1
+          fi
+
       - name: Run core automated tests
         env:
           GEMINI_COOPERATION_ENV_FILE: /dev/null
           MAC_MCP_ALLOWED_DIRS: ""
         run: |
+          node --test test/platform.test.js test/hot_signing.test.js test/quota_health.test.js
           node test/cooperation.test.js
           node test/cooperation_hud.test.js

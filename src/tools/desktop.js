@@ -3,7 +3,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { execFile } from "node:child_process";
+import { runOsascript } from "../platform.js";
 import { z } from "zod";
 import { textResult, truncateText } from "../utils.js";
 import { getEffectiveWorkspaceDir } from "./workspace.js";
@@ -238,7 +238,7 @@ function fireDesktopNotification(title, message, sound = "Glass") {
     "  display notification (item 1 of argv) with title (item 2 of argv) sound name (item 3 of argv)",
     "end run",
   ].join("\n");
-  execFile("/usr/bin/osascript", ["-e", script, message, title, sound], { timeout: 5000 }, () => {});
+  runOsascript(["-e", script, message, title, sound], { timeout: 5000 }).catch(() => {});
 }
 
 export async function parseTranscriptSummary(conversationId, { baselineStepCount = 0, brainRoot = BRAIN_ROOT, tailChars = 6000 } = {}) {

@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { execFile } from "node:child_process";
+import { runOsascript } from "./platform.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -141,7 +141,7 @@ function sendLocalPinNotification(tool, pin) {
   if (process.env.MAC_MCP_DISABLE_NOTIFY === "1" || process.platform !== "darwin") return;
   const esc = (s) => String(s || "").replaceAll("\\", "\\\\").replaceAll('"', '\\"');
   const script = `display notification "工具 ${esc(tool)} 请求写/执行权限 · 本地 PIN: ${esc(pin)}" with title "Mac MCP 本地 PIN 授权"`;
-  execFile("/usr/bin/osascript", ["-e", script], { timeout: 2500 }, () => {});
+  runOsascript(["-e", script], { timeout: 2500 }).catch(() => {});
 }
 
 /**

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { resolveOsascript } from "../platform.js";
 import { z } from "zod";
 import { assertPathAllowed, resolvePath, textResult, truncateText } from "../utils.js";
 import {
@@ -324,7 +324,12 @@ export function formatOsascriptError(err, context = "terminal") {
 export function runOsascript(script, argv = [], { language = "javascript", timeoutMs = 15_000 } = {}) {
   return new Promise((resolve, reject) => {
     const args = language === "javascript" ? ["-l", "JavaScript", "-", ...argv] : ["-", ...argv];
-    const child = spawn("/usr/bin/osascript", args, { stdio: ["pipe", "pipe", "pipe"] });
+    const osaBin = resolveOsascript();
+    if (!osaBin) {
+      reject(new Error("osascript is only supported on macOS"));
+      return;
+    }
+    const child = spawn(osaBin, args, { stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
     let settled = false;

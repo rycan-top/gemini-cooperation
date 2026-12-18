@@ -1,3 +1,4 @@
+import { runOsascript } from "../../platform.js";
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -124,7 +125,7 @@ async function pickMacFolderViaDialog({ prompt = "选择项目工作区文件夹
   }
   const script = `POSIX path of (choose folder with prompt "${safePrompt}"${defaultLocClause})`;
   try {
-    const { stdout } = await execFileAsync("/usr/bin/osascript", ["-e", script], {
+    const { stdout } = await runOsascript(["-e", script], {
       timeout: 120_000,
     });
     const raw = String(stdout || "").trim();

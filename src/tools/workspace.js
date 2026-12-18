@@ -1,8 +1,9 @@
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { execFile } from "node:child_process";
+import { resolveGit } from "../platform.js";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { assertPathAllowed, resolvePath, textResult, truncateText } from "../utils.js";
@@ -100,12 +101,12 @@ export async function getActiveWorkspaceInfo() {
   let dirtyCount = 0;
   let isGitRepo = false;
   try {
-    const { stdout: brOut } = await execFileAsync("/usr/bin/git", ["-C", ws, "rev-parse", "--abbrev-ref", "HEAD"], {
+    const { stdout: brOut } = await execFileAsync(resolveGit(), ["-C", ws, "rev-parse", "--abbrev-ref", "HEAD"], {
       timeout: 4000,
     });
     gitBranch = brOut.trim();
     isGitRepo = true;
-    const { stdout: stOut } = await execFileAsync("/usr/bin/git", ["-C", ws, "status", "--short"], {
+    const { stdout: stOut } = await execFileAsync(resolveGit(), ["-C", ws, "status", "--short"], {
       timeout: 4000,
     });
     dirtyCount = stOut.split("\n").filter((l) => l.trim()).length;
@@ -252,7 +253,7 @@ export function registerWorkspaceTools(server) {
 
         let gitBranch = null;
         try {
-          const { stdout } = await execFileAsync("/usr/bin/git", ["-C", ws, "rev-parse", "--abbrev-ref", "HEAD"], {
+          const { stdout } = await execFileAsync(resolveGit(), ["-C", ws, "rev-parse", "--abbrev-ref", "HEAD"], {
             timeout: 5000,
           });
           gitBranch = stdout.trim();
@@ -393,7 +394,7 @@ export function registerWorkspaceTools(server) {
       try {
         const ws = getEffectiveWorkspaceDir(workspace_dir);
         const runGit = async (args) => {
-          const { stdout } = await execFileAsync("/usr/bin/git", ["-C", ws, ...args], {
+          const { stdout } = await execFileAsync(resolveGit(), ["-C", ws, ...args], {
             timeout: 15_000,
             maxBuffer: 8 * 1024 * 1024,
           });

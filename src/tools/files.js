@@ -1,8 +1,9 @@
+import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import fsSync from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFile } from "node:child_process";
+import { resolveGit } from "../platform.js";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { assertPathAllowed, resolvePath, textResult, truncateText } from "../utils.js";
@@ -435,7 +436,7 @@ export function registerFileTools(server) {
             const gitArgs = ["-C", fullDir, "grep", "-nI", "-E", content_query];
             if (name_pattern) gitArgs.push("--", name_pattern);
             try {
-              const { stdout } = await execFileAsync("/usr/bin/git", gitArgs, {
+              const { stdout } = await execFileAsync(resolveGit(), gitArgs, {
                 timeout: 20_000,
                 maxBuffer: 4 * 1024 * 1024,
               });
@@ -660,7 +661,7 @@ export function registerFileTools(server) {
         if (fsSync.existsSync(path.join(fullDir, ".git"))) {
           try {
             const { stdout } = await execFileAsync(
-              "/usr/bin/git",
+              resolveGit(),
               ["-C", fullDir, "ls-files", "--cached", "--others", "--exclude-standard"],
               { timeout: 15_000, maxBuffer: 6 * 1024 * 1024 },
             );
@@ -760,7 +761,7 @@ export function registerFileTools(server) {
 
         // Mandatory preflight check before mutating any file
         try {
-          await execFileAsync("/usr/bin/git", ["-C", ws, "apply", "--check", tmpPatch], {
+          await execFileAsync(resolveGit(), ["-C", ws, "apply", "--check", tmpPatch], {
             timeout: 15_000,
             maxBuffer: 4 * 1024 * 1024,
           });
@@ -791,7 +792,7 @@ export function registerFileTools(server) {
           }
         }
 
-        await execFileAsync("/usr/bin/git", ["-C", ws, "apply", tmpPatch], {
+        await execFileAsync(resolveGit(), ["-C", ws, "apply", tmpPatch], {
           timeout: 15_000,
           maxBuffer: 4 * 1024 * 1024,
         });
