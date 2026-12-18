@@ -141,7 +141,7 @@ async function main() {
     args.version = String(pkg.version || "1.5.1").replace(/^v/, "");
   }
   if (!args.dmg) {
-    const defaultDmg = path.resolve(process.cwd(), "dist", `Gemini-Cooperation-${args.version}-arm64.dmg`);
+    const defaultDmg = path.resolve(process.cwd(), "dist", `Gemini-Cooperation-${args.version}-arm64-standalone.dmg`);
     if (!fs.existsSync(defaultDmg)) {
       throw new Error(`DMG not found (pass --dmg <path>): ${defaultDmg}`);
     }
