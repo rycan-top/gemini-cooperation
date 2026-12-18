@@ -51,7 +51,8 @@ import {
 } from "./db.js";
 import { buildConversationUrls, openExportedFile, openGeminiConversation, pasteToGeminiApp } from "./launcher.js";
 import { findMostRecentlyActiveGeminiConv, makeSessionKeyFromTitle, readGeminiLocalSessions } from "./gemini_store.js";
-import { toolEvents } from "../audit.js";
+import { toolEvents, getRecentToolEvents } from "../audit.js";
+import { buildFeedbackReport } from "./feedback.js";
 import { getActiveWorkspaceInfo } from "../tools/workspace.js";
 import { handleWorkspaceRoutes } from "./routes/workspace.js";
 import { handleChangesRoutes } from "./routes/changes.js";
@@ -493,6 +494,21 @@ export async function handleCooperationRequest(req, res, pathname, url) {
       arch: process.arch,
       home_dir: homeDir(),
       capabilities: platformCapabilities(),
+    });
+    return true;
+  }
+
+  if (pathname === "/api/cooperation/feedback/report" && req.method === "GET") {
+    sendJson(res, 200, {
+      ok: true,
+      report: buildFeedbackReport({
+        version: getCurrentAppVersion(),
+        platform: process.platform,
+        arch: process.arch,
+        node: process.version,
+        osRelease: os.release(),
+        recentEvents: getRecentToolEvents(20),
+      }),
     });
     return true;
   }

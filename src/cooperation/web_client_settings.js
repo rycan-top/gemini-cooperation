@@ -671,6 +671,18 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
   document.getElementById("btnOnbSkipTop")?.addEventListener("click", () => completeOnboarding({ silent: true }));
   document.getElementById("btnOnbFinish")?.addEventListener("click", () => completeOnboarding({ silent: false }));
   document.getElementById("btnReopenOnboarding")?.addEventListener("click", () => openOnboardingWizard(1));
+  document.getElementById("btnFeedbackReport")?.addEventListener("click", async () => {
+    try {
+      const data = await api("/api/cooperation/feedback/report");
+      const report = String(data?.report || "");
+      if (!report) throw new Error("报告为空");
+      if (!window.confirm("将生成一份已脱敏的问题报告（版本/系统/最近事件）并复制到剪贴板，确认？" + String.fromCharCode(10,10) + report.slice(0, 600))) return;
+      await navigator.clipboard.writeText(report);
+      toast("✓ 问题报告已复制，可粘贴到 GitHub Issue");
+    } catch (err) {
+      toast("生成报告失败：" + (err?.message || err));
+    }
+  });
 
   document.getElementById("btnOnbOpenAx")?.addEventListener("click", () => {
     if (window.webkit?.messageHandlers?.openAccessibilitySettings) {

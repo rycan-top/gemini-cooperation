@@ -749,6 +749,7 @@ flowchart LR
       </div>
       <div class="settings-row-actions">
         <button id="btnReopenOnboarding" class="btn xs" type="button">预览引导弹窗</button>
+        <button id="btnFeedbackReport" class="btn xs" type="button">反馈/报告问题</button>
       </div>
     </div>
   </div>
