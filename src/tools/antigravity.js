@@ -3,12 +3,12 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { runOsascript } from "../platform.js";
+import { augmentedPath, homeDir, killProcessGroup, sendNotification } from "../platform.js";
 import { z } from "zod";
 import { textResult, truncateText } from "../utils.js";
 import { getEffectiveWorkspaceDir } from "./workspace.js";
 
-const TASKS_ROOT = path.join(os.homedir(), ".gemini", "mac-mcp-run", "agy-tasks");
+const TASKS_ROOT = path.join(homeDir(), ".gemini", "mac-mcp-run", "agy-tasks");
 
 const READ_ONLY_ANNOTATIONS = {
   readOnlyHint: true,
@@ -60,9 +60,10 @@ function normalizeMode(input) {
 function findAgyBinary() {
   const candidates = [
     process.env.MAC_MCP_AGY_BIN,
-    path.join(os.homedir(), ".local", "bin", "agy"),
-    "/opt/homebrew/bin/agy",
-    "/usr/local/bin/agy",
+    path.join(homeDir(), ".local", "bin", process.platform === "win32" ? "agy.exe" : "agy"),
+    ...(process.platform === "win32"
+      ? [path.join(homeDir(), "AppData", "Local", "agy", "agy.exe")]
+      : ["/opt/homebrew/bin/agy", "/usr/local/bin/agy"]),
   ].filter(Boolean);
 
   for (const bin of candidates) {
@@ -102,13 +103,8 @@ function detectQuotaExhausted(parsed, stderrText) {
 }
 
 function fireDesktopNotification(title, message, sound = "Glass") {
-  const script = [
-    "on run argv",
-    "  display notification (item 1 of argv) with title (item 2 of argv) sound name (item 3 of argv)",
-    "end run",
-  ].join("\n");
-  runOsascript(["-e", script, message, title, sound], { timeout: 5000 }).catch(() => {
-    // best-effort notification
+  sendNotification(title, message, { sound }).catch(() => {
+    // best-effort notification (macOS / Windows toast / Linux notify-send)
   });
 }
 
@@ -227,17 +223,7 @@ export async function runStartAntigravityTask({
     detached: true,
     env: {
       ...process.env,
-      PATH: [
-        path.join(os.homedir(), ".local", "bin"),
-        path.dirname(process.execPath),
-        "/opt/homebrew/bin",
-        "/usr/local/bin",
-        "/usr/bin",
-        "/bin",
-        process.env.PATH || "",
-      ]
-        .filter(Boolean)
-        .join(":"),
+      PATH: augmentedPath(),
     },
   });
   fs.closeSync(stdoutFd);
@@ -482,17 +468,7 @@ export function registerAntigravityTools(server) {
           detached: true,
           env: {
             ...process.env,
-            PATH: [
-              path.join(os.homedir(), ".local", "bin"),
-              path.dirname(process.execPath),
-              "/opt/homebrew/bin",
-              "/usr/local/bin",
-              "/usr/bin",
-              "/bin",
-              process.env.PATH || "",
-            ]
-              .filter(Boolean)
-              .join(":"),
+            PATH: augmentedPath(),
           },
         });
 
@@ -741,24 +717,16 @@ export function registerAntigravityTools(server) {
 
         if (isPidAlive(meta.pid)) {
           try {
-            process.kill(-meta.pid, "SIGTERM");
+            killProcessGroup(meta.pid, "SIGTERM");
           } catch {
-            try {
-              process.kill(meta.pid, "SIGTERM");
-            } catch {
-              // ignore
-            }
+            // ignore
           }
           setTimeout(() => {
             if (isPidAlive(meta.pid)) {
               try {
-                process.kill(-meta.pid, "SIGKILL");
+                killProcessGroup(meta.pid, "SIGKILL");
               } catch {
-                try {
-                  process.kill(meta.pid, "SIGKILL");
-                } catch {
-                  // ignore
-                }
+                // ignore
               }
             }
           }, 3000).unref();

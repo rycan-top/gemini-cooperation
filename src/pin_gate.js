@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { runOsascript } from "./platform.js";
+import { homeDir, sendNotification } from "./platform.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -12,7 +12,7 @@ export function getPinStatePath(overridePath) {
   if (overridePath) return resolvePath(overridePath);
   const envVal = process.env.MAC_MCP_PIN_STATE_PATH?.trim();
   if (envVal) return resolvePath(envVal);
-  return path.join(os.homedir(), ".gemini", "mac-mcp-run", "pin-gate.json");
+  return path.join(homeDir(), ".gemini", "mac-mcp-run", "pin-gate.json");
 }
 
 function defaultEnabledFromEnv() {
@@ -138,10 +138,11 @@ function timingSafePinEqual(a, b) {
 }
 
 function sendLocalPinNotification(tool, pin) {
-  if (process.env.MAC_MCP_DISABLE_NOTIFY === "1" || process.platform !== "darwin") return;
-  const esc = (s) => String(s || "").replaceAll("\\", "\\\\").replaceAll('"', '\\"');
-  const script = `display notification "工具 ${esc(tool)} 请求写/执行权限 · 本地 PIN: ${esc(pin)}" with title "Mac MCP 本地 PIN 授权"`;
-  runOsascript(["-e", script], { timeout: 2500 }).catch(() => {});
+  if (process.env.MAC_MCP_DISABLE_NOTIFY === "1") return;
+  sendNotification(
+    "Mac MCP 本地 PIN 授权",
+    `工具 ${tool} 请求写/执行权限 · 本地 PIN: ${pin}`,
+  ).catch(() => {});
 }
 
 /**

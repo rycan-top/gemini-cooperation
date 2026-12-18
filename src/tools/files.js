@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import fsSync from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { resolveGit } from "../platform.js";
+import { homeDir, resolveGit } from "../platform.js";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { assertPathAllowed, resolvePath, textResult, truncateText } from "../utils.js";
@@ -14,12 +14,15 @@ import { getEffectiveWorkspaceDir } from "./workspace.js";
 const execFileAsync = promisify(execFile);
 
 function findRipgrepBinary() {
-  for (const cand of [
-    process.env.MAC_MCP_RG_BIN,
-    "/opt/homebrew/bin/rg",
-    "/usr/local/bin/rg",
-    "/usr/bin/rg",
-  ].filter(Boolean)) {
+  const winCandidates = process.platform === "win32"
+    ? [
+        path.join(homeDir(), ".cargo", "bin", "rg.exe"),
+        path.join(process.env.LOCALAPPDATA || "", "Microsoft", "WinGet", "Links", "rg.exe"),
+        "rg.exe",
+      ]
+    : ["/opt/homebrew/bin/rg", "/usr/local/bin/rg", "/usr/bin/rg"];
+  for (const cand of [process.env.MAC_MCP_RG_BIN, ...winCandidates].filter(Boolean)) {
+    if (cand === "rg.exe") return cand; // rely on PATH lookup at exec time
     try {
       fsSync.accessSync(cand, fsSync.constants.X_OK);
       return cand;
@@ -28,6 +31,76 @@ function findRipgrepBinary() {
     }
   }
   return null;
+}
+
+function globToRegExp(glob) {
+  const escaped = String(glob || "*")
+    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+    .replace(/\*/g, ".*")
+    .replace(/\?/g, ".");
+  return new RegExp(`^${escaped}$`, "i");
+}
+
+async function walkFilesForSearch(rootDir, { maxFiles = 4000, maxDepth = 8 } = {}) {
+  const results = [];
+  async function walk(dir, depth) {
+    if (depth > maxDepth || results.length >= maxFiles) return;
+    let entries;
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (results.length >= maxFiles) break;
+      if (TREE_IGNORED_DIRS.has(entry.name)) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) await walk(full, depth + 1);
+      else if (entry.isFile()) results.push(full);
+    }
+  }
+  await walk(rootDir, 0);
+  return results;
+}
+
+/**
+ * Pure-Node search fallback for platforms without grep/find (Windows)
+ * or when ripgrep/git-grep are unavailable.
+ */
+async function nodeSearchFallback(fullDir, { name_pattern, content_query, max_results }) {
+  const nameRe = name_pattern ? globToRegExp(name_pattern) : null;
+  const files = (await walkFilesForSearch(fullDir)).filter(
+    (file) => !nameRe || nameRe.test(path.basename(file)),
+  );
+  if (!content_query) {
+    const shown = files.slice(0, max_results);
+    const extra = files.length > max_results ? `\n... (${files.length - max_results} more files)` : "";
+    return shown.join("\n") + extra || "No matching files found.";
+  }
+  let contentRe;
+  try {
+    contentRe = new RegExp(content_query, "i");
+  } catch {
+    contentRe = new RegExp(String(content_query).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+  }
+  const matches = [];
+  for (const file of files) {
+    if (matches.length >= max_results) break;
+    let text;
+    try {
+      const st = await fs.stat(file);
+      if (st.size > 2 * 1024 * 1024) continue;
+      text = await fs.readFile(file, "utf8");
+    } catch {
+      continue;
+    }
+    if (text.includes("\0")) continue;
+    const lines = text.split(/\r?\n/);
+    for (let i = 0; i < lines.length && matches.length < max_results; i += 1) {
+      if (contentRe.test(lines[i])) matches.push(`${file}:${i + 1}:${lines[i].slice(0, 300)}`);
+    }
+  }
+  return matches.join("\n") || "No matches found.";
 }
 
 const TREE_IGNORED_DIRS = new Set([
@@ -450,6 +523,9 @@ export function registerFileTools(server) {
             }
           }
 
+          if (process.platform === "win32") {
+            return textResult(truncateText(await nodeSearchFallback(fullDir, { name_pattern, content_query, max_results })));
+          }
           const args = [
             "-rnI",
             "--exclude-dir=.git",
@@ -475,6 +551,9 @@ export function registerFileTools(server) {
             if (err.code === 1) {
               return textResult("No matches found.");
             }
+            if (err.code === "ENOENT") {
+              return textResult(truncateText(await nodeSearchFallback(fullDir, { name_pattern, content_query, max_results })));
+            }
             throw err;
           }
         } else {
@@ -494,6 +573,9 @@ export function registerFileTools(server) {
             }
           }
 
+          if (process.platform === "win32") {
+            return textResult(truncateText(await nodeSearchFallback(fullDir, { name_pattern, max_results })));
+          }
           const args = [
             fullDir,
             "-maxdepth",

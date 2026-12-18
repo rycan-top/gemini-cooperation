@@ -207,17 +207,26 @@ export async function checkForUpdates({
   }
 
   const hasUpdate = compareSemver(latest.version, currentVersion) > 0;
+  // Release assets are macOS .dmg installers; on Windows/Linux the update
+  // route is `git pull` + restart, so never hand out a .dmg download URL.
+  const dmgOnly = process.platform !== "darwin";
   return {
     ok: true,
+    platform: process.platform,
     current_version: currentVersion,
     latest_version: latest.version,
     has_update: hasUpdate,
     status: hasUpdate ? "update_available" : "up_to_date",
     message: hasUpdate
-      ? `发现新版本 v${latest.version}（当前 v${currentVersion}）`
+      ? dmgOnly
+        ? `发现新版本 v${latest.version}（当前 v${currentVersion}）；Windows/Linux 请 git pull 后重启（.dmg 仅适用于 macOS）`
+        : `发现新版本 v${latest.version}（当前 v${currentVersion}）`
       : `已是最新版本（v${currentVersion}）`,
+    ...(dmgOnly && hasUpdate
+      ? { unsupported: true, code: "UNSUPPORTED_PLATFORM", feature: "dmg-update" }
+      : {}),
     source: latest.source,
-    download_url: latest.download_url || latest.release_url,
+    download_url: dmgOnly ? latest.release_url || releasesPageUrl : latest.download_url || latest.release_url,
     release_url: latest.release_url || releasesPageUrl,
     size_bytes: latest.size_bytes,
     ed_signature_present: Boolean(latest.ed_signature),

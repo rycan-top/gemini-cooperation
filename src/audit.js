@@ -1,3 +1,4 @@
+import { homeDir } from "./platform.js";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
@@ -121,7 +122,7 @@ export function getAuditLogPath(overridePath) {
   if (envVal) {
     return resolvePath(envVal);
   }
-  return path.join(os.homedir(), ".gemini", "mac-mcp-run", "audit.jsonl");
+  return path.join(homeDir(), ".gemini", "mac-mcp-run", "audit.jsonl");
 }
 
 function summarizeArgs(args) {
@@ -177,7 +178,7 @@ export function getTransportTracePath(overridePath) {
   if (overridePath) return resolvePath(overridePath);
   const envPath = process.env.MAC_MCP_TRACE_PATH?.trim();
   if (envPath) return resolvePath(envPath);
-  return path.join(os.homedir(), ".gemini", "mac-mcp-run", "transport-trace.jsonl");
+  return path.join(homeDir(), ".gemini", "mac-mcp-run", "transport-trace.jsonl");
 }
 
 /**

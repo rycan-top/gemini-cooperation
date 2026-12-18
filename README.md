@@ -67,7 +67,10 @@ curl -fsSL https://raw.githubusercontent.com/rycan-top/gemini-cooperation/main/s
    - **社区构建版首次打开提示**：若未经过 Apple Developer ID 公证，macOS Gatekeeper 首次可能会提示「无法验证开发者」或「已损坏」，只需放行一次即可正常双击使用：
      - 打开 **「系统设置 → 隐私与安全性」**，在拦截提示旁点击 **「仍要打开」**；
      - 或在终端执行一次：`xattr -cr "/Applications/Gemini Cooperation.app"`
-   - *平台说明*：Releases 预编译 `.dmg` 默认面向 **Apple Silicon（M 系列芯片）+ macOS 13+**；Intel Mac 用户请使用上方源码命令 `npm run install:app` 本地构建。
+   - *平台说明*：Releases 预编译 `.dmg` 默认面向 **Apple Silicon（M 系列芯片）+ macOS 13+**；
+     **Intel Mac** 可本地构建 Universal / x86_64 版（见下方「系统要求与平台支持」），
+     **Windows** 以浏览器纯协作模式运行（见 [`docs/windows.md`](docs/windows.md)）。
+     两者均已完成代码适配，但**尚未真机验证**。
    - 右键菜单栏图标可直接切换「在 Dock 中显示图标」「开机自动启动」「纯协作模式 / 完整协作 + Mac MCP 模式」。
 3. **首次启动权限引导向导（Onboarding）**：
    - 首次打开 `Gemini Cooperation.app` 会弹出 **4 步引导向导**（概览 → 辅助功能 → 额度通道 A/B 说明 → 系统通知与合规提示），提供一键跳转开启「辅助功能」与「系统通知」授权、一键复制 Chrome 扩展目录路径并在返回窗口时自动刷新状态；后续也可从「设置 → 应用更新与引导」或菜单栏 **「首次启动向导…」** 重新打开。
@@ -90,6 +93,36 @@ bash scripts/setup.sh
 > ```bash
 > bash scripts/setup.sh --cooperation-only --build-app --launchagent --yes
 > ```
+
+### 系统要求与平台支持
+
+| 平台 | 形态 | 要求 | 状态 |
+| --- | --- | --- | --- |
+| macOS 13+（Apple Silicon） | 原生 App `.dmg`（lite / standalone） | standalone 零依赖；lite 需本机 Node.js ≥ 22.5 | ✅ 已发布验证 |
+| macOS 13+（Intel） | 原生 App 本地构建 | Xcode Command Line Tools；standalone 需对应架构官方 Node | ⚠️ 代码已适配，**未真机验证** |
+| Windows 10/11 | 浏览器纯协作模式 | Node.js ≥ 22.5（可选 Git for Windows） | ⚠️ 代码已适配，**未真机验证** |
+| Linux | 浏览器纯协作模式 | Node.js ≥ 22.5 | ⚠️ 核心测试在 CI 运行，桌面集成为回退实现 |
+
+**Intel Mac 本地构建**（在任意 Mac 上交叉构建亦可）：
+
+```bash
+npm install
+# Universal（arm64 + x86_64，Swift 主程序与内嵌 Node 均 lipo 合并）：
+# standalone 需先下载 nodejs.org 的 darwin-x64 官方 Node 并指定路径
+COOPERATION_NODE_BIN_X86_64=/path/to/node-v22.x-darwin-x64/bin/node \
+  ARCHS=universal npm run build:dmg:all
+# 仅 Intel 版：
+COOPERATION_NODE_BIN_X86_64=/path/to/node-v22.x-darwin-x64/bin/node \
+  ARCH=x86_64 npm run build:dmg
+# 轻量版（复用本机 Node，无需下载跨架构 Node）：
+ARCHS=universal npm run build:dmg:lite
+```
+
+产物命名：`Gemini-Cooperation-<版本>-<arm64|x86_64|universal>-<lite|standalone>.dmg`。
+
+**Windows 启动**：双击 `start-windows.bat` 或运行 `.\start-windows.ps1`
+（自动检查 Node ≥ 22.5、装依赖、启动纯协作模式并打开浏览器）。
+数据目录、功能降级表与常见问题见 [`docs/windows.md`](docs/windows.md)。
 
 ---
 

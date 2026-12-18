@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { runOsascript } from "./platform.js";
+import { expandTilde, homeDir, sendNotification } from "./platform.js";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
@@ -9,7 +9,7 @@ import { addQueueItem } from "./cooperation/db.js";
 import { getEffectiveWorkspaceDir } from "./tools/workspace.js";
 import { assertPathAllowed, resolvePath } from "./utils.js";
 
-const DEFAULT_RESEARCH_DIR = path.join(os.homedir(), ".gemini-cooperation", "research-jobs");
+const DEFAULT_RESEARCH_DIR = path.join(homeDir(), ".gemini-cooperation", "research-jobs");
 const ALLOWED_ATTACHMENT_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".pdf"]);
 const MIME_BY_EXT = {
   ".png": "image/png",
@@ -82,10 +82,8 @@ export function resetWebBridgeStateForTest() {
 }
 
 function sendResearchNotification(title, body) {
-  if (process.env.MAC_MCP_DISABLE_NOTIFY === "1" || process.platform !== "darwin") return;
-  const esc = (s) => String(s || "").replaceAll("\\", "\\\\").replaceAll('"', '\\"');
-  const script = `display notification "${esc(body)}" with title "${esc(title)}"`;
-  runOsascript(["-e", script], { timeout: 2500 }).catch(() => {});
+  if (process.env.MAC_MCP_DISABLE_NOTIFY === "1") return;
+  sendNotification(title, body).catch(() => {});
 }
 
 function summarizeMarkdown(md, maxChars = 400) {

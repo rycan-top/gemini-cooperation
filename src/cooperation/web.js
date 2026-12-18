@@ -1,4 +1,3 @@
-import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -63,7 +62,18 @@ import { handleTunnelRoutes } from "./routes/tunnel.js";
 import { handlePinRoutes } from "./routes/pin.js";
 import { handleResearchBridgeRoutes } from "./routes/research_bridge.js";
 import { checkForUpdates, checkForHotUpdate, getCurrentAppVersion, getHotUpdateRuntimeInfo } from "./updater.js";
-import { isPortListening } from "../platform.js";
+import {
+  expandTilde,
+  isPortListening,
+  homeDir,
+  openExternal,
+  platformCapabilities,
+  readClipboard,
+  runPlatformCommand,
+  unsupportedResult,
+  writeClipboard,
+  zipDirectoryCommand,
+} from "../platform.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const VENDOR_DIR = path.join(__dirname, "vendor");
@@ -91,46 +101,20 @@ export function getCooperationToken() {
 }
 
 function readMacClipboard() {
-  return new Promise((resolve, reject) => {
-    execFile(
-      "/usr/bin/pbpaste",
-      [],
-      {
-        maxBuffer: 5 * 1024 * 1024,
-        timeout: 4000,
-        encoding: "utf8",
-        env: { ...process.env, LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8", LC_CTYPE: "UTF-8" },
-      },
-      (err, stdout) => {
-        if (err) reject(err);
-        else resolve(stdout || "");
-      },
-    );
-  });
+  return readClipboard();
 }
 
 function writeMacClipboard(text) {
-  return new Promise((resolve, reject) => {
-    const child = execFile("/usr/bin/pbcopy", [], { timeout: 4000 }, (err) => {
-      if (err) reject(err);
-      else resolve({ ok: true });
-    });
-    child.stdin?.end(String(text ?? ""), "utf8");
-  });
+  return writeClipboard(String(text ?? ""));
 }
 
-function openPathInFinderOrDefault(targetPath, reveal = false) {
-  const resolved = path.resolve(String(targetPath || "").replace(/^~(?=\/|$)/, os.homedir()));
+async function openPathInFinderOrDefault(targetPath, reveal = false) {
+  const resolved = path.resolve(expandTilde(String(targetPath || "")));
   if (!fs.existsSync(resolved)) {
     throw new Error(`Path does not exist: ${resolved}`);
   }
-  const args = reveal ? ["-R", resolved] : [resolved];
-  return new Promise((resolve, reject) => {
-    execFile("/usr/bin/open", args, { timeout: 10000 }, (err, _stdout, stderr) => {
-      if (err) reject(new Error(stderr?.trim() || err.message));
-      else resolve({ ok: true, path: resolved, reveal: Boolean(reveal) });
-    });
-  });
+  await openExternal(resolved, { reveal: Boolean(reveal), timeout: 10000 });
+  return { ok: true, path: resolved, reveal: Boolean(reveal), platform: process.platform };
 }
 
 function isLoopbackRequest(req) {
@@ -502,12 +486,27 @@ export async function handleCooperationRequest(req, res, pathname, url) {
     return true;
   }
 
+  if (pathname === "/api/cooperation/platform" && req.method === "GET") {
+    sendJson(res, 200, {
+      ok: true,
+      platform: process.platform,
+      arch: process.arch,
+      home_dir: homeDir(),
+      capabilities: platformCapabilities(),
+    });
+    return true;
+  }
+
   if (pathname === "/api/cooperation/clipboard" && req.method === "GET") {
     try {
       const text = await readMacClipboard();
-      sendJson(res, 200, { ok: true, text });
+      sendJson(res, 200, { ok: true, text, platform: process.platform });
     } catch (err) {
-      sendJson(res, 500, { ok: false, error: err.message });
+      if (err?.unsupported) {
+        sendJson(res, 200, { ...unsupportedResult("clipboard"), text: "" });
+      } else {
+        sendJson(res, 500, { ok: false, error: err.message });
+      }
     }
     return true;
   }
@@ -646,7 +645,12 @@ export async function handleCooperationRequest(req, res, pathname, url) {
   try {
     if (pathname === "/api/cooperation/clipboard" && req.method === "POST") {
       const body = await readJsonBody(req);
-      sendJson(res, 200, await writeMacClipboard(body.text ?? ""));
+      try {
+        sendJson(res, 200, await writeMacClipboard(body.text ?? ""));
+      } catch (err) {
+        if (err?.unsupported) sendJson(res, 200, unsupportedResult("clipboard"));
+        else throw err;
+      }
       return true;
     }
 
@@ -741,7 +745,7 @@ export async function handleCooperationRequest(req, res, pathname, url) {
         return true;
       }
       const settings = getAllSettings();
-      const baseExportDir = settings.effective_export_dir || path.join(os.homedir(), "Documents", "GeminiExports");
+      const baseExportDir = settings.effective_export_dir || path.join(homeDir(), "Documents", "GeminiExports");
       const rawTitle = String(body.title || "gemini-research").trim();
       const safeTitle = rawTitle
         .replace(/[\/\\:*?"<>|]+/g, "-")
@@ -768,7 +772,7 @@ export async function handleCooperationRequest(req, res, pathname, url) {
       // Archive inline data-URI images, local images, and reachable remote images into assets/
       let rewrittenMd = rawMarkdown;
       const imgMatches = [...rawMarkdown.matchAll(/!\[([^\]]*)\]\(([^)]+)\)/g)];
-      const homeDir = os.homedir();
+      const homeDirPath = homeDir();
       let imgIdx = 0;
       const extFromMime = (mime) => {
         const m = String(mime || "").toLowerCase();
@@ -796,9 +800,9 @@ export async function handleCooperationRequest(req, res, pathname, url) {
               rewrittenMd = rewrittenMd.replace(fullMatch, `![${alt}](./assets/${filename})`);
               savedAssets.push({ type: "image", file: `assets/${filename}`, source: "data-uri" });
             }
-          } else if (src.startsWith("/") || src.startsWith("~/")) {
-            const resolved = path.resolve(src.startsWith("~/") ? path.join(homeDir, src.slice(2)) : src);
-            if (resolved.startsWith(homeDir) && fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
+          } else if (src.startsWith("/") || src.startsWith("~/") || src.startsWith("~\\") || /^[a-zA-Z]:[\\/]/.test(src)) {
+            const resolved = path.resolve(expandTilde(src));
+            if (resolved.startsWith(homeDirPath) && fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
               const ext = path.extname(resolved) || ".png";
               const filename = `image-${imgIdx}${ext}`;
               await fsp.copyFile(resolved, path.join(assetsDir, filename));
@@ -864,11 +868,11 @@ export async function handleCooperationRequest(req, res, pathname, url) {
       let zipPath = "";
       const candidateZip = `${bundleDir}.zip`;
       try {
-        await new Promise((resolve, reject) => {
-          execFile("/usr/bin/zip", ["-rq", candidateZip, bundleName], { cwd: baseExportDir, timeout: 15000 }, (err) => {
-            if (err) reject(err);
-            else resolve();
-          });
+        const zipCmd = zipDirectoryCommand({ zipPath: candidateZip, bundleName, cwd: baseExportDir });
+        await runPlatformCommand(zipCmd.file, zipCmd.args, {
+          cwd: baseExportDir,
+          timeout: 15000,
+          env: { ...process.env, ...(zipCmd.env || {}) },
         });
         if (fs.existsSync(candidateZip)) zipPath = candidateZip;
       } catch {

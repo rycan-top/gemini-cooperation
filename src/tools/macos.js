@@ -3,7 +3,15 @@ import os from "node:os";
 import path from "node:path";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
-import { resolveOsascript, runOsascript } from "../platform.js";
+import {
+  homeDir,
+  openExternal,
+  readClipboard,
+  resolveOsascript,
+  sendNotification,
+  unsupportedResult,
+  writeClipboard,
+} from "../platform.js";
 import { z } from "zod";
 import { assertPathAllowed, resolvePath, textResult, truncateText } from "../utils.js";
 
@@ -75,19 +83,20 @@ const SCRIPT_ANNOTATIONS = {
   openWorldHint: true,
 };
 
+function unsupportedToolResult(feature, hint = "") {
+  return textResult(JSON.stringify(unsupportedResult(feature, process.platform, hint), null, 2));
+}
+
 export function registerMacOSTools(server) {
   server.tool(
     "get_clipboard",
-    "Read the current plain-text contents of the macOS clipboard (pbpaste).",
+    "Read the current plain-text contents of the system clipboard (pbpaste on macOS, PowerShell Get-Clipboard on Windows).",
     {},
     READ_ONLY_ANNOTATIONS,
     async () => {
       try {
-        const { stdout } = await execFileAsync("/usr/bin/pbpaste", [], {
-          maxBuffer: 4 * 1024 * 1024,
-          env: { ...process.env, LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8", LC_CTYPE: "UTF-8" },
-        });
-        return textResult(truncateText(stdout));
+        const text = await readClipboard();
+        return textResult(truncateText(text));
       } catch (err) {
         return textResult(`Error reading clipboard: ${err.message}`, true);
       }
@@ -96,14 +105,14 @@ export function registerMacOSTools(server) {
 
   server.tool(
     "set_clipboard",
-    "Write text to the macOS clipboard (pbcopy).",
+    "Write text to the system clipboard (pbcopy on macOS, PowerShell Set-Clipboard on Windows).",
     {
-      text: z.string().describe("Text to copy into the macOS clipboard"),
+      text: z.string().describe("Text to copy into the system clipboard"),
     },
     ACTION_ANNOTATIONS,
     async ({ text }) => {
       try {
-        await runWithStdin("/usr/bin/pbcopy", [], text);
+        await writeClipboard(text);
         return textResult(`Copied ${Buffer.byteLength(text, "utf8")} bytes to clipboard.`);
       } catch (err) {
         return textResult(`Error setting clipboard: ${err.message}`, true);
@@ -113,7 +122,7 @@ export function registerMacOSTools(server) {
 
   server.tool(
     "open_app_or_path",
-    "Open a macOS application, file, folder, or URL using the macOS `open` command.",
+    "Open an application (macOS only), file, folder, or URL using the OS default handler (`open` on macOS, `start` on Windows, `xdg-open` on Linux).",
     {
       app: z.string().optional().describe("Application name (e.g. 'Visual Studio Code', 'Safari', 'Notes')"),
       target: z.string().optional().describe("File path, folder path, or URL to open"),
@@ -130,26 +139,18 @@ export function registerMacOSTools(server) {
           return textResult("Provide at least one of app or target.", true);
         }
 
-        const args = [];
-        if (reveal_in_finder && target) {
-          args.push("-R");
-        } else if (app) {
-          args.push("-a", app);
-        }
-
-        if (target) {
-          const isUrl = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(target);
-          if (isUrl) {
-            args.push(target);
-          } else {
-            const fullPath = resolvePath(target);
-            assertPathAllowed(fullPath);
-            args.push(fullPath);
+        if (app && !target) {
+          if (process.platform !== "darwin") {
+            return unsupportedToolResult("open-app-by-name", "Windows/Linux 请传 target（文件/文件夹/URL 路径）。");
           }
+          await execFileAsync("/usr/bin/open", ["-a", app], { timeout: 15_000 });
+          return textResult(`Executed: open -a ${app}`);
         }
-
-        await execFileAsync("/usr/bin/open", args, { timeout: 15_000 });
-        return textResult(`Executed: open ${args.join(" ")}`);
+        const isUrl = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(target);
+        const value = isUrl ? target : resolvePath(target);
+        if (!isUrl) assertPathAllowed(value);
+        await openExternal(value, { reveal: Boolean(reveal_in_finder), timeout: 15_000 });
+        return textResult(`Opened: ${value}${reveal_in_finder ? " (revealed in file manager)" : ""}`);
       } catch (err) {
         return textResult(`Error opening target: ${err.message}`, true);
       }
@@ -173,7 +174,7 @@ export function registerMacOSTools(server) {
       try {
         const args = language === "javascript" ? ["-l", "JavaScript", "-"] : ["-"];
         const osaBin = resolveOsascript();
-        if (!osaBin) throw new Error("osascript is only supported on macOS");
+        if (!osaBin) return unsupportedToolResult("applescript");
         const { stdout, stderr } = await runWithStdin(osaBin, args, script, timeout_ms);
         const output = [stdout.trim(), stderr.trim()].filter(Boolean).join("\n");
         return textResult(truncateText(output || "(script completed with no output)"));
@@ -208,6 +209,9 @@ export function registerMacOSTools(server) {
     },
     READ_ONLY_ANNOTATIONS,
     async ({ output_path, main_display_only, region, return_image }) => {
+      if (process.platform !== "darwin") {
+        return unsupportedToolResult("screenshot", "Windows 请使用系统截图工具（Win+Shift+S）后把图片路径发给协作面板。");
+      }
       try {
         const outFile = output_path
           ? resolvePath(output_path)
@@ -256,7 +260,7 @@ export function registerMacOSTools(server) {
 
   server.tool(
     "send_notification",
-    "Display a macOS desktop notification.",
+    "Display a desktop notification (macOS notification / Windows toast / Linux notify-send).",
     {
       title: z.string().min(1).describe("Notification title"),
       message: z.string().min(1).describe("Notification body text"),
@@ -265,33 +269,11 @@ export function registerMacOSTools(server) {
     },
     ACTION_ANNOTATIONS,
     async ({ title, message, subtitle, sound }) => {
-      try {
-        const script = [
-          "on run argv",
-          "  set nMsg to item 1 of argv",
-          "  set nTitle to item 2 of argv",
-          "  set nSub to item 3 of argv",
-          "  set nSound to item 4 of argv",
-          "  if nSub is not \"\" and nSound is not \"\" then",
-          "    display notification nMsg with title nTitle subtitle nSub sound name nSound",
-          "  else if nSub is not \"\" then",
-          "    display notification nMsg with title nTitle subtitle nSub",
-          "  else if nSound is not \"\" then",
-          "    display notification nMsg with title nTitle sound name nSound",
-          "  else",
-          "    display notification nMsg with title nTitle",
-          "  end if",
-          "end run",
-        ].join("\n");
-
-        await runOsascript(
-          ["-e", script, message, title, subtitle ?? "", sound ?? ""],
-          { timeout: 10_000 },
-        );
-        return textResult(`Notification sent: "${title}" - "${message}"`);
-      } catch (err) {
-        return textResult(`Error sending notification: ${err.message}`, true);
-      }
+      const body = subtitle ? `${subtitle}\n${message}` : message;
+      const result = await sendNotification(title, body, { sound: sound || "Glass" });
+      if (result.ok) return textResult(`Notification sent: "${title}" - "${message}"`);
+      if (result.unsupported) return unsupportedToolResult("notification");
+      return textResult(`Error sending notification: ${result.error || "unknown error"}`, true);
     },
   );
 
@@ -318,7 +300,7 @@ export function registerMacOSTools(server) {
           out.sort().join('\\n');
         `;
         const osaBin = resolveOsascript();
-        if (!osaBin) throw new Error("osascript is only supported on macOS");
+        if (!osaBin) return unsupportedToolResult("list-running-apps");
         const { stdout } = await runWithStdin(osaBin, ["-l", "JavaScript", "-"], script, 10_000);
         return textResult(stdout.trim() || "No foreground apps detected.");
       } catch (err) {
@@ -329,26 +311,30 @@ export function registerMacOSTools(server) {
 
   server.tool(
     "get_system_info",
-    "Get basic macOS system information (macOS version, hostname, CPU, RAM, disk space).",
+    "Get basic system information (OS version, hostname, CPU, RAM, disk space).",
     {},
     READ_ONLY_ANNOTATIONS,
     async () => {
       try {
         const [swVers, dfOut] = await Promise.all([
-          execFileAsync("/usr/bin/sw_vers", []).then((r) => r.stdout.trim()).catch(() => "unknown"),
-          execFileAsync("/bin/df", ["-h", "/"]).then((r) => r.stdout.trim()).catch(() => "unknown"),
+          process.platform === "darwin"
+            ? execFileAsync("/usr/bin/sw_vers", []).then((r) => r.stdout.trim()).catch(() => "unknown")
+            : Promise.resolve(`${os.type()} ${os.release()}`),
+          process.platform === "win32"
+            ? Promise.resolve("unknown (use PowerShell Get-PSDrive for disk space)")
+            : execFileAsync("/bin/df", ["-h", "/"]).then((r) => r.stdout.trim()).catch(() => "unknown"),
         ]);
 
         const totalGb = (os.totalmem() / 1024 ** 3).toFixed(1);
         const freeGb = (os.freemem() / 1024 ** 3).toFixed(1);
         const info = [
           `Hostname: ${os.hostname()}`,
-          `User: ${os.userInfo().username} (${os.homedir()})`,
+          `User: ${os.userInfo().username} (${homeDir()})`,
           `Arch: ${os.arch()} | CPUs: ${os.cpus().length}`,
           `Memory: ${freeGb} GB free / ${totalGb} GB total`,
           `Uptime: ${(os.uptime() / 3600).toFixed(1)} hours`,
           ``,
-          `--- macOS Version ---`,
+          `--- OS Version (${process.platform}) ---`,
           swVers,
           ``,
           `--- Root Disk ---`,

@@ -3,12 +3,12 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
-import { resolveGit } from "./platform.js";
+import { homeDir, openExternal, resolveGit } from "./platform.js";
 import { getControlState, setControlPaused } from "./control.js";
 import { getSnapshotDir, listAllSnapshots } from "./snapshot.js";
 import { getTransportTracePath, isTransportTraceEnabled } from "./audit.js";
 
-const TASKS_ROOT = path.join(os.homedir(), ".gemini", "mac-mcp-run", "agy-tasks");
+const TASKS_ROOT = path.join(homeDir(), ".gemini", "mac-mcp-run", "agy-tasks");
 
 function isLoopbackRequest(req) {
   const remote = req.socket?.remoteAddress || "";
@@ -1198,7 +1198,7 @@ export async function handleDashboardRequest(req, res, pathname, url) {
     const id = url.searchParams.get("id") || "";
     const detail = await getTaskDetail(id);
     if (detail?.workspace_dir && fs.existsSync(detail.workspace_dir)) {
-      execFile("/usr/bin/open", [detail.workspace_dir], () => {});
+      openExternal(detail.workspace_dir).catch(() => {});
     }
     res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
     res.end(JSON.stringify({ ok: true }));

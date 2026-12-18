@@ -6,15 +6,9 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { z } from "zod";
 import { assertPathAllowed, resolvePath, textResult, truncateText } from "../utils.js";
+import { chromeCandidates } from "../platform.js";
 
-const CHROME_CANDIDATES = [
-  process.env.MAC_MCP_CHROME_BIN,
-  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-  "/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta",
-  "/Applications/Chromium.app/Contents/MacOS/Chromium",
-  "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-  "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-].filter(Boolean);
+const CHROME_CANDIDATES = chromeCandidates();
 
 export function findLocalChromeBinary() {
   for (const bin of CHROME_CANDIDATES) {

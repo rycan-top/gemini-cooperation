@@ -5,12 +5,12 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { resolveGit } from "../platform.js";
+import { resolveGit, homeDir, expandTilde } from "../platform.js";
 import { emitChange, getDb, getDefaultExportDir, listConversations, listFolders, listPrompts, nowIso, organizeConversation, upsertFolder, upsertPrompt } from "./db.js";
 
 const execFileAsync = promisify(execFile);
 // Local copy: importing DEFAULT_DB_DIR from db.js would hit a circular-import TDZ.
-const DEFAULT_DB_DIR = path.join(os.homedir(), ".gemini-cooperation");
+const DEFAULT_DB_DIR = path.join(homeDir(), ".gemini-cooperation");
 
 export function exportBundle() {
   return {
@@ -137,7 +137,7 @@ export function importBundle(rawPayload) {
 }
 
 const ICLOUD_DOCS_DIR = path.join(
-  os.homedir(),
+  homeDir(),
   "Library",
   "Mobile Documents",
   "com~apple~CloudDocs",
@@ -145,9 +145,9 @@ const ICLOUD_DOCS_DIR = path.join(
 
 export function getDefaultSyncPath() {
   if (process.env.GEMINI_COOPERATION_SYNC_PATH) {
-    return path.resolve(process.env.GEMINI_COOPERATION_SYNC_PATH.replace(/^~(?=\/|$)/, os.homedir()));
+    return path.resolve(expandTilde(process.env.GEMINI_COOPERATION_SYNC_PATH));
   }
-  if (fs.existsSync(ICLOUD_DOCS_DIR)) {
+  if (process.platform === "darwin" && fs.existsSync(ICLOUD_DOCS_DIR)) {
     return path.join(ICLOUD_DOCS_DIR, "GeminiCooperation", "cooperation-backup.json");
   }
   return path.join(DEFAULT_DB_DIR, "backups", "cooperation-backup.json");
@@ -155,7 +155,7 @@ export function getDefaultSyncPath() {
 
 function resolveSyncPath(customPath) {
   if (customPath && String(customPath).trim()) {
-    return path.resolve(String(customPath).trim().replace(/^~(?=\/|$)/, os.homedir()));
+    return path.resolve(expandTilde(String(customPath).trim()));
   }
   return getDefaultSyncPath();
 }

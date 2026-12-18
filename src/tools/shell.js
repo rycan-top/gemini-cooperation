@@ -7,14 +7,14 @@ import path from "node:path";
 import { z } from "zod";
 import { assertPathAllowed, resolvePath, textResult, truncateText } from "../utils.js";
 import { readWorkspaceStateSync } from "./workspace.js";
-import { resolveShell } from "../platform.js";
+import { homeDir, resolveShell, shellCommand } from "../platform.js";
 
 export { resolveShell };
 
 function getShellJobsDir() {
   const custom = process.env.MAC_MCP_SHELL_JOBS_DIR?.trim();
   if (custom) return resolvePath(custom);
-  return path.join(os.homedir(), ".gemini", "mac-mcp-run", "shell-jobs");
+  return path.join(homeDir(), ".gemini", "mac-mcp-run", "shell-jobs");
 }
 
 function isPidAlive(pid) {
@@ -98,9 +98,10 @@ export function runShellCommand({ command, cwd, timeout_ms } = {}) {
   );
 
   return new Promise((resolve) => {
+    const shellCmd = shellCommand(command);
     const child = execFile(
-      resolveShell(),
-      ["-lc", command],
+      shellCmd.file,
+      shellCmd.args,
       {
         cwd: resolvedCwd,
         timeout: effectiveTimeout,
@@ -208,9 +209,9 @@ export function registerShellTools(server) {
   const defaultTimeout = getDefaultShellTimeoutMs();
   server.tool(
     "run_shell",
-    "Run a shell command in zsh on this Mac (for building code, running scripts, git, package managers, or editing configs).",
+    "Run a shell command in the platform shell (zsh/bash on macOS/Linux, PowerShell on Windows) for building code, running scripts, git, package managers, or editing configs.",
     {
-      command: z.string().min(1).describe("The zsh command string to execute"),
+      command: z.string().min(1).describe("The shell command string to execute (zsh/bash syntax on POSIX, PowerShell syntax on Windows)"),
       cwd: z.string().optional().describe("Working directory (defaults to user home directory)"),
       timeout_ms: z
         .number()
@@ -260,7 +261,7 @@ export function registerShellTools(server) {
     "run_background_shell",
     "Start a headless background shell job (dev server, watcher, or long build) without blocking the MCP request or opening a Terminal window. Use read_shell_job / stop_shell_job to monitor and stop it.",
     {
-      command: z.string().min(1).describe("The zsh command to run in the background"),
+      command: z.string().min(1).describe("The shell command to run in the background (PowerShell syntax on Windows)"),
       cwd: z.string().optional().describe("Working directory (defaults to active workspace, or ~)"),
       label: z.string().optional().describe("Optional short label for this background job"),
     },
@@ -293,7 +294,8 @@ export function registerShellTools(server) {
         const logPath = path.join(jobDir, "output.log");
 
         const outFd = fs.openSync(logPath, "w");
-        const child = spawn(resolveShell(), ["-lc", command], {
+        const bgShellCmd = shellCommand(command);
+        const child = spawn(bgShellCmd.file, bgShellCmd.args, {
           cwd: resolvedCwd,
           stdio: ["ignore", outFd, outFd],
           detached: true,
@@ -496,6 +498,8 @@ export function registerShellTools(server) {
         let signaled = false;
         if (alive) {
           try {
+            // Negative PID = process group on POSIX; unsupported on Windows.
+            if (process.platform === "win32") throw new Error("no process groups on Windows");
             process.kill(-meta.pid, signal);
             signaled = true;
           } catch {

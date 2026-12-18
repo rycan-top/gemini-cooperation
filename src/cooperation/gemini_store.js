@@ -1,3 +1,4 @@
+import { homeDir, expandTilde } from "../platform.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -19,10 +20,11 @@ export function makeSessionKeyFromTitle(title) {
 
 export function locateGeminiChatStore() {
   if (process.env.GEMINI_APP_CHAT_STORE_PATH) {
-    const p = path.resolve(process.env.GEMINI_APP_CHAT_STORE_PATH.replace(/^~(?=\/|$)/, os.homedir()));
+    const p = path.resolve(expandTilde(process.env.GEMINI_APP_CHAT_STORE_PATH));
     return fs.existsSync(p) ? p : null;
   }
-  const base = path.join(os.homedir(), "Library", "Caches", "com.google.GeminiMacOS", "Gemini");
+  if (process.platform !== "darwin") return null; // Gemini.app cache is macOS-only
+  const base = path.join(homeDir(), "Library", "Caches", "com.google.GeminiMacOS", "Gemini");
   if (!fs.existsSync(base)) return null;
   try {
     const entries = fs.readdirSync(base, { withFileTypes: true });
@@ -53,7 +55,14 @@ export function locateGeminiChatStore() {
 export function readGeminiLocalSessions({ limit = 40, includeEmpty = false } = {}) {
   const storePath = locateGeminiChatStore();
   if (!storePath) {
-    return { available: false, store_path: null, sessions: [] };
+    return {
+      available: false,
+      store_path: null,
+      sessions: [],
+      ...(process.platform !== "darwin"
+        ? { unsupported: true, code: "UNSUPPORTED_PLATFORM", feature: "gemini-native-app-sessions", platform: process.platform }
+        : {}),
+    };
   }
   const safeLimit = Math.max(1, Math.min(200, Number(limit) || 40));
   let db = null;

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { appendAuditLog, emitToolEvent, emitWorkspaceChange, redactSecrets } from "./audit.js";
+import { expandTilde, homeDir, splitPathList } from "./platform.js";
 
 /**
  * Expand leading ~ to the user's home directory and resolve to an absolute path.
@@ -10,13 +11,7 @@ export function resolvePath(inputPath) {
   if (!inputPath || typeof inputPath !== "string") {
     throw new Error("Path must be a non-empty string.");
   }
-  const expanded =
-    inputPath === "~"
-      ? os.homedir()
-      : inputPath.startsWith("~/")
-        ? path.join(os.homedir(), inputPath.slice(2))
-        : inputPath;
-  return path.resolve(expanded);
+  return path.resolve(expandTilde(inputPath));
 }
 
 /**
@@ -58,6 +53,15 @@ const SENSITIVE_FILE_RELATIVE = [
   path.join(".npmrc"),
 ];
 
+const WINDOWS_BROWSER_PROFILE_ROOTS = [
+  path.join("AppData", "Local", "Google", "Chrome", "User Data"),
+  path.join("AppData", "Local", "Google", "Chrome Beta", "User Data"),
+  path.join("AppData", "Local", "Chromium", "User Data"),
+  path.join("AppData", "Local", "BraveSoftware", "Brave-Browser", "User Data"),
+  path.join("AppData", "Local", "Microsoft", "Edge", "User Data"),
+  path.join("AppData", "Roaming", "Mozilla", "Firefox"),
+];
+
 const BROWSER_PROFILE_ROOTS = [
   path.join("Library", "Application Support", "Google", "Chrome"),
   path.join("Library", "Application Support", "Google", "Chrome Beta"),
@@ -83,6 +87,11 @@ const SENSITIVE_BROWSER_FILENAMES = new Set([
 ]);
 
 function isUnderPath(target, root) {
+  if (process.platform === "win32") {
+    const t = target.toLowerCase();
+    const r = root.toLowerCase();
+    return t === r || t.startsWith(r + path.sep);
+  }
   return target === root || target.startsWith(root + path.sep);
 }
 
@@ -91,7 +100,7 @@ function isUnderPath(target, root) {
  */
 export function getSensitivePathReason(resolvedPath) {
   const realTarget = resolveRealPathOrAncestor(resolvedPath);
-  const home = resolveRealPathOrAncestor(os.homedir());
+  const home = resolveRealPathOrAncestor(homeDir());
 
   for (const rel of SENSITIVE_DIR_RELATIVE) {
     const abs = path.join(home, rel);
@@ -107,7 +116,7 @@ export function getSensitivePathReason(resolvedPath) {
   }
   const baseLower = path.basename(realTarget).toLowerCase();
   if (SENSITIVE_BROWSER_FILENAMES.has(baseLower)) {
-    for (const relRoot of BROWSER_PROFILE_ROOTS) {
+    for (const relRoot of [...BROWSER_PROFILE_ROOTS, ...WINDOWS_BROWSER_PROFILE_ROOTS]) {
       const absRoot = path.join(home, relRoot);
       if (isUnderPath(realTarget, absRoot)) {
         return `Protected browser credential/cookie store (~/${relRoot})`;
@@ -118,7 +127,8 @@ export function getSensitivePathReason(resolvedPath) {
 }
 
 /**
- * Optionally enforce MAC_MCP_ALLOWED_DIRS (colon-separated absolute prefixes),
+ * Optionally enforce MAC_MCP_ALLOWED_DIRS (path-list separated absolute prefixes:
+ * ":" on POSIX, ";" on Windows so drive letters survive),
  * and ALWAYS enforce sensitive-path denylist + dangling-symlink protection
  * (unless MAC_MCP_ALLOW_SENSITIVE_PATHS=1 is explicitly set).
  */
@@ -155,8 +165,7 @@ export function assertPathAllowed(resolvedPath) {
   if (!raw) return;
 
   const realTarget = resolveRealPathOrAncestor(resolvedPath);
-  const allowedRoots = raw
-    .split(":")
+  const allowedRoots = splitPathList(raw)
     .map((entry) => entry.trim())
     .filter(Boolean)
     .map((entry) => resolveRealPathOrAncestor(resolvePath(entry)));

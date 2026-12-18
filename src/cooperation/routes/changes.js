@@ -4,7 +4,7 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { resolveGit } from "../../platform.js";
+import { openExternal, resolveGit } from "../../platform.js";
 import {
   appendFileToActiveCheckpoint,
   createCheckpoint,
@@ -341,10 +341,12 @@ export async function handleChangesRoutes(req, res, pathname, url, ctx) {
         // Non-git fallback: diff against latest pre-edit snapshot if available
         const snaps = await listFileSnapshots(abs).catch(() => []);
         if (snaps[0]?.snapshotPath && fs.existsSync(snaps[0].snapshotPath)) {
+          // git diff --no-index is cross-platform (no /usr/bin/diff on Windows);
+          // it exits 1 when files differ, which is the expected case here.
           diff = await new Promise((resolve) => {
             execFile(
-              "/usr/bin/diff",
-              ["-u", "--label", `a/${file} (快照)`, "--label", `b/${file} (当前)`, snaps[0].snapshotPath, abs],
+              resolveGit(),
+              ["diff", "--no-index", "--", snaps[0].snapshotPath, abs],
               { timeout: 6000, maxBuffer: 2 * 1024 * 1024 },
               (_err, stdout) => resolve(String(stdout || "").trim()),
             );
@@ -389,13 +391,8 @@ export async function handleChangesRoutes(req, res, pathname, url, ctx) {
           sendJson(res, 404, { ok: false, error: `文件不存在: ${resolved}` });
           return true;
         }
-        await new Promise((resolve, reject) => {
-          execFile("/usr/bin/open", [resolved], { timeout: 6000 }, (err) => {
-            if (err) reject(err);
-            else resolve();
-          });
-        });
-        sendJson(res, 200, { ok: true, opened: resolved });
+        await openExternal(resolved, { timeout: 6000 });
+        sendJson(res, 200, { ok: true, opened: resolved, platform: process.platform });
         return true;
       }
 

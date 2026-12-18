@@ -1,3 +1,4 @@
+import { homeDir } from "./platform.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -5,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ENV_PATH = path.resolve(__dirname, "..", ".env");
-const USER_ENV_PATH = path.join(os.homedir(), ".gemini-cooperation", ".env");
+const USER_ENV_PATH = path.join(homeDir(), ".gemini-cooperation", ".env");
 
 /**
  * Load key=value pairs from a `.env` file into `process.env`

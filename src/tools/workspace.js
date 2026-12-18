@@ -3,7 +3,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { resolveGit } from "../platform.js";
+import { resolveGit, homeDir } from "../platform.js";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { assertPathAllowed, resolvePath, textResult, truncateText } from "../utils.js";
@@ -12,7 +12,7 @@ const execFileAsync = promisify(execFile);
 function getWorkspaceStatePath() {
   const custom = process.env.MAC_MCP_WORKSPACE_STATE_PATH?.trim();
   if (custom) return resolvePath(custom);
-  return path.join(os.homedir(), ".gemini", "mac-mcp-run", "workspace.json");
+  return path.join(homeDir(), ".gemini", "mac-mcp-run", "workspace.json");
 }
 
 const READ_ONLY_ANNOTATIONS = {

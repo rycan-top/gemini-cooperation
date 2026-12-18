@@ -1,11 +1,12 @@
+import { homeDir } from "./platform.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { getEffectiveServerName } from "./control.js";
 
-const DEFAULT_STATE_PATH = path.join(os.homedir(), ".gemini", "mac-mcp-oauth-state.json");
-const DEFAULT_SECRETS_PATH = path.join(os.homedir(), ".gemini", "mac-mcp-secrets.json");
+const DEFAULT_STATE_PATH = path.join(homeDir(), ".gemini", "mac-mcp-oauth-state.json");
+const DEFAULT_SECRETS_PATH = path.join(homeDir(), ".gemini", "mac-mcp-secrets.json");
 
 function ensureDir(filePath) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -257,7 +258,7 @@ export class OAuth21Provider {
       // keep raw
     }
 
-    const allowedDirs = process.env.MAC_MCP_ALLOWED_DIRS || os.homedir();
+    const allowedDirs = process.env.MAC_MCP_ALLOWED_DIRS || homeDir();
 
     return `<!doctype html>
 <html lang="zh-CN">

@@ -9,12 +9,17 @@ import { getControlState } from "../control.js";
 import { getSnapshotDir } from "../snapshot.js";
 import { isDesktopCdpEnabled } from "./desktop.js";
 import { getShellAllowlist, isSafeModeEnabled, resolveShell } from "./shell.js";
+import { homeDir, platformCapabilities, shellCommand, splitPathList } from "../platform.js";
 
 const execFileAsync = promisify(execFile);
 
 async function checkBinary(name) {
   try {
-    const { stdout } = await execFileAsync(resolveShell(), ["-lc", `command -v ${name}`], {
+    const probe = process.platform === "win32"
+      ? `(Get-Command ${name} -ErrorAction SilentlyContinue).Source`
+      : `command -v ${name}`;
+    const shellCmd = shellCommand(probe);
+    const { stdout } = await execFileAsync(shellCmd.file, shellCmd.args, {
       timeout: 5000,
     });
     const binPath = stdout.trim();
@@ -99,7 +104,7 @@ async function probePublicTunnelHealth(home) {
  * Run a full health check report (shared by the MCP tool and CLI `--doctor`).
  */
 export async function runDoctorCheck({ probeTunnel = true } = {}) {
-  const home = os.homedir();
+  const home = homeDir();
   const [ngrok, cloudflared, tailscale, git, tunnelHealth] = await Promise.all([
     checkBinary("ngrok"),
     checkBinary("cloudflared"),
@@ -116,9 +121,7 @@ export async function runDoctorCheck({ probeTunnel = true } = {}) {
   );
 
   const allowedDirsRaw = process.env.MAC_MCP_ALLOWED_DIRS?.trim() || "";
-  const allowedDirs = allowedDirsRaw
-    ? allowedDirsRaw.split(":").map((s) => s.trim()).filter(Boolean)
-    : [];
+  const allowedDirs = allowedDirsRaw ? splitPathList(allowedDirsRaw) : [];
 
   const shellAllowlist = getShellAllowlist();
   const safeMode = isSafeModeEnabled();
@@ -130,6 +133,8 @@ export async function runDoctorCheck({ probeTunnel = true } = {}) {
   const report = {
     ok: true,
     platform: `${process.platform} (${process.arch})`,
+    capabilities: platformCapabilities(),
+    shell: resolveShell(),
     nodeVersion: process.version,
     toolProfile,
     sandbox: {
@@ -163,7 +168,9 @@ export async function runDoctorCheck({ probeTunnel = true } = {}) {
 
   if (allowedDirs.length === 0) {
     report.recommendations.push(
-      "Set MAC_MCP_ALLOWED_DIRS (e.g. ~/Projects:~/Developer) if exposing over HTTP/tunnel.",
+      process.platform === "win32"
+        ? "Set MAC_MCP_ALLOWED_DIRS (e.g. C:\\Projects;C:\\Developer, semicolon-separated) if exposing over HTTP/tunnel."
+        : "Set MAC_MCP_ALLOWED_DIRS (e.g. ~/Projects:~/Developer) if exposing over HTTP/tunnel.",
     );
   }
   if (secretsFile.exists && secretsFile.overlyPermissive) {

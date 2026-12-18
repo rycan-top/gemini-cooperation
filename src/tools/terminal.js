@@ -2,7 +2,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { resolveOsascript } from "../platform.js";
+import { resolveOsascript, homeDir } from "../platform.js";
 import { z } from "zod";
 import { assertPathAllowed, resolvePath, textResult, truncateText } from "../utils.js";
 import {
@@ -119,9 +119,10 @@ function sleep(ms) {
 }
 
 export function isItermInstalled() {
+  if (process.platform !== "darwin") return false;
   return (
     fs.existsSync("/Applications/iTerm.app") ||
-    fs.existsSync(path.join(os.homedir(), "Applications", "iTerm.app"))
+    fs.existsSync(path.join(homeDir(), "Applications", "iTerm.app"))
   );
 }
 

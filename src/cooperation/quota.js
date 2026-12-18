@@ -1,3 +1,4 @@
+import { homeDir, resolvePython } from "../platform.js";
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -83,7 +84,7 @@ function resolveFleetCliPath() {
 function resolveFleetSecretsPath() {
   const envPath = String(process.env.FLEET_SECRETS_PATH || "").trim();
   if (envPath) return envPath;
-  return path.join(os.homedir(), ".gemini-cooperation", "secrets.env");
+  return path.join(homeDir(), ".gemini-cooperation", "secrets.env");
 }
 
 function readFleetSecretsRawMap() {
@@ -403,11 +404,12 @@ export async function syncGcpCreditsLive() {
 function resolveAgyBin() {
   const explicit = String(process.env.MAC_MCP_AGY_BIN || "").trim();
   if (explicit && fs.existsSync(explicit)) return explicit;
-  const home = os.homedir();
+  const home = homeDir();
   const candidates = [
-    path.join(home, ".local", "bin", "agy"),
-    "/opt/homebrew/bin/agy",
-    "/usr/local/bin/agy",
+    path.join(home, ".local", "bin", process.platform === "win32" ? "agy.exe" : "agy"),
+    ...(process.platform === "win32"
+      ? [path.join(home, "AppData", "Local", "agy", "agy.exe")]
+      : ["/opt/homebrew/bin/agy", "/usr/local/bin/agy"]),
   ];
   for (const p of candidates) {
     if (fs.existsSync(p)) return p;
@@ -617,11 +619,7 @@ export async function triggerFleetWakeup({ pool = "" } = {}) {
 }
 
 function resolvePythonBin() {
-  const candidates = ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"];
-  for (const p of candidates) {
-    if (fs.existsSync(p)) return p;
-  }
-  return "python3";
+  return resolvePython();
 }
 
 function buildRoutingAdvice(data) {

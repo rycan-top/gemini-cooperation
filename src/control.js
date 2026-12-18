@@ -1,3 +1,4 @@
+import { homeDir } from "./platform.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -7,7 +8,7 @@ export function getControlStatePath(overridePath) {
   if (overridePath) return resolvePath(overridePath);
   const envVal = process.env.MAC_MCP_CONTROL_STATE_PATH?.trim();
   if (envVal) return resolvePath(envVal);
-  return path.join(os.homedir(), ".gemini", "mac-mcp-run", "control-state.json");
+  return path.join(homeDir(), ".gemini", "mac-mcp-run", "control-state.json");
 }
 
 function sanitizeServerName(name) {

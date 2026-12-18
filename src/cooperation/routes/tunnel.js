@@ -23,7 +23,18 @@ export async function handleTunnelRoutes(req, res, pathname, _url, ctx) {
       ctx.broadcastSse?.("tunnel_updated", status);
       sendJson(res, 200, status);
     } catch (err) {
-      sendJson(res, 400, { ok: false, error: err?.message || String(err) });
+      if (err?.unsupported) {
+        sendJson(res, 200, {
+          ok: false,
+          unsupported: true,
+          code: err.code || "UNSUPPORTED_PLATFORM",
+          feature: err.feature || "tunnel",
+          platform: process.platform,
+          error: err.message,
+        });
+      } else {
+        sendJson(res, 400, { ok: false, error: err?.message || String(err) });
+      }
     }
     return true;
   }

@@ -3,19 +3,19 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { runOsascript } from "../platform.js";
+import { homeDir, sendNotification } from "../platform.js";
 import { z } from "zod";
 import { textResult, truncateText } from "../utils.js";
 import { getEffectiveWorkspaceDir } from "./workspace.js";
 
-const DESKTOP_TASKS_ROOT = path.join(os.homedir(), ".gemini", "mac-mcp-run", "desktop-tasks");
-const BRAIN_ROOT = path.join(os.homedir(), ".gemini", "antigravity", "brain");
+const DESKTOP_TASKS_ROOT = path.join(homeDir(), ".gemini", "mac-mcp-run", "desktop-tasks");
+const BRAIN_ROOT = path.join(homeDir(), ".gemini", "antigravity", "brain");
 const DEFAULT_PORT_FILE =
   process.platform === "darwin"
-    ? path.join(os.homedir(), "Library", "Application Support", "Antigravity", "DevToolsActivePort")
+    ? path.join(homeDir(), "Library", "Application Support", "Antigravity", "DevToolsActivePort")
     : process.platform === "win32"
-      ? path.join(process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming"), "Antigravity", "DevToolsActivePort")
-      : path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "Antigravity", "DevToolsActivePort");
+      ? path.join(process.env.APPDATA || path.join(homeDir(), "AppData", "Roaming"), "Antigravity", "DevToolsActivePort")
+      : path.join(process.env.XDG_CONFIG_HOME || path.join(homeDir(), ".config"), "Antigravity", "DevToolsActivePort");
 
 const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -233,12 +233,7 @@ function detectQuotaExhaustedText(text) {
 }
 
 function fireDesktopNotification(title, message, sound = "Glass") {
-  const script = [
-    "on run argv",
-    "  display notification (item 1 of argv) with title (item 2 of argv) sound name (item 3 of argv)",
-    "end run",
-  ].join("\n");
-  runOsascript(["-e", script, message, title, sound], { timeout: 5000 }).catch(() => {});
+  sendNotification(title, message, { sound }).catch(() => {});
 }
 
 export async function parseTranscriptSummary(conversationId, { baselineStepCount = 0, brainRoot = BRAIN_ROOT, tailChars = 6000 } = {}) {

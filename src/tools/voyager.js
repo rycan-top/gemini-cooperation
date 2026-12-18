@@ -1,3 +1,4 @@
+import { homeDir } from "../platform.js";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -10,7 +11,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const VOYAGER_PROBE_URI = "ui://voyager/probe.html";
 export const MCP_APP_MIME = "text/html;profile=mcp-app";
 const DEFAULT_HTML_PATH = path.resolve(__dirname, "..", "apps", "voyager-probe.html");
-const REPORT_DIR = path.join(os.homedir(), ".gemini", "mac-mcp-run", "voyager-probe");
+const REPORT_DIR = path.join(homeDir(), ".gemini", "mac-mcp-run", "voyager-probe");
 
 async function loadProbeHtml() {
   const htmlPath = process.env.MAC_MCP_VOYAGER_PROBE_HTML || DEFAULT_HTML_PATH;

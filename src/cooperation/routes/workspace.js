@@ -1,4 +1,4 @@
-import { runOsascript } from "../../platform.js";
+import { pickFolder, runOsascript, unsupportedResult } from "../../platform.js";
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -107,6 +107,13 @@ function extractErrorSnippetFromTerminal(rawText) {
 }
 
 async function pickMacFolderViaDialog({ prompt = "选择项目工作区文件夹", initialPath = "" } = {}) {
+  if (process.platform === "win32") {
+    const picked = await pickFolder({ prompt, initialPath });
+    return { cancelled: Boolean(picked.cancelled), path: picked.path || "" };
+  }
+  if (process.platform !== "darwin") {
+    return { ...unsupportedResult("folder-picker", process.platform, "请手动输入文件夹路径。"), cancelled: true, path: "" };
+  }
   const safePrompt = String(prompt || "选择项目工作区文件夹").replace(/["\\\n\r]/g, " ");
   let defaultLocClause = "";
   if (initialPath) {
@@ -412,7 +419,14 @@ export async function handleWorkspaceRoutes(req, res, pathname, url, ctx) {
           initialPath: body.initial_path || "",
         });
         if (picked.cancelled || !picked.path) {
-          sendJson(res, 200, { ok: true, cancelled: true, path: "" });
+          sendJson(res, 200, {
+            ok: !picked.unsupported,
+            cancelled: true,
+            path: "",
+            ...(picked.unsupported
+              ? { unsupported: true, code: picked.code, feature: picked.feature, platform: picked.platform, error: picked.error }
+              : {}),
+          });
           return true;
         }
         assertPathAllowed(picked.path);

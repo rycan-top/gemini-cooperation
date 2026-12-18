@@ -20,6 +20,10 @@ DO_NOTARIZE="${COOPERATION_NOTARIZE:-0}"
 REQUIRE_DEV_ID="${COOPERATION_REQUIRE_DEV_ID:-0}"
 DO_UNIVERSAL=0
 VERSION_OVERRIDE=""
+# Target architecture(s): --arch arm64|x86_64|universal, or env
+# ARCH=x86_64 / ARCHS=universal / ARCHS="arm64 x86_64".
+# Default: host architecture only.
+ARCH_REQUEST="${ARCHS:-${ARCH:-}}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -29,19 +33,44 @@ while [[ $# -gt 0 ]]; do
     --dmg) DO_DMG=1; shift ;;
     --notarize) DO_NOTARIZE=1; REQUIRE_DEV_ID=1; shift ;;
     --require-dev-id) REQUIRE_DEV_ID=1; shift ;;
-    --universal) DO_UNIVERSAL=1; shift ;;
+    --universal) DO_UNIVERSAL=1; ARCH_REQUEST="universal"; shift ;;
+    --arch) ARCH_REQUEST="${2:-}"; shift 2 ;;
     --version) VERSION_OVERRIDE="${2:-}"; shift 2 ;;
     -h|--help)
-      echo "Usage: bash apps/gemini-cooperation-menubar/build.sh [--lite | --both] [--install] [--dmg] [--notarize] [--universal] [--version X.Y.Z]"
+      echo "Usage: bash apps/gemini-cooperation-menubar/build.sh [--lite | --both] [--install] [--dmg] [--notarize] [--universal | --arch arm64|x86_64|universal] [--version X.Y.Z]"
+      echo "Env: ARCH=x86_64 | ARCHS=universal; standalone cross-arch Node via COOPERATION_NODE_BIN_ARM64 / COOPERATION_NODE_BIN_X86_64"
       exit 0
       ;;
     *) shift ;;
   esac
 done
 
+HOST_ARCH="$(uname -m)"
+case "${HOST_ARCH}" in
+  arm64|aarch64) HOST_ARCH="arm64" ;;
+  x86_64|amd64) HOST_ARCH="x86_64" ;;
+esac
+
+TARGET_ARCHS=()
+case "$(echo "${ARCH_REQUEST}" | tr ',' ' ' | xargs 2>/dev/null || true)" in
+  "" ) TARGET_ARCHS=("${HOST_ARCH}") ;;
+  universal|"arm64 x86_64"|"x86_64 arm64") TARGET_ARCHS=(arm64 x86_64); DO_UNIVERSAL=1 ;;
+  arm64) TARGET_ARCHS=(arm64) ;;
+  x86_64) TARGET_ARCHS=(x86_64) ;;
+  *)
+    echo "❌ 不支持的架构: ${ARCH_REQUEST}（可选 arm64 / x86_64 / universal）" >&2
+    exit 1
+    ;;
+esac
+if [[ "${#TARGET_ARCHS[@]}" -gt 1 ]]; then
+  ARCH_TAG="universal"
+else
+  ARCH_TAG="${TARGET_ARCHS[0]}"
+fi
+echo "→ 目标架构: ${TARGET_ARCHS[*]}（host: ${HOST_ARCH}，DMG 标签: ${ARCH_TAG}）"
+
 if [[ "${DO_BOTH}" -eq 1 ]]; then
-  COMMON_ARGS=(--dmg)
-  [[ "${DO_UNIVERSAL}" -eq 1 ]] && COMMON_ARGS+=(--universal)
+  COMMON_ARGS=(--dmg --arch "${ARCH_TAG}")
   [[ "${DO_NOTARIZE}" -eq 1 ]] && COMMON_ARGS+=(--notarize)
   [[ "${REQUIRE_DEV_ID}" -eq 1 ]] && COMMON_ARGS+=(--require-dev-id)
   [[ -n "${VERSION_OVERRIDE}" ]] && COMMON_ARGS+=(--version "${VERSION_OVERRIDE}")
@@ -78,7 +107,7 @@ find_node22() {
       candidates+=("$p")
     done < <(ls -1d "${HOME}/.nvm/versions/node"/v2[2-9]*/bin/node 2>/dev/null | sort -Vr || true)
   fi
-  candidates+=("/opt/homebrew/opt/node@22/bin/node" "/opt/homebrew/bin/node" "/usr/local/bin/node")
+  candidates+=("/opt/homebrew/opt/node@22/bin/node" "/opt/homebrew/bin/node" "/usr/local/opt/node@22/bin/node" "/usr/local/bin/node")
   if command -v node >/dev/null 2>&1; then
     candidates+=("$(command -v node)")
   fi
@@ -225,11 +254,18 @@ SWIFT_SOURCES=(
   "${APP_SRC_DIR}/web_delegates.swift"
 )
 
-if [[ "${DO_UNIVERSAL}" -eq 1 ]]; then
-  echo "→ 正在编译 Universal Binary (arm64 + x86_64)..."
-  swiftc "${SWIFTC_FLAGS[@]}" -target arm64-apple-macosx13.0 "${SWIFT_SOURCES[@]}" -o "${ICON_TMP_DIR}/bin_arm64"
-  swiftc "${SWIFTC_FLAGS[@]}" -target x86_64-apple-macosx13.0 "${SWIFT_SOURCES[@]}" -o "${ICON_TMP_DIR}/bin_x86_64"
-  /usr/bin/lipo -create -output "${MACOS_DIR}/GeminiCooperation" "${ICON_TMP_DIR}/bin_arm64" "${ICON_TMP_DIR}/bin_x86_64"
+if [[ "${#TARGET_ARCHS[@]}" -gt 1 ]]; then
+  echo "→ 正在编译 Universal Binary (${TARGET_ARCHS[*]})..."
+  SLICES=()
+  for arch in "${TARGET_ARCHS[@]}"; do
+    swiftc "${SWIFTC_FLAGS[@]}" -target "${arch}-apple-macosx13.0" "${SWIFT_SOURCES[@]}" -o "${ICON_TMP_DIR}/bin_${arch}"
+    SLICES+=("${ICON_TMP_DIR}/bin_${arch}")
+  done
+  /usr/bin/lipo -create -output "${MACOS_DIR}/GeminiCooperation" "${SLICES[@]}"
+  echo "→ Swift 主程序架构: $(/usr/bin/lipo -archs "${MACOS_DIR}/GeminiCooperation" 2>/dev/null || echo unknown)"
+elif [[ "${TARGET_ARCHS[0]}" != "${HOST_ARCH}" ]]; then
+  echo "→ 正在交叉编译 ${TARGET_ARCHS[0]} 二进制（host: ${HOST_ARCH}）..."
+  swiftc "${SWIFTC_FLAGS[@]}" -target "${TARGET_ARCHS[0]}-apple-macosx13.0" "${SWIFT_SOURCES[@]}" -o "${MACOS_DIR}/GeminiCooperation"
 else
   swiftc "${SWIFTC_FLAGS[@]}" "${SWIFT_SOURCES[@]}" -o "${MACOS_DIR}/GeminiCooperation"
 fi
@@ -267,24 +303,83 @@ if [[ -d "${REPO_ROOT}/node_modules" ]]; then
   find "${SERVER_RES_DIR}/node_modules" -type d \( -name "test" -o -name "tests" -o -name "__tests__" -o -name "docs" -o -name "examples" \) -prune -exec rm -rf {} + 2>/dev/null || true
 fi
 
-if [[ "${LITE_MODE}" -eq 0 ]]; then
-  if [[ -z "${NODE22_BIN}" ]]; then
-    echo "❌ 未检测到 Node.js >= 22.5，无法打包独立自包含 App（如需仅打包轻量版，请加 --lite 参数）。" >&2
-    exit 1
+# Resolve an official standalone Node binary for one target architecture.
+# Host arch reuses the discovered Node 22+; other arches must be provided via
+# COOPERATION_NODE_BIN_ARM64 / COOPERATION_NODE_BIN_X86_64 (download the
+# darwin-arm64 / darwin-x64 tarball from nodejs.org and point at its bin/node).
+node_bin_for_arch() {
+  local arch="$1"
+  local explicit=""
+  case "${arch}" in
+    arm64) explicit="${COOPERATION_NODE_BIN_ARM64:-}" ;;
+    x86_64) explicit="${COOPERATION_NODE_BIN_X86_64:-}" ;;
+  esac
+  if [[ -n "${explicit}" ]]; then
+    [[ -x "${explicit}" ]] || { echo "❌ COOPERATION_NODE_BIN for ${arch} is not executable: ${explicit}" >&2; return 1; }
+    echo "${explicit}"
+    return 0
   fi
-  NODE_VER="$("${NODE22_BIN}" -v)"
-  NON_SYS_DEPS="$(otool -L "${NODE22_BIN}" | tail -n +2 | awk '{print $1}' | grep -Ev '^(/System/Library/|/usr/lib/)' || true)"
-  if [[ -n "${NON_SYS_DEPS}" ]]; then
+  if [[ "${arch}" == "${HOST_ARCH}" && -n "${NODE22_BIN}" ]]; then
+    echo "${NODE22_BIN}"
+    return 0
+  fi
+  local dist_arch="arm64"
+  [[ "${arch}" == "x86_64" ]] && dist_arch="x64"
+  echo "❌ 缺少 ${arch} 的独立 Node.js 二进制，无法打包 standalone ${ARCH_TAG} 版。" >&2
+  echo "   请从 https://nodejs.org/dist/latest-v22.x/ 下载 darwin-${dist_arch} 预编译包，解压后设置：" >&2
+  if [[ "${arch}" == "x86_64" ]]; then
+    echo "   COOPERATION_NODE_BIN_X86_64=/path/to/node-v22.x-darwin-x64/bin/node" >&2
+  else
+    echo "   COOPERATION_NODE_BIN_ARM64=/path/to/node-v22.x-darwin-arm64/bin/node" >&2
+  fi
+  echo "   或改用 --lite（复用目标机器本机 Node 22+，无需内嵌）。" >&2
+  return 1
+}
+
+check_node_binary() {
+  local bin="$1" arch="$2"
+  local non_sys
+  non_sys="$(otool -L "${bin}" 2>/dev/null | tail -n +2 | awk '{print $1}' | grep -Ev '^(/System/Library/|/usr/lib/)' || true)"
+  if [[ -n "${non_sys}" ]]; then
     echo "❌ 检测到动态链接外部库的 Node.js 二进制（如 Homebrew @rpath/libnode.*.dylib），打包到其他 Mac 会因缺少动态库启动失败：" >&2
-    echo "${NON_SYS_DEPS}" >&2
-    echo "   请改用 nodejs.org 官方 darwin-arm64 预编译包或 nvm 安装的 Node 22，并通过 COOPERATION_NODE_BIN=/path/to/node 指定。" >&2
-    exit 1
+    echo "${non_sys}" >&2
+    echo "   请改用 nodejs.org 官方 darwin 预编译包或 nvm 安装的 Node 22，并通过 COOPERATION_NODE_BIN* 指定。" >&2
+    return 1
   fi
-  echo "→ 正在内嵌独立 Node.js ${NODE_VER} 运行时与裁剪后的协作服务端..."
-  cp -L "${NODE22_BIN}" "${MACOS_DIR}/node"
+  # Verify the binary really contains the requested architecture slice.
+  local archs=""
+  archs="$(/usr/bin/lipo -archs "${bin}" 2>/dev/null || true)"
+  if [[ -n "${archs}" && " ${archs} " != *" ${arch} "* ]]; then
+    echo "❌ Node 二进制架构不匹配：需要 ${arch}，实际 ${archs}（${bin}）" >&2
+    return 1
+  fi
+}
+
+if [[ "${LITE_MODE}" -eq 0 ]]; then
+  NODE_SLICES=()
+  for arch in "${TARGET_ARCHS[@]}"; do
+    arch_node="$(node_bin_for_arch "${arch}")" || exit 1
+    check_node_binary "${arch_node}" "${arch}" || exit 1
+    slice="${ICON_TMP_DIR}/node_${arch}"
+    cp -L "${arch_node}" "${slice}"
+    chmod 755 "${slice}"
+    NODE_SLICES+=("${slice}")
+    echo "→ ${arch} Node: ${arch_node}"
+  done
+  if [[ "${#NODE_SLICES[@]}" -gt 1 ]]; then
+    /usr/bin/lipo -create -output "${MACOS_DIR}/node" "${NODE_SLICES[@]}"
+  else
+    cp -L "${NODE_SLICES[0]}" "${MACOS_DIR}/node"
+  fi
   chmod 755 "${MACOS_DIR}/node"
-  "${MACOS_DIR}/node" -v >/dev/null
-  echo "✓ 已内嵌裁剪服务端 + Node ${NODE_VER} 运行时（standalone）"
+  echo "→ 内嵌 Node 架构: $(/usr/bin/lipo -archs "${MACOS_DIR}/node" 2>/dev/null || echo unknown)"
+  if [[ " ${TARGET_ARCHS[*]} " == *" ${HOST_ARCH} "* ]]; then
+    NODE_VER="$("${MACOS_DIR}/node" -v)"
+    echo "✓ 已内嵌裁剪服务端 + Node ${NODE_VER} 运行时（standalone, ${ARCH_TAG}）"
+  else
+    echo "⚠️ 交叉构建 ${ARCH_TAG}：内嵌 Node 无法在本机 (${HOST_ARCH}) 直接运行验证，请在目标架构 Mac 上真机验证。"
+    echo "✓ 已内嵌裁剪服务端 + Node 运行时（standalone, ${ARCH_TAG}，未本机运行验证）"
+  fi
 else
   echo "✓ 轻量模式 (--lite)：已内嵌裁剪服务端，运行时自动复用本机 Node 22+（不打包 107MB node 二进制）"
 fi
@@ -415,11 +510,7 @@ fi
 
 # 7. Optional: create distributable macOS .dmg disk image (+ optional signing, notarization & SHA256SUMS)
 if [[ "${DO_DMG}" -eq 1 ]]; then
-  if [[ "${DO_UNIVERSAL}" -eq 1 ]]; then
-    ARCH_TAG="universal"
-  else
-    ARCH_TAG="$(uname -m)"
-  fi
+  # ARCH_TAG resolved from --arch/ARCH/ARCHS above (arm64|x86_64|universal)
   DIST_DIR="${REPO_ROOT}/dist"
   mkdir -p "${DIST_DIR}"
   VARIANT_TAG="standalone"

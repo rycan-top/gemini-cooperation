@@ -1,3 +1,4 @@
+import { homeDir } from "./platform.js";
 import "./env.js";
 import http from "node:http";
 import os from "node:os";
@@ -128,7 +129,7 @@ async function startHttp({ host, port, oauth, localPort = null }) {
   // In --oauth mode (exposed via HTTPS tunnel), default allowed dir to user home (~)
   // unless explicitly overridden via MAC_MCP_ALLOWED_DIRS.
   if (oauth && !process.env.MAC_MCP_ALLOWED_DIRS) {
-    process.env.MAC_MCP_ALLOWED_DIRS = os.homedir();
+    process.env.MAC_MCP_ALLOWED_DIRS = homeDir();
   }
 
   const dualPortIsolated = Boolean(
@@ -482,6 +483,8 @@ async function startCooperationOnly({ port }) {
         server: "gemini-cooperation",
         version: "1.5.1",
         role: "cooperation-only",
+        platform: process.platform,
+        arch: process.arch,
         localUiPort: uiPort,
       });
       return;

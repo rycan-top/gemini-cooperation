@@ -1,3 +1,4 @@
+import { homeDir } from "./platform.js";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
@@ -8,7 +9,7 @@ import { resolvePath } from "./utils.js";
 export function getSnapshotDir() {
   const custom = process.env.MAC_MCP_SNAPSHOT_DIR?.trim();
   if (custom) return resolvePath(custom);
-  return path.join(os.homedir(), ".gemini", "mac-mcp-run", "snapshots");
+  return path.join(homeDir(), ".gemini", "mac-mcp-run", "snapshots");
 }
 
 function encodeTargetKey(targetPath) {

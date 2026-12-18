@@ -18,11 +18,13 @@ const TMUX_KEY_MAP = Object.freeze({
 });
 
 function buildEnv() {
-  const extra = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"];
+  const extra = process.platform === "win32"
+    ? []
+    : ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"];
   const cur = process.env.PATH || "";
   return {
     ...process.env,
-    PATH: [cur, ...extra].filter(Boolean).join(":"),
+    PATH: [cur, ...extra].filter(Boolean).join(process.platform === "win32" ? ";" : ":"),
   };
 }
 

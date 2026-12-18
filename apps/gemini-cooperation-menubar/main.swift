@@ -783,8 +783,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             }
         }
         candidates.append(contentsOf: [
+            // Apple Silicon Homebrew, then Intel Homebrew (/usr/local)
             "/opt/homebrew/opt/node@22/bin/node",
             "/opt/homebrew/bin/node",
+            "/usr/local/opt/node@22/bin/node",
             "/usr/local/bin/node",
         ])
         for path in candidates where fm.isExecutableFile(atPath: path) {

@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
-import { resolveGit } from "../platform.js";
+import { resolveGit, homeDir, expandTilde } from "../platform.js";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -17,8 +17,8 @@ const execFileAsync = promisify(execFile);
 export const cooperationEvents = new EventEmitter();
 cooperationEvents.setMaxListeners(50);
 
-const DEFAULT_DB_DIR = path.join(os.homedir(), ".gemini-cooperation");
-const DEFAULT_EXPORT_DIR = path.join(os.homedir(), "Documents", "GeminiExports");
+const DEFAULT_DB_DIR = path.join(homeDir(), ".gemini-cooperation");
+const DEFAULT_EXPORT_DIR = path.join(homeDir(), "Documents", "GeminiExports");
 
 let cachedDb = null;
 let cachedDbPath = null;
@@ -35,12 +35,12 @@ export function getCooperationDbPath() {
 
 export function getDefaultExportDir() {
   if (process.env.GEMINI_COOPERATION_EXPORT_DIR) {
-    return path.resolve(process.env.GEMINI_COOPERATION_EXPORT_DIR.replace(/^~(?=\/|$)/, os.homedir()));
+    return path.resolve(expandTilde(process.env.GEMINI_COOPERATION_EXPORT_DIR));
   }
   try {
     const custom = getSetting("export_dir", "");
     if (custom) {
-      return path.resolve(custom.replace(/^~(?=\/|$)/, os.homedir()));
+      return path.resolve(expandTilde(custom));
     }
   } catch {
     // ignore before db init
@@ -997,7 +997,7 @@ export async function exportConversationFile({
 }) {
   const cleanTitle = String(title || "Untitled Conversation").trim();
   const ext = format === "json" ? "json" : "md";
-  const dir = output_dir ? path.resolve(output_dir.replace(/^~(?=\/|$)/, os.homedir())) : getDefaultExportDir();
+  const dir = output_dir ? path.resolve(expandTilde(output_dir)) : getDefaultExportDir();
   await fsp.mkdir(dir, { recursive: true });
 
   const datePrefix = new Date().toISOString().slice(0, 10);
@@ -1877,7 +1877,7 @@ export async function exportFolderDigest({
   ].join("\n");
 
   const dir = output_dir
-    ? path.resolve(output_dir.replace(/^~(?=\/|$)/, os.homedir()))
+    ? path.resolve(expandTilde(output_dir))
     : getDefaultExportDir();
   await fsp.mkdir(dir, { recursive: true });
   const filename = `${datePrefix}_${safeFilename(scopeName)}_Project-Digest.md`;

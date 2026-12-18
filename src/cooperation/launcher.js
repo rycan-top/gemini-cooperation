@@ -1,4 +1,10 @@
-import { runOsascript } from "../platform.js";
+import {
+  openExternal,
+  runOsascript,
+  unsupportedResult,
+  writeClipboard,
+} from "../platform.js";
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 
 export const CONV_ID_RE = /^[a-zA-Z0-9_-]{4,128}$/;
@@ -29,6 +35,13 @@ export function openGeminiConversation(convId, mode = "native", shortcutName = "
   const clean = validateConversationId(convId);
   const urls = buildConversationUrls(clean);
 
+  if (mode === "shortcut" && process.platform !== "darwin") {
+    return Promise.resolve({
+      ...unsupportedResult("shortcuts", process.platform, "Windows 请使用 web 模式打开 Gemini 网页版。"),
+      mode: "shortcut",
+      conv_id: clean,
+    });
+  }
   if (mode === "shortcut") {
     const cleanShortcut = String(shortcutName || "OpenGeminiConv").trim();
     if (!cleanShortcut || cleanShortcut.length > 80) {
@@ -51,16 +64,17 @@ export function openGeminiConversation(convId, mode = "native", shortcutName = "
     });
   }
 
-  const targetUrl = mode === "web" ? urls.webUrl : urls.nativeUrl;
-  return new Promise((resolve, reject) => {
-    execFile("/usr/bin/open", [targetUrl], { timeout: 10000 }, (err, _stdout, stderr) => {
-      if (err) {
-        reject(new Error(stderr?.trim() || err.message));
-        return;
-      }
-      resolve({ ok: true, mode: mode === "web" ? "web" : "native", target: targetUrl, conv_id: clean });
-    });
-  });
+  // The googlegemini:// native-app scheme only exists on macOS; elsewhere
+  // gracefully fall back to the Gemini web app instead of failing.
+  const useWeb = mode === "web" || process.platform !== "darwin";
+  const targetUrl = useWeb ? urls.webUrl : urls.nativeUrl;
+  return openExternal(targetUrl, { timeout: 10000 }).then(() => ({
+    ok: true,
+    mode: useWeb ? "web" : "native",
+    ...(mode !== "web" && useWeb ? { fallback: "web", unsupported: "gemini-native-app" } : {}),
+    target: targetUrl,
+    conv_id: clean,
+  }));
 }
 
 export function openExportedFile(filePath, revealInFinder = false) {
@@ -68,26 +82,15 @@ export function openExportedFile(filePath, revealInFinder = false) {
   if (!cleanPath || !fs.existsSync(cleanPath)) {
     throw new Error("Exported file does not exist");
   }
-  const args = revealInFinder ? ["-R", cleanPath] : [cleanPath];
-  return new Promise((resolve, reject) => {
-    execFile("/usr/bin/open", args, { timeout: 10000 }, (err, _stdout, stderr) => {
-      if (err) {
-        reject(new Error(stderr?.trim() || err.message));
-        return;
-      }
-      resolve({ ok: true, path: cleanPath, revealed: Boolean(revealInFinder) });
-    });
-  });
+  return openExternal(cleanPath, { reveal: Boolean(revealInFinder), timeout: 10000 }).then(() => ({
+    ok: true,
+    path: cleanPath,
+    revealed: Boolean(revealInFinder),
+  }));
 }
 
 function writeClipboardRaw(text) {
-  return new Promise((resolve, reject) => {
-    const child = execFile("/usr/bin/pbcopy", [], { timeout: 4000 }, (err) => {
-      if (err) reject(err);
-      else resolve();
-    });
-    child.stdin?.end(String(text ?? ""), "utf8");
-  });
+  return writeClipboard(String(text ?? ""));
 }
 
 export async function pasteToGeminiApp(text, { autoSend = false, createNewChat = false, appName = "Gemini" } = {}) {
@@ -96,6 +99,19 @@ export async function pasteToGeminiApp(text, { autoSend = false, createNewChat =
     throw new Error("Text to paste cannot be empty");
   }
   await writeClipboardRaw(payload);
+
+  if (process.platform !== "darwin") {
+    // No Gemini native app / AppleScript automation off macOS: the text is
+    // on the clipboard; the user pastes into the Gemini web app manually.
+    return {
+      ...unsupportedResult("gemini-native-app-paste", process.platform),
+      ok: true,
+      copied: true,
+      pasted: false,
+      auto_sent: false,
+      hint: "内容已复制到剪贴板，请切到浏览器中的 Gemini 网页版按 Ctrl+V 粘贴（Windows/Linux 无 Gemini 原生 App 自动粘贴）。",
+    };
+  }
 
   const safeApp = String(appName || "Gemini").replace(/[^a-zA-Z0-9 ._-]/g, "") || "Gemini";
   const scriptLines = [

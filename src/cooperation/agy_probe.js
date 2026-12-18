@@ -9,6 +9,7 @@
  * 3. Normalizes into the dual-window (`5h` + `7d weekly`) schema consumed by `quota.js`.
  */
 
+import { homeDir } from "../platform.js";
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
@@ -38,7 +39,7 @@ function isPidAlive(pid) {
 export function discoverAntigravityDaemonEndpoints() {
   const endpoints = [];
   const seen = new Set();
-  const home = os.homedir();
+  const home = homeDir();
   const daemonDirs = [
     path.join(home, ".gemini", "antigravity", "daemon"),
     path.join(home, ".gemini", "antigravity-cli", "daemon"),
@@ -167,8 +168,13 @@ function postLocalLsRpc({ host, port, csrf }, rpcPath, timeoutMs = 4500) {
 
 function readAntigravityStoredEmail() {
   const candidates = [
-    path.join(os.homedir(), "Library", "Application Support", "Antigravity", "app_storage.json"),
-    path.join(os.homedir(), ".config", "Antigravity", "app_storage.json"),
+    path.join(homeDir(), "Library", "Application Support", "Antigravity", "app_storage.json"),
+    path.join(
+      process.env.APPDATA || path.join(homeDir(), "AppData", "Roaming"),
+      "Antigravity",
+      "app_storage.json",
+    ),
+    path.join(homeDir(), ".config", "Antigravity", "app_storage.json"),
   ];
   for (const p of candidates) {
     try {
@@ -560,7 +566,7 @@ function locateAgyBinary() {
   if (explicit) {
     return fs.existsSync(explicit) ? explicit : null;
   }
-  const home = os.homedir();
+  const home = homeDir();
   const candidates = [
     path.join(home, ".local", "bin", "agy"),
     path.join(home, ".gemini", "antigravity-cli", "bin", "agy"),

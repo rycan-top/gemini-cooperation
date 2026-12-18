@@ -1,9 +1,7 @@
 import { execFile } from "node:child_process";
 import fsp from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
 import { promisify } from "node:util";
-import { resolveGit, runOsascript } from "../../platform.js";
+import { expandTilde as expandTildePlatform, resolveGit, sendNotification } from "../../platform.js";
 
 export const execFileAsync = promisify(execFile);
 
@@ -51,16 +49,18 @@ export async function runGit(cwd, args, timeout = 12_000) {
 }
 
 export function sendMacNotification(title, message, sound = "Glass") {
-  if (process.platform !== "darwin") return;
-  const script = [
-    "on run argv",
-    "  display notification (item 1 of argv) with title (item 2 of argv) sound name (item 3 of argv)",
-    "end run",
-  ].join("\n");
-  runOsascript(["-e", script, String(message || ""), String(title || "Gemini 协作"), sound], { timeout: 5000 }).catch(() => {
-    // best effort
-  });
+  // Cross-platform: macOS notification / Windows toast / Linux notify-send.
+  // Best effort only; resolves an unsupported marker instead of throwing.
+  return sendNotification(title, message, { sound }).catch(() => ({
+    ok: false,
+    unsupported: true,
+    code: "UNSUPPORTED_PLATFORM",
+    feature: "notification",
+    platform: process.platform,
+  }));
 }
+
+export const sendPlatformNotification = sendMacNotification;
 
 /**
  * Summarize/truncate HANDOFF.md to stay under maxChars (default 3000),
@@ -100,7 +100,5 @@ export async function readFileIfExists(filePath) {
 export function expandTilde(input) {
   const s = String(input || "").trim();
   if (!s) return "";
-  if (s === "~") return os.homedir();
-  if (s.startsWith("~/")) return path.join(os.homedir(), s.slice(2));
-  return s;
+  return expandTildePlatform(s);
 }

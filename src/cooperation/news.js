@@ -1,3 +1,4 @@
+import { homeDir } from "../platform.js";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
@@ -23,7 +24,7 @@ import {
   triggerBackgroundSummarize,
 } from "./intel_summarizer.js";
 
-const DEFAULT_CACHE_PATH = path.join(os.homedir(), ".gemini-cooperation", "news-cache.json");
+const DEFAULT_CACHE_PATH = path.join(homeDir(), ".gemini-cooperation", "news-cache.json");
 
 const SECTION_TTL_MS = {
   aihot: 5 * 60_000,      // 5 min (AIHOT s-maxage >= 60s)

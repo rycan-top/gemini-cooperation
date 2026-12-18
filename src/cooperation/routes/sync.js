@@ -1,3 +1,4 @@
+import { homeDir } from "../../platform.js";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
@@ -35,7 +36,7 @@ import {
   summarizeHandoffMarkdown,
 } from "./helpers.js";
 
-const BRAIN_ROOT = path.join(os.homedir(), ".gemini", "antigravity", "brain");
+const BRAIN_ROOT = path.join(homeDir(), ".gemini", "antigravity", "brain");
 const pendingGeminiQuotaSyncs = new Map();
 
 async function findLatestBrainTranscript() {

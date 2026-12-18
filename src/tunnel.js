@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { resolveBash } from "./platform.js";
+import { homeDir, resolveBash, unsupportedError } from "./platform.js";
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -13,7 +13,7 @@ const PROJECT_ROOT = path.resolve(__dirname, "..");
 const BIN_DIR = path.join(PROJECT_ROOT, "bin");
 
 function getRunDir() {
-  return process.env.MAC_MCP_RUN_DIR?.trim() || path.join(os.homedir(), ".gemini", "mac-mcp-run");
+  return process.env.MAC_MCP_RUN_DIR?.trim() || path.join(homeDir(), ".gemini", "mac-mcp-run");
 }
 
 function getTunnelStatePath() {
@@ -29,11 +29,35 @@ function getNgrokLaunchdLabel() {
 }
 
 function getNgrokPlistPath() {
-  return path.join(os.homedir(), "Library", "LaunchAgents", `${getNgrokLaunchdLabel()}.plist`);
+  return path.join(homeDir(), "Library", "LaunchAgents", `${getNgrokLaunchdLabel()}.plist`);
+}
+
+async function runBashScript(script, args, options = {}) {
+  const bash = resolveBash();
+  if (!bash) {
+    throw unsupportedError(
+      "bash-tunnel-scripts",
+      process.platform,
+      "Windows 隧道脚本需要 Git Bash（安装 Git for Windows）或设置 MAC_MCP_BASH_BIN。",
+    );
+  }
+  return execFileAsync(bash, [script, ...args], options);
+}
+
+function tunnelBinaryCandidates(name) {
+  if (process.platform === "win32") {
+    const localAppData = process.env.LOCALAPPDATA || path.join(homeDir(), "AppData", "Local");
+    return [
+      path.join(localAppData, "Microsoft", "WinGet", "Links", `${name}.exe`),
+      `${name}.exe`,
+    ];
+  }
+  return [`/opt/homebrew/bin/${name}`, `/usr/local/bin/${name}`];
 }
 
 function findBinary(candidates) {
   for (const c of candidates.filter(Boolean)) {
+    if (!c.includes("/") && !c.includes("\\")) return c; // bare name: PATH lookup at exec time
     try {
       fs.accessSync(c, fs.constants.X_OK);
       return c;
@@ -84,7 +108,7 @@ async function saveTunnelState(state) {
 }
 
 async function probeNgrok() {
-  const bin = findBinary(["/opt/homebrew/bin/ngrok", "/usr/local/bin/ngrok"]);
+  const bin = findBinary(tunnelBinaryCandidates("ngrok"));
   const plistExists = fs.existsSync(getNgrokPlistPath());
   let running = false;
   let publicUrl = "";
@@ -125,7 +149,7 @@ async function probeNgrok() {
 }
 
 async function probeCloudflare() {
-  const bin = findBinary(["/opt/homebrew/bin/cloudflared", "/usr/local/bin/cloudflared"]);
+  const bin = findBinary(tunnelBinaryCandidates("cloudflared"));
   const runDir = getRunDir();
   const pid = readPidFile(path.join(runDir, "cloudflared.pid"));
   const running = Boolean(pid && isPidAlive(pid));
@@ -153,9 +177,10 @@ async function probeCloudflare() {
 
 async function probeTailscale() {
   const bin = findBinary([
-    "/opt/homebrew/bin/tailscale",
-    "/usr/local/bin/tailscale",
-    "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+    ...tunnelBinaryCandidates("tailscale"),
+    ...(process.platform === "darwin"
+      ? ["/Applications/Tailscale.app/Contents/MacOS/Tailscale"]
+      : []),
   ]);
   let running = false;
   let publicUrl = "";
@@ -211,6 +236,8 @@ export async function getTunnelStatus() {
 
   return {
     ok: true,
+    platform: process.platform,
+    bash_scripts_available: Boolean(resolveBash()),
     active_provider: preferred ? preferred.provider : "off",
     public_url: preferred?.public_url || "",
     mcp_url: preferred?.mcp_url || (preferred ? persistedUrl : ""),
@@ -222,14 +249,14 @@ export async function getTunnelStatus() {
 
 async function stopNgrokOnly() {
   const uid = typeof process.getuid === "function" ? process.getuid() : null;
-  if (uid !== null && fs.existsSync(getNgrokPlistPath())) {
+  if (process.platform === "darwin" && uid !== null && fs.existsSync(getNgrokPlistPath())) {
     await execFileAsync("/bin/launchctl", ["bootout", `gui/${uid}/${getNgrokLaunchdLabel()}`], {
       timeout: 5000,
     }).catch(() => {});
   }
   const stopScript = path.join(BIN_DIR, "stop-ngrok-tunnel");
   if (fs.existsSync(stopScript)) {
-    await execFileAsync(resolveBash(), [stopScript, "--ngrok-only"], { timeout: 6000 }).catch(() => {});
+    await runBashScript(stopScript, ["--ngrok-only"], { timeout: 6000 }).catch(() => {});
   }
   // Best-effort cleanup of any stray ngrok PID recorded in run dir
   const pidFile = path.join(getRunDir(), "ngrok.pid");
@@ -243,7 +270,7 @@ async function stopNgrokOnly() {
 async function stopCloudflareOnly() {
   const stopScript = path.join(BIN_DIR, "stop-gemini-tunnel");
   if (fs.existsSync(stopScript)) {
-    await execFileAsync(resolveBash(), [stopScript, "--tunnel-only"], { timeout: 6000 }).catch(() => {});
+    await runBashScript(stopScript, ["--tunnel-only"], { timeout: 6000 }).catch(() => {});
   }
   const pidFile = path.join(getRunDir(), "cloudflared.pid");
   const pid = readPidFile(pidFile);
@@ -256,14 +283,14 @@ async function stopCloudflareOnly() {
 async function stopTailscaleOnly() {
   const stopScript = path.join(BIN_DIR, "stop-tailscale-funnel");
   if (fs.existsSync(stopScript)) {
-    await execFileAsync(resolveBash(), [stopScript, "--funnel-only"], { timeout: 6000 }).catch(() => {});
+    await runBashScript(stopScript, ["--funnel-only"], { timeout: 6000 }).catch(() => {});
   }
 }
 
 async function startNgrokTunnel({ port = 3847, ngrokDomain = "" } = {}) {
   const uid = typeof process.getuid === "function" ? process.getuid() : null;
   const plistPath = getNgrokPlistPath();
-  if (!ngrokDomain && uid !== null && fs.existsSync(plistPath)) {
+  if (process.platform === "darwin" && !ngrokDomain && uid !== null && fs.existsSync(plistPath)) {
     await execFileAsync("/bin/launchctl", ["bootstrap", `gui/${uid}`, plistPath], { timeout: 6000 }).catch(async () => {
       await execFileAsync("/bin/launchctl", ["kickstart", "-k", `gui/${uid}/${getNgrokLaunchdLabel()}`], {
         timeout: 6000,
@@ -279,7 +306,7 @@ async function startNgrokTunnel({ port = 3847, ngrokDomain = "" } = {}) {
   const startScript = path.join(BIN_DIR, "start-ngrok-tunnel");
   const args = [startScript, "--port", String(port)];
   if (ngrokDomain) args.push("--domain", ngrokDomain);
-  await execFileAsync(resolveBash(), args, {
+  await runBashScript(args[0], args.slice(1), {
     timeout: 25_000,
     env: { ...process.env, MAC_MCP_PORT: String(port) },
   });
@@ -287,7 +314,7 @@ async function startNgrokTunnel({ port = 3847, ngrokDomain = "" } = {}) {
 }
 
 async function startCloudflareTunnel({ port = 3847 } = {}) {
-  const bin = findBinary(["/opt/homebrew/bin/cloudflared", "/usr/local/bin/cloudflared"]);
+  const bin = findBinary(tunnelBinaryCandidates("cloudflared"));
   if (!bin) throw new Error("cloudflared 未安装，请先运行: brew install cloudflared");
 
   const runDir = getRunDir();
@@ -320,7 +347,7 @@ async function startCloudflareTunnel({ port = 3847 } = {}) {
 
 async function startTailscaleTunnel({ port = 3847 } = {}) {
   const startScript = path.join(BIN_DIR, "start-tailscale-funnel");
-  await execFileAsync(resolveBash(), [startScript, "--port", String(port)], {
+  await runBashScript(startScript, ["--port", String(port)], {
     timeout: 20_000,
     env: { ...process.env, MAC_MCP_PORT: String(port) },
   });
