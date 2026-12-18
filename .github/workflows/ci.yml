@@ -47,6 +47,7 @@ jobs:
           GEMINI_COOPERATION_ENV_FILE: /dev/null
           MAC_MCP_ALLOWED_DIRS: ""
         run: |
-          node --test test/platform.test.js test/hot_signing.test.js test/quota_health.test.js test/shared_modules.test.js
+          node --test --experimental-test-coverage test/platform.test.js test/hot_signing.test.js test/quota_health.test.js test/shared_modules.test.js || \
+            node --test test/platform.test.js test/hot_signing.test.js test/quota_health.test.js test/shared_modules.test.js
           node test/cooperation.test.js
           node test/cooperation_hud.test.js

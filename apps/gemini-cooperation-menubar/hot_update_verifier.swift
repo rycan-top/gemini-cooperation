@@ -3,6 +3,7 @@ import Foundation
 
 /// Shared Ed25519 hot-update manifest verifier extracted from main.swift.
 /// Keys are base64-encoded raw 32-byte Ed25519 public keys (supports rotation).
+/// Empty key list keeps legacy transition compatibility until a release bakes a key.
 enum HotUpdateVerifier {
     static let bakedPublicKeysB64: [String] = []
 

@@ -3,6 +3,7 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { appendFileToActiveCheckpoint } from "../db.js";
+import { attachQuotaHealth } from "../quota_health.js";
 import {
   deleteQuotaAccount,
   getCooperationQuota,
@@ -95,7 +96,7 @@ export async function handleSyncRoutes(req, res, pathname, url, ctx) {
     const force = url?.searchParams?.get("force") === "1" || url?.searchParams?.get("force") === "true";
     const accountId = String(url?.searchParams?.get("account") || "").trim();
     const result = await getCooperationQuota({ force, accountId });
-    sendJson(res, 200, result);
+    sendJson(res, 200, attachQuotaHealth(result));
     return true;
   }
 

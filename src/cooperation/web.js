@@ -5,6 +5,7 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildCooperationRouteContext } from "./web_router_helpers.js";
 import {
   addQueueItem,
   appendFileToActiveCheckpoint,
@@ -10721,11 +10722,11 @@ export async function handleCooperationRequest(req, res, pathname, url) {
     return true;
   }
 
-  const routeCtx = {
+  const routeCtx = buildCooperationRouteContext({
     verifyMutationAuth,
     broadcastSse,
     getCooperationToken,
-  };
+  });
 
   if (await handleWorkspaceRoutes(req, res, effectivePath, url, routeCtx)) return true;
   if (await handleChangesRoutes(req, res, effectivePath, url, routeCtx)) return true;
