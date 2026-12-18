@@ -933,6 +933,10 @@ flowchart LR
       <div class="onb-card-desc">所有提示词、会话归档与额度快照均保存在本机 <code>~/.gemini-cooperation/</code>，默认采用纯净协作模式运行（零公网暴露）。如需 Mac MCP 扩展，可随时在「设置」中开启。</div>
     </div>
     <div class="onb-card">
+      <div class="onb-card-title">你将得到什么（预览）</div>
+      <div class="onb-card-desc">「额度」页实时显示 Gemini 各模型剩余量并在低余量时主动推送提醒；「协作」页把提示词排队发送给 Gemini 并用 Verify Gate 验证结果。先随便逛逛也行，权限用到时再开，不授权不影响浏览与本地数据。</div>
+    </div>
+    <div class="onb-card">
       <div class="onb-card-title">常用全局快捷键</div>
       <div class="onb-shortcuts-grid">
         <div class="onb-shortcut-item"><span>显示 / 隐藏浮窗</span><kbd>⌘⇧G</kbd></div>
@@ -950,7 +954,7 @@ flowchart LR
         <span class="onb-card-title">辅助功能权限（推荐）</span>
         <span id="onbAxBadge" class="onb-perm-badge warn"><span class="ink-dot warn"></span><span>检测中…</span></span>
       </div>
-      <div class="onb-card-desc">用于与 <strong>Gemini.app</strong> 联动自动切换会话、发送提示词队列、读取官方双周期额度以及全局选区引用。授权后切回本窗口将自动刷新状态。</div>
+      <div class="onb-card-desc">用于与 <strong>Gemini.app</strong> 联动自动切换会话、发送提示词队列、读取官方双周期额度以及全局选区引用。授权后切回本窗口将自动刷新状态。<br />不授权：仍可手动复制提示词到 Gemini 使用，但自动切换会话、队列发送与官方额度读取不可用，之后可在设置中随时开启。</div>
       <div class="onb-actions-row">
         <button type="button" id="btnOnbOpenAx" class="btn sm primary">去系统设置开启辅助功能</button>
         <button type="button" id="btnOnbRefreshAx" class="btn sm">重新检测</button>
@@ -974,6 +978,7 @@ flowchart LR
     <div class="onb-card">
       <div class="onb-card-row">
         <span class="onb-card-title">通道 A（推荐 · Chrome 扩展无感同步）</span>
+        <span id="onbExtBadge" class="onb-perm-badge warn"><span class="ink-dot warn"></span><span>未检测到扩展连接</span></span>
         <button type="button" class="btn xs" data-copy-ext-path>复制扩展路径</button>
       </div>
       <div class="onb-card-desc">
@@ -1000,7 +1005,7 @@ flowchart LR
         <span class="onb-card-title">系统通知权限</span>
         <span id="onbNotifBadge" class="onb-perm-badge warn"><span class="ink-dot warn"></span><span>检测中…</span></span>
       </div>
-      <div class="onb-card-desc">用于推送 <strong>Gemini 回复完成提醒</strong>（前台免打扰）以及你在「额度」Tab 中自选模型的<strong>低余量告警</strong>（默认使用原生 App 图标横幅）。</div>
+      <div class="onb-card-desc">用于推送 <strong>Gemini 回复完成提醒</strong>（前台免打扰）以及你在「额度」Tab 中自选模型的<strong>低余量告警</strong>（默认使用原生 App 图标横幅）。<br />不授权：提醒只显示在 App 内横幅，锁屏/其他 App 前台时看不到；开启额度低余量推送时再授权也不迟。</div>
       <div class="onb-actions-row">
         <button type="button" id="btnOnbReqNotif" class="btn sm primary">授权系统通知</button>
         <button type="button" id="btnOnbOpenNotifSettings" class="btn sm">打开通知设置</button>

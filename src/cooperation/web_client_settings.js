@@ -613,12 +613,35 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     });
   });
 
+  let onbExtPollTimer = null;
+  async function refreshOnbExtStatus() {
+    const badge = document.getElementById("onbExtBadge");
+    if (!badge) return;
+    try {
+      const data = await api("/api/cooperation/quota");
+      const channels = Array.isArray(data?.health_channels) ? data.health_channels : [];
+      const ext = channels.find((c) => c.channel === "gemini_app");
+      const ok = !!(ext && !ext.stale && ext.last_synced_at);
+      badge.className = "onb-perm-badge " + (ok ? "ok" : "warn");
+      badge.innerHTML = '<span class="ink-dot ' + (ok ? "ok" : "warn") + '"></span><span>' + (ok ? "扩展已连接，额度同步中" : "未检测到扩展连接（装好后自动变绿）") + "</span>";
+    } catch {}
+  }
+  function startOnbExtPolling() {
+    refreshOnbExtStatus();
+    if (onbExtPollTimer) clearInterval(onbExtPollTimer);
+    onbExtPollTimer = setInterval(() => {
+      if (!document.getElementById("onboardingDialog")?.open) { clearInterval(onbExtPollTimer); onbExtPollTimer = null; return; }
+      refreshOnbExtStatus();
+    }, 5000);
+  }
+
   function openOnboardingWizard(step = 1) {
     const dlg = document.getElementById("onboardingDialog");
     if (!dlg) return;
     document.getElementById("syncDialog")?.close?.();
     setOnboardingStep(step);
     requestNativePermissionsRefresh();
+    startOnbExtPolling();
     if (!dlg.open) dlg.showModal();
   }
   window.__openOnboardingWizard = () => openOnboardingWizard(1);
