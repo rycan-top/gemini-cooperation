@@ -273,6 +273,8 @@ export async function checkForHotUpdate({ manifestUrl, repo } = {}) {
     const sha256 = String(manifest?.sha256 || "").trim().toLowerCase();
     const sizeBytes = Number(manifest?.size_bytes || 0);
     const notes = String(manifest?.notes || "").trim();
+    const signature = String(manifest?.signature || "").trim();
+    const signatureAlgorithm = String(manifest?.signature_algorithm || "").trim();
 
     if (!latestVersion || !latestBuild || !bundleUrl || sha256.length !== 64) {
       return {
@@ -302,6 +304,8 @@ export async function checkForHotUpdate({ manifestUrl, repo } = {}) {
       needs_shell_upgrade: needsShellUpgrade,
       bundle_url: bundleUrl,
       sha256,
+      signature,
+      signature_algorithm: signatureAlgorithm,
       size_bytes: sizeBytes,
       notes,
       published_at: String(manifest?.published_at || ""),

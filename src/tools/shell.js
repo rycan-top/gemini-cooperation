@@ -73,6 +73,26 @@ export function interruptActiveShells() {
   return count;
 }
 
+/**
+ * Pick a login shell that actually exists on this platform.
+ * macOS ships zsh; most Linux images (including GitHub's ubuntu runners)
+ * only have bash/sh, so hardcoding /bin/zsh breaks every shell command there.
+ */
+export function resolveShell() {
+  const preferred = process.env.SHELL?.trim();
+  const candidates =
+    process.platform === "darwin"
+      ? [preferred, "/bin/zsh", "/bin/bash", "/bin/sh"]
+      : [preferred, "/bin/bash", "/bin/sh", "/bin/zsh"];
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    // Only shells that understand `-lc` the way we invoke them.
+    if (!["zsh", "bash", "sh"].includes(path.basename(candidate))) continue;
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return "/bin/sh";
+}
+
 export function runShellCommand({ command, cwd, timeout_ms } = {}) {
   const policy = checkShellPolicy(command);
   if (!policy.allowed) {
@@ -96,7 +116,7 @@ export function runShellCommand({ command, cwd, timeout_ms } = {}) {
 
   return new Promise((resolve) => {
     const child = execFile(
-      "/bin/zsh",
+      resolveShell(),
       ["-lc", command],
       {
         cwd: resolvedCwd,
@@ -290,7 +310,7 @@ export function registerShellTools(server) {
         const logPath = path.join(jobDir, "output.log");
 
         const outFd = fs.openSync(logPath, "w");
-        const child = spawn("/bin/zsh", ["-lc", command], {
+        const child = spawn(resolveShell(), ["-lc", command], {
           cwd: resolvedCwd,
           stdio: ["ignore", outFd, outFd],
           detached: true,

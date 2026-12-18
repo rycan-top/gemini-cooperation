@@ -8,13 +8,13 @@ import { getAuditLogPath, getTransportTracePath, isTransportTraceEnabled } from 
 import { getControlState } from "../control.js";
 import { getSnapshotDir } from "../snapshot.js";
 import { isDesktopCdpEnabled } from "./desktop.js";
-import { getShellAllowlist, isSafeModeEnabled } from "./shell.js";
+import { getShellAllowlist, isSafeModeEnabled, resolveShell } from "./shell.js";
 
 const execFileAsync = promisify(execFile);
 
 async function checkBinary(name) {
   try {
-    const { stdout } = await execFileAsync("/bin/zsh", ["-lc", `command -v ${name}`], {
+    const { stdout } = await execFileAsync(resolveShell(), ["-lc", `command -v ${name}`], {
       timeout: 5000,
     });
     const binPath = stdout.trim();

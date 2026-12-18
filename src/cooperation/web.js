@@ -8380,6 +8380,7 @@ flowchart LR
           reqId,
           bundle_url: info.bundle_url,
           sha256: info.sha256,
+          signature: info.signature || "",
           version: info.latest_version,
           build: info.latest_build,
         });

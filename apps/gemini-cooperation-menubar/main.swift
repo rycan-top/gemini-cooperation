@@ -9,6 +9,13 @@ import WebKit
 import Sparkle
 #endif
 
+/// Ed25519 public key (base64, raw 32 bytes) for hot-bundle manifest
+/// signatures. Generate with scripts/generate-hot-signing-key.mjs, put the
+/// private key in the HOT_BUNDLE_SIGNING_KEY GitHub Secret, paste the public
+/// key here and ship a new shell. While empty, signatures are not enforced
+/// (legacy SHA256-only behaviour) so existing installs keep updating.
+private let HOT_BUNDLE_PUBLIC_KEY_B64 = ""
+
 private func makeCooperationURL(portOverride: String? = nil) -> URL {
     let env = ProcessInfo.processInfo.environment
     let port = portOverride ?? env["MAC_MCP_LOCAL_PORT"] ?? "3848"
@@ -632,7 +639,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         return (bundledRoot, embeddedServerEntryURL(), false, "")
     }
 
-    private func performHotUpdate(reqId: String, bundleUrlString: String, expectedSha256: String, version: String, build: String) {
+    private func performHotUpdate(reqId: String, bundleUrlString: String, expectedSha256: String, version: String, build: String, signatureB64: String = "") {
         let reply: ([String: Any]) -> Void = { [weak self] payload in
             guard let self, !reqId.isEmpty else { return }
             self.sendNativeBridgeResult(callbackName: "__onNativeHotUpdateResult", reqId: reqId, payload: payload)
@@ -678,6 +685,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             guard actualSha == cleanSha else {
                 finishFail("SHA256 校验不匹配，已中止安装")
                 return
+            }
+
+            // Ed25519 manifest signature over "version\nbuild\nsha256".
+            // Enforced only once a public key is baked into the shell; after
+            // that, unsigned or badly signed bundles are refused even if the
+            // release assets (manifest + bundle) were replaced together.
+            if !HOT_BUNDLE_PUBLIC_KEY_B64.isEmpty {
+                let payload = Data("\(version)\n\(build)\n\(actualSha)".utf8)
+                let verified: Bool = {
+                    guard let keyData = Data(base64Encoded: HOT_BUNDLE_PUBLIC_KEY_B64),
+                          let sigData = Data(base64Encoded: signatureB64),
+                          let publicKey = try? Curve25519.Signing.PublicKey(rawRepresentation: keyData)
+                    else { return false }
+                    return publicKey.isValidSignature(sigData, for: payload)
+                }()
+                guard verified else {
+                    finishFail("热更新包签名校验失败，已中止安装")
+                    return
+                }
             }
 
             let fm = FileManager.default
@@ -1842,7 +1868,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             let sha256 = body["sha256"] as? String ?? ""
             let version = body["version"] as? String ?? ""
             let build = body["build"] as? String ?? ""
-            performHotUpdate(reqId: reqId, bundleUrlString: bundleUrl, expectedSha256: sha256, version: version, build: build)
+            let signature = body["signature"] as? String ?? ""
+            performHotUpdate(reqId: reqId, bundleUrlString: bundleUrl, expectedSha256: sha256, version: version, build: build, signatureB64: signature)
             return
         }
 

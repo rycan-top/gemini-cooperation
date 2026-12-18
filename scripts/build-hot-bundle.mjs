@@ -66,6 +66,21 @@ const manifest = {
   notes,
 };
 
+// Optional Ed25519 signature over "version\nbuild\nsha256". The private key
+// lives only in the HOT_BUNDLE_SIGNING_KEY GitHub Secret; the app verifies
+// with the matching public key baked into the native shell. Without the
+// secret the manifest stays unsigned (legacy behaviour) so local builds work.
+const signingKeyPem = String(process.env.HOT_BUNDLE_SIGNING_KEY || "").trim();
+if (signingKeyPem) {
+  const payload = Buffer.from(`${version}\n${build}\n${sha256}`, "utf8");
+  const signature = crypto.sign(null, payload, crypto.createPrivateKey(signingKeyPem));
+  manifest.signature_algorithm = "ed25519";
+  manifest.signature = signature.toString("base64");
+  console.log("Manifest signed with Ed25519 (HOT_BUNDLE_SIGNING_KEY).");
+} else {
+  console.log("HOT_BUNDLE_SIGNING_KEY not set; manifest left unsigned.");
+}
+
 fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n", "utf8");
 console.log(`Built hot-update bundle: ${bundlePath} (${(buf.length / 1024).toFixed(1)} KB)`);
 console.log(`SHA256: ${sha256}`);
