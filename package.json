@@ -40,8 +40,8 @@
     "ngrok:stop": "./bin/stop-ngrok-tunnel",
     "funnel:start": "./bin/start-tailscale-funnel",
     "funnel:stop": "./bin/stop-tailscale-funnel",
-    "test:core": "node test/platform.test.js && node test/quota_health.test.js && node test/shared_modules.test.js && node test/hot_signing.test.js && node test/audit.test.js && node test/desktop.test.js && node test/terminal.test.js && node test/cooperation.test.js && node test/cooperation_hud.test.js && node test/news.test.js && node test/doctor_snapshot.test.js && node test/quota_alerts.test.js && node test/feedback.test.js",
-    "test:mac": "node test/smoke.test.js && node test/oauth.test.js && node test/tunnel_pin_research.test.js && node test/coding_tools.test.js && node test/control_profile_trace.test.js",
+    "test:core": "node scripts/run-tests.mjs core",
+    "test:mac": "node scripts/run-tests.mjs mac",
     "test": "npm run test:core && npm run test:mac && node test/quota_alerts.test.js && node test/feedback.test.js",
     "test:coverage": "node --experimental-test-coverage --test test/platform.test.js test/quota_health.test.js test/shared_modules.test.js test/hot_signing.test.js test/audit.test.js test/desktop.test.js test/terminal.test.js test/cooperation.test.js test/cooperation_hud.test.js test/news.test.js test/doctor_snapshot.test.js",
     "typecheck": "tsc --noEmit -p jsconfig.json"

@@ -49,8 +49,8 @@ test("platform helpers: resolveShell filters unsupported shells and respects pla
 });
 
 test("platform helpers: resolveGit and resolveOsascript", () => {
-  assert.equal(resolveGit({ existsSync: () => true }), "/usr/bin/git");
-  assert.equal(resolveGit({ existsSync: () => false }), "git");
+  assert.equal(resolveGit({ platform: "linux", existsSync: () => true }), "/usr/bin/git");
+  assert.equal(resolveGit({ platform: "linux", existsSync: () => false }), "git");
   assert.equal(resolveOsascript({ platform: "linux", existsSync: () => true }), null);
   assert.equal(resolveOsascript({ platform: "darwin", existsSync: () => false }), "osascript");
 });
