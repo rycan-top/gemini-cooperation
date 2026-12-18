@@ -53,4 +53,4 @@ try {
 const m = out.match(/sparkle:edSignature="([^"]+)"/);
 if (!m) fail(`sign_update output had no edSignature (${shape}): ${out.slice(0, 200)}`);
 console.log(`signature=${m[1]}`);
-console.log("Sparkle EdDSA signature generated.");
+console.error("Sparkle EdDSA signature generated.");
