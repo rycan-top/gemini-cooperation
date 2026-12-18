@@ -3,6 +3,7 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { resolveGit, runOsascript } from "../../platform.js";
 
 export const execFileAsync = promisify(execFile);
 
@@ -42,7 +43,7 @@ export function readJsonBody(req, maxBytes = 25 * 1024 * 1024) {
 }
 
 export async function runGit(cwd, args, timeout = 12_000) {
-  const { stdout, stderr } = await execFileAsync("/usr/bin/git", ["-C", cwd, ...args], {
+  const { stdout, stderr } = await execFileAsync(resolveGit(), ["-C", cwd, ...args], {
     timeout,
     maxBuffer: 8 * 1024 * 1024,
   });
@@ -50,12 +51,13 @@ export async function runGit(cwd, args, timeout = 12_000) {
 }
 
 export function sendMacNotification(title, message, sound = "Glass") {
+  if (process.platform !== "darwin") return;
   const script = [
     "on run argv",
     "  display notification (item 1 of argv) with title (item 2 of argv) sound name (item 3 of argv)",
     "end run",
   ].join("\n");
-  execFile("/usr/bin/osascript", ["-e", script, String(message || ""), String(title || "Gemini 协作"), sound], { timeout: 5000 }, () => {
+  runOsascript(["-e", script, String(message || ""), String(title || "Gemini 协作"), sound], { timeout: 5000 }).catch(() => {
     // best effort
   });
 }
