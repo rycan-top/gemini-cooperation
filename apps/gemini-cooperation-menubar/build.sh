@@ -216,6 +216,7 @@ SWIFT_SOURCES=(
   "${APP_SRC_DIR}/main.swift"
   "${APP_SRC_DIR}/hot_update_verifier.swift"
   "${APP_SRC_DIR}/ui_shell.swift"
+  "${APP_SRC_DIR}/web_delegates.swift"
 )
 
 if [[ "${DO_UNIVERSAL}" -eq 1 ]]; then
