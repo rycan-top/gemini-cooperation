@@ -318,6 +318,23 @@ function renderManifest() {
 
 import { renderCooperationHtml } from "./web_html.js";
 
+const SHORT_API_PREFIXES = [
+  "/api/workspace",
+  "/api/changes",
+  "/api/actions",
+  "/api/verify-gate",
+  "/api/control",
+  "/api/tools",
+  "/api/terminal",
+  "/api/handoff",
+  "/api/history",
+  "/api/drafts",
+  "/api/sync",
+  "/api/folders",
+  "/api/queue/import-plan",
+  "/api/conversations",
+];
+
 function normalizeCooperationApiPath(pathname) {
   if (pathname.startsWith("/api/cooperation/")) return pathname;
   for (const prefix of SHORT_API_PREFIXES) {
