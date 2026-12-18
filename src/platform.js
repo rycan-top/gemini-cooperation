@@ -30,6 +30,16 @@ export function resolveShell({ env = process.env, platform = process.platform, e
 }
 
 /**
+ * Resolve a bash binary for helper scripts (tunnel start/stop scripts are bash).
+ * Falls back to /bin/bash to preserve historical macOS behavior.
+ */
+export function resolveBash({ existsSync = fs.existsSync } = {}) {
+  if (existsSync("/bin/bash")) return "/bin/bash";
+  if (existsSync("/usr/bin/bash")) return "/usr/bin/bash";
+  return "bash";
+}
+
+/**
  * Resolve the git binary path, preserving /usr/bin/git preference when present.
  */
 export function resolveGit({ existsSync = fs.existsSync } = {}) {

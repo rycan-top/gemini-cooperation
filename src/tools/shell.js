@@ -7,6 +7,9 @@ import path from "node:path";
 import { z } from "zod";
 import { assertPathAllowed, resolvePath, textResult, truncateText } from "../utils.js";
 import { readWorkspaceStateSync } from "./workspace.js";
+import { resolveShell } from "../platform.js";
+
+export { resolveShell };
 
 function getShellJobsDir() {
   const custom = process.env.MAC_MCP_SHELL_JOBS_DIR?.trim();
@@ -71,26 +74,6 @@ export function interruptActiveShells() {
     }
   }
   return count;
-}
-
-/**
- * Pick a login shell that actually exists on this platform.
- * macOS ships zsh; most Linux images (including GitHub's ubuntu runners)
- * only have bash/sh, so hardcoding /bin/zsh breaks every shell command there.
- */
-export function resolveShell() {
-  const preferred = process.env.SHELL?.trim();
-  const candidates =
-    process.platform === "darwin"
-      ? [preferred, "/bin/zsh", "/bin/bash", "/bin/sh"]
-      : [preferred, "/bin/bash", "/bin/sh", "/bin/zsh"];
-  for (const candidate of candidates) {
-    if (!candidate) continue;
-    // Only shells that understand `-lc` the way we invoke them.
-    if (!["zsh", "bash", "sh"].includes(path.basename(candidate))) continue;
-    if (fs.existsSync(candidate)) return candidate;
-  }
-  return "/bin/sh";
 }
 
 export function runShellCommand({ command, cwd, timeout_ms } = {}) {

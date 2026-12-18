@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { resolveBash } from "./platform.js";
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -228,7 +229,7 @@ async function stopNgrokOnly() {
   }
   const stopScript = path.join(BIN_DIR, "stop-ngrok-tunnel");
   if (fs.existsSync(stopScript)) {
-    await execFileAsync("/bin/bash", [stopScript, "--ngrok-only"], { timeout: 6000 }).catch(() => {});
+    await execFileAsync(resolveBash(), [stopScript, "--ngrok-only"], { timeout: 6000 }).catch(() => {});
   }
   // Best-effort cleanup of any stray ngrok PID recorded in run dir
   const pidFile = path.join(getRunDir(), "ngrok.pid");
@@ -242,7 +243,7 @@ async function stopNgrokOnly() {
 async function stopCloudflareOnly() {
   const stopScript = path.join(BIN_DIR, "stop-gemini-tunnel");
   if (fs.existsSync(stopScript)) {
-    await execFileAsync("/bin/bash", [stopScript, "--tunnel-only"], { timeout: 6000 }).catch(() => {});
+    await execFileAsync(resolveBash(), [stopScript, "--tunnel-only"], { timeout: 6000 }).catch(() => {});
   }
   const pidFile = path.join(getRunDir(), "cloudflared.pid");
   const pid = readPidFile(pidFile);
@@ -255,7 +256,7 @@ async function stopCloudflareOnly() {
 async function stopTailscaleOnly() {
   const stopScript = path.join(BIN_DIR, "stop-tailscale-funnel");
   if (fs.existsSync(stopScript)) {
-    await execFileAsync("/bin/bash", [stopScript, "--funnel-only"], { timeout: 6000 }).catch(() => {});
+    await execFileAsync(resolveBash(), [stopScript, "--funnel-only"], { timeout: 6000 }).catch(() => {});
   }
 }
 
@@ -278,7 +279,7 @@ async function startNgrokTunnel({ port = 3847, ngrokDomain = "" } = {}) {
   const startScript = path.join(BIN_DIR, "start-ngrok-tunnel");
   const args = [startScript, "--port", String(port)];
   if (ngrokDomain) args.push("--domain", ngrokDomain);
-  await execFileAsync("/bin/bash", args, {
+  await execFileAsync(resolveBash(), args, {
     timeout: 25_000,
     env: { ...process.env, MAC_MCP_PORT: String(port) },
   });
@@ -319,7 +320,7 @@ async function startCloudflareTunnel({ port = 3847 } = {}) {
 
 async function startTailscaleTunnel({ port = 3847 } = {}) {
   const startScript = path.join(BIN_DIR, "start-tailscale-funnel");
-  await execFileAsync("/bin/bash", [startScript, "--port", String(port)], {
+  await execFileAsync(resolveBash(), [startScript, "--port", String(port)], {
     timeout: 20_000,
     env: { ...process.env, MAC_MCP_PORT: String(port) },
   });
