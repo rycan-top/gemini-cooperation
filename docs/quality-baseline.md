@@ -68,3 +68,29 @@ CI 仅在 ubuntu 上把摘要写入 step summary。
   src/cooperation/quota_health.js。2026-12-18 实测零错误。
 - 扩大白名单时：把文件加入 include，补 JSDoc 直到零错误，再提交；不要用
   `// @ts-nocheck` 绕过。
+
+## 性能基线（P2-4，2026-12-18 实测）
+
+环境：Altare Linux x86_64（共享机），Node v22.24.0，`--cooperation-only` 模式。
+macOS 上 Swift 壳 + WKWebView 的开销不在此列，数字仅作引擎侧回归基线。
+
+| 指标 | 实测 | 方法 |
+| --- | --- | --- |
+| 冷启动到 HTTP 可响应 | 766 / 771 / 794 ms（中位 771 ms） | 进程启动到 `GET /cooperation` 成功，3 次 |
+| 首页 HTML | 463,055 字节 | curl 下载量（含内联 CSS/JS） |
+| 空闲 RSS | 约 86–97 MB | 启动后 8s / 18s ps 采样 |
+| 空闲 CPU | 约 3–5.6%（含启动余波，共享机噪声大） | ps %CPU 采样 |
+
+轮询与抓取频率（代码现状）：
+
+- 额度面板自动刷新：30s 一次，仅窗口可见且额度 Tab 激活时
+  （web_client_settings.js 末尾 setInterval，document.hidden 时跳过）；
+  SSE 推送即时更新，轮询只是兜底。
+- 派发忙碌状态：60s 一次，窗口隐藏时跳过。
+- 资讯信源 TTL：5–15 分钟分级（news.js SECTION_TTL_MS），且资讯模块
+  延迟加载，首次打开「热点」Tab 前零抓取。
+- 额度低余量告警在额度同步路径上即时评估，不依赖前端轮询，
+  因此窗口隐藏降频不影响告警及时性。
+
+后续优化候选：首页 HTML 463KB 可考虑 gzip（本地回环收益有限，低优先）；
+空闲 CPU 需在 macOS 真机用 Activity Monitor 复测壳+引擎合计。
