@@ -109,8 +109,18 @@ jobs:
           else
             echo "::notice::Sparkle.framework not available in CI; typechecking without SPARKLE_ENABLED (build.sh fallback path)"
           fi
+          # All app sources (make-icon.swift is a standalone script, excluded).
+          # Keep this list in sync with build.sh SWIFT_SOURCES.
           swiftc "${FLAGS[@]}" \
             "${APP_SRC}/main.swift" \
+            "${APP_SRC}/bridge.swift" \
+            "${APP_SRC}/engine_process.swift" \
+            "${APP_SRC}/gemini_ax.swift" \
+            "${APP_SRC}/gemini_paste.swift" \
+            "${APP_SRC}/gemini_quota.swift" \
             "${APP_SRC}/hot_update_verifier.swift" \
+            "${APP_SRC}/menubar.swift" \
+            "${APP_SRC}/onboarding.swift" \
             "${APP_SRC}/ui_shell.swift" \
+            "${APP_SRC}/updater_shell.swift" \
             "${APP_SRC}/web_delegates.swift"
