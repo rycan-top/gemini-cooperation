@@ -168,8 +168,8 @@ try {
   const rbRes = await reqJson("POST", "/api/changes/rollback", { checkpoint_id: cpId });
   assert.equal(rbRes.status, 200);
   assert.equal(rbRes.data.restored.length, 2);
-  assert.equal(fs.readFileSync(path.join(repoDir, "src", "app.js"), "utf8"), "export const answer = 41;\n");
-  assert.equal(fs.readFileSync(path.join(repoDir, "src", "util.js"), "utf8"), "export const add = (a, b) => a + b;\n");
+  assert.equal(fs.readFileSync(path.join(repoDir, "src", "app.js"), "utf8").replace(/\r\n/g, "\n"), "export const answer = 41;\n");
+  assert.equal(fs.readFileSync(path.join(repoDir, "src", "util.js"), "utf8").replace(/\r\n/g, "\n"), "export const add = (a, b) => a + b;\n");
 
   // 6. Apply Patch (git apply --check preflight + snapshot) & Run Terminal dangerous-command guard
   const badPatchRes = await reqJson("POST", "/api/actions/apply-patch", { patch: "not a valid patch" });
@@ -187,7 +187,7 @@ try {
   const goodPatchRes = await reqJson("POST", "/api/actions/apply-patch", { patch: validPatch });
   assert.equal(goodPatchRes.status, 200);
   assert.equal(goodPatchRes.data.snapshots.length, 1);
-  assert.equal(fs.readFileSync(path.join(repoDir, "src", "app.js"), "utf8"), "export const answer = 99;\n");
+  assert.equal(fs.readFileSync(path.join(repoDir, "src", "app.js"), "utf8").replace(/\r\n/g, "\n"), "export const answer = 99;\n");
 
   const dangerTermRes = await reqJson("POST", "/api/actions/run-terminal", { command: "rm -rf /tmp/fake-dir" });
   assert.equal(dangerTermRes.status, 200);
