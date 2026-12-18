@@ -901,7 +901,14 @@
     if (slot) slot.innerHTML = "";
   }
 
+  // P2-1 分层: nothing is fetched until the 热点 tab is first opened
+  // (or news is re-enabled and the tab opened). The quota-tab reset
+  // banner piggybacks on that activation instead of fetching at boot.
+  let newsActivated = false;
+  let newsEnabled = true;
+
   async function refreshQuotaResetBanner(force = false) {
+    if (!newsEnabled || !newsActivated) return;
     try {
       const data = await api("/api/cooperation/news/resets" + (force ? "?force=1" : ""));
       resetsData = data;
@@ -912,6 +919,7 @@
   }
 
   async function fetchFeed({ force = false, silent = false } = {}) {
+    if (!newsEnabled) return;
     if (loadingNews && force) return;
     loadingNews = true;
     if (!silent) renderNewsHub();
@@ -970,6 +978,8 @@
   }
 
   async function refreshNewsTab(force = false) {
+    if (!newsEnabled) return;
+    newsActivated = true;
     if (!force && feedData) {
       renderNewsHub();
       return;
@@ -1003,10 +1013,11 @@
     refreshQuotaResetBanner,
     renderQuotaResetSlot,
     askGeminiAboutItem,
+    isNewsActivated: () => newsActivated,
+    setNewsEnabled: (enabled) => {
+      newsEnabled = Boolean(enabled);
+      if (!newsEnabled) newsActivated = false;
+    },
   };
-
-  // Defer lightweight reset banner fetch slightly after initial Quota boot
-  setTimeout(() => {
-    refreshQuotaResetBanner(false);
-  }, 600);
+  // No boot-time fetch: first 热点 tab open activates news loading.
 })();

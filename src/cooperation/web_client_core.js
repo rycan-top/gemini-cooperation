@@ -412,7 +412,7 @@ export const CLIENT_SCRIPT_PART = `(() => {
       document.getElementById("view-" + btn.dataset.tab).classList.add("active");
       syncHeaderTabActions(btn.dataset.tab);
       if (btn.dataset.tab === "quota") refreshQuotaPill(false);
-      if (btn.dataset.tab === "news") window.__COOPERATION_NEWS__?.refreshNewsTab?.(false);
+      if (btn.dataset.tab === "news" && window.__NEWS_ENABLED__ !== false) window.__COOPERATION_NEWS__?.refreshNewsTab?.(false);
       if (btn.dataset.tab === "preview") renderMarkdownPreview();
       if (btn.dataset.tab === "queue") refreshDispatchStatusIndicator();
       if (btn.dataset.tab === "changes") window.__COOPERATION_HUD__?.refreshChangesTab?.();

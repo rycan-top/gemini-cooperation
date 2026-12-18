@@ -1,0 +1,328 @@
+// Quota low-balance alert engine (P2: 额度自动推送).
+//
+// Pure decision logic + injectable persistence/delivery so the whole
+// "snapshot sequence -> notifications" behaviour is unit-testable without
+// a database or a desktop. The HTTP layer (routes/sync.js) wires in the
+// real settings store and platform.notify().
+//
+// Rules:
+// - Two configurable tiers by default (20% / 10% remaining). Crossing a
+//   tier fires once per quota window; jumping straight past both tiers
+//   fires a single (most severe) notification and marks both tiers fired.
+// - A per-window cooldown suppresses re-alerts, except escalation to a
+//   strictly lower tier, which is always allowed through.
+// - Recovery re-arms a tier only after the remaining ratio rises above
+//   threshold + hysteresis, so flapping around a threshold cannot spam.
+// - Disabled config never fires and never mutates fired state, so
+//   re-enabling while still low alerts on the next snapshot.
+
+export const QUOTA_ALERT_STATE_KEY = "quota_alert_state_v1";
+export const DEFAULT_QUOTA_ALERT_THRESHOLDS_PCT = [20, 10];
+export const DEFAULT_QUOTA_ALERT_COOLDOWN_MS = 30 * 60 * 1000;
+export const DEFAULT_QUOTA_ALERT_HYSTERESIS_PCT = 5;
+
+function clampPct(value, fallback) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(1, Math.min(80, Math.round(n * 10) / 10));
+}
+
+export function normalizeQuotaAlertThresholds(raw, fallback = DEFAULT_QUOTA_ALERT_THRESHOLDS_PCT) {
+  const list = Array.isArray(raw) ? raw : [];
+  const cleaned = [...new Set(list.map((v) => clampPct(v, NaN)).filter((v) => Number.isFinite(v)))]
+    .sort((a, b) => b - a);
+  return cleaned.length ? cleaned : [...fallback];
+}
+
+/**
+ * Normalize alert config from any stored/legacy shape.
+ * Legacy single `threshold_pct` becomes the first tier; the second tier
+ * defaults to half of it (min 5) so old configs gain the two-tier behaviour.
+ */
+export function normalizeQuotaAlertConfig(raw = {}) {
+  const cfg = raw && typeof raw === "object" ? raw : {};
+  let thresholds;
+  if (Array.isArray(cfg.thresholds_pct) && cfg.thresholds_pct.length) {
+    thresholds = normalizeQuotaAlertThresholds(cfg.thresholds_pct);
+  } else if (cfg.threshold_pct !== undefined && Number.isFinite(Number(cfg.threshold_pct))) {
+    const first = clampPct(cfg.threshold_pct, 20);
+    const second = Math.max(5, Math.floor(first / 2));
+    thresholds = second < first ? [first, second] : [first];
+  } else {
+    thresholds = [...DEFAULT_QUOTA_ALERT_THRESHOLDS_PCT];
+  }
+  const cooldownRaw = Number(cfg.cooldown_ms ?? (cfg.cooldown_minutes !== undefined ? Number(cfg.cooldown_minutes) * 60_000 : NaN));
+  const windowModeRaw = String(cfg.window_mode || "both").trim().toLowerCase();
+  return {
+    // Default ON: only an explicit false disables low-quota push.
+    enabled: cfg.enabled !== false,
+    thresholds_pct: thresholds,
+    threshold_pct: thresholds[0],
+    cooldown_ms: Number.isFinite(cooldownRaw) && cooldownRaw >= 0
+      ? Math.min(24 * 3600_000, Math.round(cooldownRaw))
+      : DEFAULT_QUOTA_ALERT_COOLDOWN_MS,
+    hysteresis_pct: Number.isFinite(Number(cfg.hysteresis_pct))
+      ? Math.max(0, Math.min(30, Number(cfg.hysteresis_pct)))
+      : DEFAULT_QUOTA_ALERT_HYSTERESIS_PCT,
+    // Empty selection = monitor every pool (default-on behaviour).
+    // A non-empty selection restricts alerts to those pools.
+    selected_pools: [...new Set((Array.isArray(cfg.selected_pools) ? cfg.selected_pools : [])
+      .map((x) => String(x || "").trim()).filter(Boolean))],
+    window_mode: windowModeRaw === "5h" || windowModeRaw === "weekly" ? windowModeRaw : "both",
+  };
+}
+
+/**
+ * Extract flat remaining-% readings from a cooperation quota snapshot
+ * (the shape returned by getCooperationQuota / formatQuotaSnapshot).
+ */
+export function extractQuotaReadings(snapshot) {
+  const readings = [];
+  if (!snapshot || typeof snapshot !== "object") return readings;
+  const pools = Array.isArray(snapshot.agy_pools) && snapshot.agy_pools.length
+    ? snapshot.agy_pools
+    : (Array.isArray(snapshot.pools) ? snapshot.pools : []);
+  for (const pool of pools) {
+    const poolId = String(pool?.pool || "").trim();
+    if (!poolId) continue;
+    const windows = Array.isArray(pool.windows) ? pool.windows : [];
+    if (windows.length) {
+      for (const w of windows) {
+        if (w?.pct === null || w?.pct === undefined) continue;
+        const pct = Number(w.pct);
+        if (!Number.isFinite(pct)) continue;
+        const kind = String(w?.kind || "").trim() || "window";
+        readings.push({
+          id: `${poolId}:${kind}`,
+          pool: poolId,
+          window: kind,
+          title: String(pool.title || poolId),
+          window_label: String(w?.label || kind),
+          pct,
+          reset: String(w?.reset || ""),
+        });
+      }
+    } else if (pool.pct !== null && pool.pct !== undefined && Number.isFinite(Number(pool.pct))) {
+      readings.push({
+        id: `${poolId}:pool`,
+        pool: poolId,
+        window: "pool",
+        title: String(pool.title || poolId),
+        window_label: "",
+        pct: Number(pool.pct),
+        reset: "",
+      });
+    }
+  }
+  const gem = snapshot.gemini_app;
+  if (gem && gem.official_synced) {
+    if (gem.current_remaining_pct !== null && gem.current_remaining_pct !== undefined
+      && Number.isFinite(Number(gem.current_remaining_pct))) {
+      readings.push({
+        id: "gemini_app:5h",
+        pool: "gemini_app",
+        window: "5h",
+        title: "Gemini App",
+        window_label: "5h 滚动窗口",
+        pct: Number(gem.current_remaining_pct),
+        reset: String(gem.current_reset || ""),
+      });
+    }
+    if (gem.weekly_remaining_pct !== null && gem.weekly_remaining_pct !== undefined
+      && Number.isFinite(Number(gem.weekly_remaining_pct))) {
+      readings.push({
+        id: "gemini_app:weekly",
+        pool: "gemini_app",
+        window: "weekly",
+        title: "Gemini App",
+        window_label: "每周限额",
+        pct: Number(gem.weekly_remaining_pct),
+        reset: String(gem.weekly_reset || ""),
+      });
+    }
+  }
+  return readings;
+}
+
+function emptyState() {
+  return { version: 1, entries: {} };
+}
+
+export function normalizeQuotaAlertState(raw) {
+  if (!raw || typeof raw !== "object" || typeof raw.entries !== "object" || !raw.entries) {
+    return emptyState();
+  }
+  const entries = {};
+  for (const [id, entry] of Object.entries(raw.entries)) {
+    if (!entry || typeof entry !== "object") continue;
+    const fired = {};
+    if (entry.fired && typeof entry.fired === "object") {
+      for (const [tier, ts] of Object.entries(entry.fired)) {
+        if (Number.isFinite(Number(ts))) fired[String(tier)] = Number(ts);
+      }
+    }
+    entries[String(id)] = {
+      fired,
+      last_notified_at: entry.last_notified_at !== null && entry.last_notified_at !== undefined
+        && Number.isFinite(Number(entry.last_notified_at)) ? Number(entry.last_notified_at) : null,
+      last_notified_threshold: entry.last_notified_threshold !== null
+        && entry.last_notified_threshold !== undefined
+        && Number.isFinite(Number(entry.last_notified_threshold))
+        ? Number(entry.last_notified_threshold)
+        : null,
+      last_pct: entry.last_pct !== null && entry.last_pct !== undefined && Number.isFinite(Number(entry.last_pct))
+        ? Number(entry.last_pct)
+        : null,
+    };
+  }
+  return { version: 1, entries };
+}
+
+/**
+ * Pure evaluation: readings + config + prior state -> notifications + next state.
+ * `active` lists every currently-below-threshold reading (for in-app UI),
+ * `notifications` only the ones that should be pushed now.
+ */
+export function evaluateQuotaAlerts({ readings = [], config = {}, state = null, nowMs = Date.now() } = {}) {
+  const cfg = normalizeQuotaAlertConfig(config);
+  const next = normalizeQuotaAlertState(state);
+  const notifications = [];
+  const active = [];
+  let changed = false;
+
+  if (!cfg.enabled) {
+    return { notifications, active, state: next, changed: false, config: cfg };
+  }
+
+  const selected = new Set(cfg.selected_pools);
+  const matchWindow = (kind) =>
+    cfg.window_mode === "both" || kind === "pool" || cfg.window_mode === kind;
+
+  for (const reading of Array.isArray(readings) ? readings : []) {
+    const pct = Number(reading?.pct);
+    if (!reading?.id || !Number.isFinite(pct)) continue;
+    if (selected.size > 0 && !selected.has(reading.pool)) continue;
+    if (!matchWindow(reading.window)) continue;
+
+    let entry = next.entries[reading.id];
+    if (!entry) {
+      entry = { fired: {}, last_notified_at: null, last_notified_threshold: null, last_pct: null };
+      next.entries[reading.id] = entry;
+      changed = true;
+    }
+    if (entry.last_pct !== pct) {
+      entry.last_pct = pct;
+      changed = true;
+    }
+
+    // Re-arm tiers the quota has recovered past (threshold + hysteresis).
+    for (const tier of cfg.thresholds_pct) {
+      if (entry.fired[String(tier)] !== undefined && pct > tier + cfg.hysteresis_pct) {
+        delete entry.fired[String(tier)];
+        changed = true;
+      }
+    }
+
+    const crossed = cfg.thresholds_pct.filter((tier) => pct <= tier);
+    if (crossed.length) {
+      active.push({
+        id: reading.id,
+        pool: reading.pool,
+        window: reading.window,
+        title: `${reading.title}${reading.window_label ? ` ${reading.window_label}` : ""}偏低`,
+        pct,
+        threshold_pct: crossed[crossed.length - 1],
+      });
+    }
+
+    const unfired = crossed.filter((tier) => entry.fired[String(tier)] === undefined);
+    if (!unfired.length) continue;
+    const tier = unfired[unfired.length - 1]; // most severe newly crossed tier
+
+    const inCooldown = cfg.cooldown_ms > 0
+      && entry.last_notified_at !== null
+      && nowMs - entry.last_notified_at < cfg.cooldown_ms;
+    const isEscalation = entry.last_notified_threshold !== null
+      && tier < entry.last_notified_threshold;
+    if (inCooldown && !isEscalation) {
+      // Suppressed by cooldown; leave tiers unfired so the alert can
+      // still go out once the cooldown expires if quota stays low.
+      continue;
+    }
+
+    for (const t of unfired) entry.fired[String(t)] = nowMs;
+    entry.last_notified_at = nowMs;
+    entry.last_notified_threshold = tier;
+    changed = true;
+    notifications.push({
+      id: reading.id,
+      pool: reading.pool,
+      window: reading.window,
+      threshold_pct: tier,
+      pct,
+      title: `额度偏低：${reading.title}${reading.window_label ? ` ${reading.window_label}` : ""}`,
+      body: `仅剩 ${pct.toFixed(1)}%（已跌破 ${tier}% 提醒档${reading.reset ? `，${reading.reset}` : ""}），建议切换模型池或账号。`,
+    });
+  }
+
+  return { notifications, active, state: next, changed, config: cfg };
+}
+
+/** Load persisted alert state via an injected settings getter. */
+export function loadQuotaAlertState(getSettingFn) {
+  try {
+    const raw = typeof getSettingFn === "function" ? getSettingFn(QUOTA_ALERT_STATE_KEY, "") : "";
+    if (raw) return normalizeQuotaAlertState(JSON.parse(raw));
+  } catch {
+    // corrupted state must never break quota reads; start fresh
+  }
+  return emptyState();
+}
+
+export function saveQuotaAlertState(setSettingFn, state) {
+  if (typeof setSettingFn !== "function") return;
+  setSettingFn(QUOTA_ALERT_STATE_KEY, JSON.stringify(normalizeQuotaAlertState(state)));
+}
+
+/**
+ * Full pipeline for one quota snapshot: evaluate, persist, deliver.
+ * Delivery failures are reported, never thrown; fired state is kept so a
+ * broken notification channel cannot spam on every poll (the in-app
+ * low-alert list still shows the condition).
+ */
+export async function processQuotaAlerts(snapshot, {
+  config = {},
+  getSettingFn = null,
+  setSettingFn = null,
+  notifyFn = null,
+  nowMs = Date.now(),
+} = {}) {
+  const readings = extractQuotaReadings(snapshot);
+  const prior = loadQuotaAlertState(getSettingFn);
+  const result = evaluateQuotaAlerts({ readings, config, state: prior, nowMs });
+  if (result.changed) {
+    try {
+      saveQuotaAlertState(setSettingFn, result.state);
+    } catch {
+      // persistence is best-effort; in-memory result still returned
+    }
+  }
+  const deliveries = [];
+  for (const note of result.notifications) {
+    let delivery = { ok: false, channel: "none" };
+    if (typeof notifyFn === "function") {
+      try {
+        delivery = (await notifyFn(note.title, note.body)) || delivery;
+      } catch (err) {
+        delivery = { ok: false, channel: "log", error: err?.message || String(err) };
+      }
+    }
+    deliveries.push({ id: note.id, threshold_pct: note.threshold_pct, ...delivery });
+  }
+  return {
+    notifications: result.notifications,
+    active: result.active,
+    deliveries,
+    config: result.config,
+  };
+}

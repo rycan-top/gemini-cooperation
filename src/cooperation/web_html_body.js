@@ -600,6 +600,39 @@ flowchart LR
     </div>
   </div>
 
+  <div class="settings-group-title">提醒与资讯</div>
+  <div class="settings-group">
+    <div class="settings-row">
+      <div class="settings-row-info">
+        <div class="settings-row-label">低额度自动推送（默认开启）</div>
+        <div class="settings-row-desc">额度剩余比例跌破两档阈值（默认 20% / 10%）时推送桌面通知；同一额度窗口每档只提醒一次，额度恢复后自动重新武装。可在此关闭或改阈值，额度页「用量告警」可细选监控模型。</div>
+      </div>
+      <div class="settings-row-actions">
+        <input id="inpQuotaAlertTier1" type="number" min="5" max="80" step="1" value="20" aria-label="低额度提醒第一档阈值（百分比）" style="width:56px;" />
+        <span class="card-meta">% /</span>
+        <input id="inpQuotaAlertTier2" type="number" min="1" max="79" step="1" value="10" aria-label="低额度提醒第二档阈值（百分比）" style="width:56px;" />
+        <span class="card-meta">%</span>
+        <button id="btnSaveQuotaAlertTiers" class="btn xs primary" type="button">应用阈值</button>
+        <label class="hig-switch" aria-label="低额度自动推送">
+          <input id="chkQuotaAlertSettingsEnabled" type="checkbox" checked />
+          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+        </label>
+      </div>
+    </div>
+    <div class="settings-row">
+      <div class="settings-row-info">
+        <div class="settings-row-label">资讯热点（延迟加载）</div>
+        <div class="settings-row-desc">默认开启，但首次打开「热点」标签前不抓取任何资讯；关闭后隐藏「热点」标签并停止后台抓取。</div>
+      </div>
+      <div class="settings-row-actions">
+        <label class="hig-switch" aria-label="资讯热点">
+          <input id="chkNewsEnabled" type="checkbox" checked />
+          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+        </label>
+      </div>
+    </div>
+  </div>
+
   <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;padding-right:4px;">
     <span>Mac MCP 扩展能力（可选）</span>
     <span id="mcpFeatureStateBadge" class="tag-quiet">已关闭</span>

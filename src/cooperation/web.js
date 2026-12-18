@@ -63,6 +63,7 @@ import { handleTunnelRoutes } from "./routes/tunnel.js";
 import { handlePinRoutes } from "./routes/pin.js";
 import { handleResearchBridgeRoutes } from "./routes/research_bridge.js";
 import { checkForUpdates, checkForHotUpdate, getCurrentAppVersion, getHotUpdateRuntimeInfo } from "./updater.js";
+import { isPortListening } from "../platform.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const VENDOR_DIR = path.join(__dirname, "vendor");
@@ -663,7 +664,23 @@ export async function handleCooperationRequest(req, res, pathname, url) {
       const body = await readJsonBody(req);
       if (body.export_dir !== undefined) setSetting("export_dir", body.export_dir);
       if (body.sync_path !== undefined) setSetting("sync_path", body.sync_path);
-      if (body.mcp_enabled !== undefined) setSetting("mcp_enabled", body.mcp_enabled ? "1" : "0");
+      let mcpPortCheck = null;
+      if (body.mcp_enabled !== undefined) {
+        setSetting("mcp_enabled", body.mcp_enabled ? "1" : "0");
+        if (!body.mcp_enabled) {
+          // MCP runs as its own process/mode; verify its port was actually
+          // released and log loudly if something is still listening.
+          const mcpPort = Number(process.env.MAC_MCP_PORT || 3847);
+          const stillListening = await isPortListening(mcpPort);
+          mcpPortCheck = { port: mcpPort, listening: stillListening, released: !stillListening };
+          if (stillListening) {
+            console.warn(`[mcp] MCP 已关闭，但端口 ${mcpPort} 仍有进程监听（可能是独立启动的 MCP 服务），端口尚未释放。`);
+          } else {
+            console.error(`[mcp] MCP 已关闭，端口 ${mcpPort} 已释放。`);
+          }
+        }
+      }
+      if (body.news_enabled !== undefined) setSetting("news_enabled", body.news_enabled ? "1" : "0");
       if (body.onboarding_completed !== undefined) {
         setSetting("onboarding_completed", body.onboarding_completed ? "1" : "0");
       }
@@ -673,7 +690,11 @@ export async function handleCooperationRequest(req, res, pathname, url) {
       if (body.auto_hot_update !== undefined) {
         setSetting("auto_hot_update", body.auto_hot_update ? "1" : "0");
       }
-      sendJson(res, 200, { ok: true, settings: getAllSettings() });
+      sendJson(res, 200, {
+        ok: true,
+        settings: getAllSettings(),
+        ...(mcpPortCheck ? { mcp_port_check: mcpPortCheck } : {}),
+      });
       return true;
     }
 

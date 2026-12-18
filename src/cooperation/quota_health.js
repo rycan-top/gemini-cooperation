@@ -46,6 +46,57 @@ export function evaluateQuotaChannelHealth(
   };
 }
 
+const CHANNEL_DEFS = [
+  {
+    channel: "agy",
+    label: "Antigravity 额度池",
+    hint: "确认 Antigravity 已登录并运行，然后点「立即刷新」；仍过期可运行 npm run doctor 排查。",
+    pick: (q) => (q.available === false ? "" : (q.fetched_at || q.account?.snapshot_at || "")),
+    include: () => true,
+  },
+  {
+    channel: "gemini_app",
+    label: "Gemini App 官方用量",
+    hint: "打开 Gemini.app 用量窗（或保持 Chrome 扩展在线）等待无感同步；仍过期可运行 npm run doctor 排查。",
+    pick: (q) => q.gemini_app?.official_synced_at || "",
+    include: (q) => Boolean(q.gemini_app),
+  },
+  {
+    channel: "deepseek",
+    label: "DeepSeek 余额",
+    hint: "检查 DeepSeek API Key 是否有效并点「刷新余额」；仍过期可运行 npm run doctor 排查。",
+    pick: (q) => q.deepseek?.fetched_at || "",
+    include: (q) => Boolean(q.deepseek?.configured || q.deepseek?.fetched_at),
+  },
+];
+
+/**
+ * Per-channel health rows for the quota dashboard: last sync time,
+ * fresh/stale/missing status, and a one-click troubleshooting hint.
+ * Only reports timestamps already present in the payload.
+ */
+export function buildQuotaChannelHealth(quotaPayload, nowMs = Date.now()) {
+  if (!quotaPayload || typeof quotaPayload !== "object") return [];
+  const rows = [];
+  for (const def of CHANNEL_DEFS) {
+    if (!def.include(quotaPayload)) continue;
+    const lastSyncedAt = String(def.pick(quotaPayload) || "");
+    const health = evaluateQuotaChannelHealth({
+      channel: def.channel,
+      lastSyncedAt,
+      nowMs,
+    });
+    rows.push({
+      ...health,
+      label_text: def.label,
+      last_synced_at: lastSyncedAt || null,
+      hint: health.stale ? def.hint : "",
+      doctor_command: "npm run doctor",
+    });
+  }
+  return rows;
+}
+
 /**
  * Attach non-breaking channel health metadata to a quota payload.
  * @param {Record<string, any> | null | undefined} quotaPayload
@@ -53,11 +104,22 @@ export function evaluateQuotaChannelHealth(
  */
 export function attachQuotaHealth(quotaPayload, nowMs = Date.now()) {
   if (!quotaPayload || typeof quotaPayload !== "object") return quotaPayload;
-  const syncedAt = quotaPayload.snapshot_at || quotaPayload.synced_at || quotaPayload.updated_at || "";
+  const syncedAt = quotaPayload.fetched_at
+    || quotaPayload.snapshot_at
+    || quotaPayload.synced_at
+    || quotaPayload.updated_at
+    || quotaPayload.account?.snapshot_at
+    || "";
   const health = evaluateQuotaChannelHealth({
     channel: quotaPayload.source || "quota",
     lastSyncedAt: syncedAt,
     nowMs,
   });
-  return { ...quotaPayload, health };
+  const channels = buildQuotaChannelHealth(quotaPayload, nowMs);
+  return {
+    ...quotaPayload,
+    health,
+    health_channels: channels,
+    quota_health: { ...health, channels, stale_after_ms: DEFAULT_QUOTA_STALE_MS },
+  };
 }

@@ -1,4 +1,4 @@
-import { markIntelDayRead, updateIntelItemState } from "../db.js";
+import { getSetting, markIntelDayRead, updateIntelItemState } from "../db.js";
 import {
   getSummarizerStatus,
   summarizePendingIntel,
@@ -15,6 +15,25 @@ import { readJsonBody, sendJson } from "./helpers.js";
  * Cooperation AI Hot News, Official Releases, GitHub, Developer Forums, Kept Archives & Free Auto-Translation routes.
  */
 export async function handleNewsRoutes(req, res, pathname, url, ctx = {}) {
+  // P2-1 分层: news disabled in settings -> no background fetching at all.
+  // Reads return an explicit disabled payload; mutations are refused.
+  if (pathname.startsWith("/api/cooperation/news") && getSetting("news_enabled", "1") === "0") {
+    if (req.method === "GET") {
+      sendJson(res, 200, {
+        ok: true,
+        disabled: true,
+        platforms: [],
+        recent_events: [],
+        items: [],
+        days: [],
+        tab_counts: {},
+        total_unread: 0,
+      });
+    } else {
+      sendJson(res, 403, { ok: false, disabled: true, error: "资讯热点已在设置中关闭" });
+    }
+    return true;
+  }
   if (pathname === "/api/cooperation/news" && req.method === "GET") {
     const section = String(url?.searchParams?.get("section") || "all").trim();
     const force =

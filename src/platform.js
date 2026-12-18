@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import net from "node:net";
 import fs from "node:fs";
 import { promisify } from "node:util";
 
@@ -77,4 +78,117 @@ export async function runOsascript(args = [], options = {}) {
     throw new Error("osascript is only supported on macOS");
   }
   return execFileAsync(bin, args, options);
+}
+
+
+function escapeAppleScriptString(value) {
+  return String(value ?? "").replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/[\r\n]+/g, " ");
+}
+
+function escapePowerShellSingleQuoted(value) {
+  return String(value ?? "").replace(/'/g, "''").replace(/[\r\n]+/g, " ");
+}
+
+function escapeXmlText(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/[\r\n]+/g, " ");
+}
+
+/**
+ * Build the desktop-notification command for a platform, or null when the
+ * platform has no known notifier. Pure, so tests can assert the exact
+ * invocation without spawning anything.
+ */
+export function buildNotifyCommand(title, body, { platform = process.platform } = {}) {
+  const safeTitle = String(title ?? "").trim() || "Gemini Cooperation";
+  const safeBody = String(body ?? "").trim();
+  if (platform === "darwin") {
+    return {
+      channel: "macos-osascript",
+      file: resolveOsascript({ platform }) || "osascript",
+      args: [
+        "-e",
+        `display notification "${escapeAppleScriptString(safeBody)}" with title "${escapeAppleScriptString(safeTitle)}"`,
+      ],
+    };
+  }
+  if (platform === "win32") {
+    const toastXml = `<toast><visual><binding template="ToastGeneric"><text>${escapeXmlText(safeTitle)}</text><text>${escapeXmlText(safeBody)}</text></binding></visual></toast>`;
+    const script = [
+      "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null",
+      "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null",
+      `$xml = New-Object Windows.Data.Xml.Dom.XmlDocument`,
+      `$xml.LoadXml('${escapePowerShellSingleQuoted(toastXml)}')`,
+      "$toast = New-Object Windows.UI.Notifications.ToastNotification $xml",
+      "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Gemini Cooperation').Show($toast)",
+    ].join("; ");
+    return {
+      channel: "windows-toast",
+      file: "powershell.exe",
+      args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+    };
+  }
+  if (platform === "linux") {
+    return {
+      channel: "linux-notify-send",
+      file: "notify-send",
+      args: [safeTitle, safeBody],
+    };
+  }
+  return null;
+}
+
+/**
+ * Deliver a desktop notification. Never throws: on any failure it logs
+ * and reports { ok: false, channel: "log" } so callers can fall back to
+ * in-app display. `execFileFn`/`logger` are injectable for tests.
+ */
+export async function notify(title, body, {
+  platform = process.platform,
+  execFileFn = null,
+  logger = console,
+  timeoutMs = 5000,
+} = {}) {
+  const cmd = buildNotifyCommand(title, body, { platform });
+  if (!cmd) {
+    logger?.warn?.(`[notify] no desktop notifier for ${platform}: ${title} — ${body}`);
+    return { ok: false, channel: "log", error: `unsupported platform: ${platform}` };
+  }
+  const run = execFileFn || ((file, args) => execFileAsync(file, args, { timeout: timeoutMs }));
+  try {
+    await run(cmd.file, cmd.args);
+    return { ok: true, channel: cmd.channel };
+  } catch (err) {
+    logger?.warn?.(`[notify] ${cmd.channel} failed (${err?.message || err}): ${title} — ${body}`);
+    return { ok: false, channel: "log", error: err?.message || String(err) };
+  }
+}
+
+/**
+ * Probe whether something is listening on host:port (used to verify the
+ * MCP port is actually released after MCP is switched off). Resolves
+ * false on refusal/timeout; never throws.
+ */
+export function isPortListening(port, { host = "127.0.0.1", timeoutMs = 600, connectFn = null } = {}) {
+  const targetPort = Number(port);
+  if (!Number.isFinite(targetPort) || targetPort <= 0) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (value) => {
+      if (settled) return;
+      settled = true;
+      try { socket.destroy(); } catch { /* already closed */ }
+      resolve(value);
+    };
+    const socket = connectFn
+      ? connectFn(targetPort, host)
+      : net.connect({ port: targetPort, host });
+    socket.setTimeout?.(timeoutMs);
+    socket.once("connect", () => done(true));
+    socket.once("timeout", () => done(false));
+    socket.once("error", () => done(false));
+  });
 }

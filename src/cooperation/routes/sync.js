@@ -2,7 +2,9 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { appendFileToActiveCheckpoint } from "../db.js";
+import { appendFileToActiveCheckpoint, getSetting, setSetting } from "../db.js";
+import { processQuotaAlerts } from "../quota_alerts.js";
+import { notify } from "../../platform.js";
 import { attachQuotaHealth } from "../quota_health.js";
 import {
   deleteQuotaAccount,
@@ -96,7 +98,30 @@ export async function handleSyncRoutes(req, res, pathname, url, ctx) {
     const force = url?.searchParams?.get("force") === "1" || url?.searchParams?.get("force") === "true";
     const accountId = String(url?.searchParams?.get("account") || "").trim();
     const result = await getCooperationQuota({ force, accountId });
-    sendJson(res, 200, attachQuotaHealth(result));
+    // Quota refresh path: run the low-quota alert engine on every poll.
+    // Persisted fired-state makes repeat polls no-ops; only live-account
+    // snapshots may push (historical snapshots must not alert).
+    let quotaNotifications = [];
+    let quotaDeliveries = [];
+    if (result?.account?.is_live !== false && process.env.GC_DISABLE_QUOTA_NOTIFY !== "1") {
+      try {
+        const alertResult = await processQuotaAlerts(result, {
+          config: result?.quota_config?.notify || {},
+          getSettingFn: getSetting,
+          setSettingFn: setSetting,
+          notifyFn: notify,
+        });
+        quotaNotifications = alertResult.notifications;
+        quotaDeliveries = alertResult.deliveries;
+      } catch (err) {
+        console.warn("[quota-alerts] evaluation failed:", err?.message || err);
+      }
+    }
+    sendJson(res, 200, attachQuotaHealth({
+      ...result,
+      quota_notifications: quotaNotifications,
+      quota_notification_deliveries: quotaDeliveries,
+    }));
     return true;
   }
 
