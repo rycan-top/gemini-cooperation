@@ -70,10 +70,45 @@ const manifest = {
 // lives only in the HOT_BUNDLE_SIGNING_KEY GitHub Secret; the app verifies
 // with the matching public key baked into the native shell. Without the
 // secret the manifest stays unsigned (legacy behaviour) so local builds work.
-const signingKeyPem = String(process.env.HOT_BUNDLE_SIGNING_KEY || "").trim();
+// Normalize common secret-paste formats: literal \n escapes, surrounding
+// quotes, extra label lines, missing PEM header/footer, or base64 DER body.
+function normalizeSigningKey(raw) {
+  let v = String(raw || "").trim();
+  if (!v) return "";
+  if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+    try {
+      v = JSON.parse(v.startsWith('"') ? v : JSON.stringify(v.slice(1, -1)));
+    } catch {
+      v = v.slice(1, -1);
+    }
+  }
+  v = v.replace(/\\n/g, "\n").replace(/\\r/g, "").trim();
+  const pemMatch = v.match(/-----BEGIN [^-]+-----[\s\S]*?-----END [^-]+-----/);
+  if (pemMatch) return pemMatch[0].trim() + "\n";
+  const body = v.replace(/[^A-Za-z0-9+/=]/g, "");
+  if (body.length >= 40) {
+    const lines = body.match(/.{1,64}/g).join("\n");
+    return `-----BEGIN PRIVATE KEY-----\n${lines}\n-----END PRIVATE KEY-----\n`;
+  }
+  return v;
+}
+const signingKeyRaw = String(process.env.HOT_BUNDLE_SIGNING_KEY || "");
+const signingKeyPem = normalizeSigningKey(signingKeyRaw);
 if (signingKeyPem) {
   const payload = Buffer.from(`${version}\n${build}\n${sha256}`, "utf8");
-  const signature = crypto.sign(null, payload, crypto.createPrivateKey(signingKeyPem));
+  let signature;
+  try {
+    signature = crypto.sign(null, payload, crypto.createPrivateKey(signingKeyPem));
+  } catch (err) {
+    const diag =
+      `len=${signingKeyRaw.length} hasBegin=${signingKeyRaw.includes("BEGIN")} ` +
+      `hasLiteralBackslashN=${signingKeyRaw.includes("\\n")}`;
+    console.log(
+      `::error::HOT_BUNDLE_SIGNING_KEY could not be parsed as an Ed25519 private key (${diag}). ` +
+        "Re-paste the full PEM including BEGIN/END lines."
+    );
+    throw err;
+  }
   manifest.signature_algorithm = "ed25519";
   manifest.signature = signature.toString("base64");
   console.log("Manifest signed with Ed25519 (HOT_BUNDLE_SIGNING_KEY).");
