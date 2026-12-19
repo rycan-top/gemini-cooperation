@@ -14,6 +14,9 @@ process.env.MAC_MCP_WORKSPACE_STATE_PATH = path.join(tmpRoot, "workspace.json");
 process.env.MAC_MCP_AUDIT_LOG = path.join(tmpRoot, "audit.jsonl");
 process.env.MAC_MCP_CONTROL_STATE_PATH = path.join(tmpRoot, "control.json");
 
+function readText(file) {
+  return fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n");
+}
 function git(cwd, args) {
   return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
 }
@@ -60,10 +63,10 @@ assert.ok(isManagedWorktreePath(wt.worktree_path), "worktree under managed root 
 assert.ok(!wt.worktree_path.startsWith(repo + path.sep), "worktree not inside repo");
 assert.equal(wt.main_dirty, true, "dirty main reported");
 assert.ok(wt.main_dirty_files.length >= 2);
-assert.equal(fs.readFileSync(path.join(wt.worktree_path, "app.txt"), "utf8"), "line1\nline2\n",
+assert.equal(readText(path.join(wt.worktree_path, "app.txt")), "line1\nline2\n",
   "worktree cut from HEAD, does not contain main dirty change");
 assert.ok(!fs.existsSync(path.join(wt.worktree_path, "untracked-main.txt")));
-assert.equal(fs.readFileSync(path.join(repo, "app.txt"), "utf8"), "line1\nMAIN DIRTY\n", "main untouched");
+assert.equal(readText(path.join(repo, "app.txt")), "line1\nMAIN DIRTY\n", "main untouched");
 assert.ok(!git(repo, ["status", "--porcelain"]).includes("worktrees"),
   "main git status does not report the external worktree");
 
@@ -102,7 +105,7 @@ assert.equal(previewRes.confirmation_required, true);
 assert.equal(previewRes.preview.branch, "agy/task-agy_test1");
 assert.ok(previewRes.preview.worktree_dirty_files.length >= 1);
 assert.ok(fs.existsSync(wt.worktree_path), "unconfirmed: worktree kept");
-assert.equal(fs.readFileSync(path.join(repo, "app.txt"), "utf8"), "line1\nMAIN DIRTY\n",
+assert.equal(readText(path.join(repo, "app.txt")), "line1\nMAIN DIRTY\n",
   "unconfirmed: main unchanged");
 
 // ---- confirmed merge+cleanup: worktree edit lands, main dirty file preserved ----
@@ -115,12 +118,12 @@ const mergeRes = await runManageAntigravityWorktree({
 assert.equal(mergeRes.ok, true, JSON.stringify(mergeRes));
 assert.equal(mergeRes.merged, true);
 assert.ok(mergeRes.worktree_commit, "uncommitted worktree edits committed before merge");
-assert.equal(fs.readFileSync(path.join(repo, "app.txt"), "utf8"), "line1\nWORKTREE EDIT\n");
-assert.equal(fs.readFileSync(path.join(repo, "untracked-main.txt"), "utf8"), "main only\n",
+assert.equal(readText(path.join(repo, "app.txt")), "line1\nWORKTREE EDIT\n");
+assert.equal(readText(path.join(repo, "untracked-main.txt")), "main only\n",
   "unrelated main dirty file preserved through merge");
 assert.ok(!fs.existsSync(wt.worktree_path), "worktree removed after cleanup");
 assert.equal(mergeRes.branch_deleted, "agy/task-agy_test1");
-const meta1After = JSON.parse(fs.readFileSync(path.join(taskDir1, "meta.json"), "utf8"));
+const meta1After = JSON.parse(readText(path.join(taskDir1, "meta.json")));
 assert.equal(meta1After.worktree_status, "merged_and_cleaned", "meta records merge+cleanup");
 
 // ---- conflict: stop, abort, report, keep branch+worktree ----
@@ -139,7 +142,7 @@ const conflict = await manageTaskWorktree({ meta: meta2, action: "merge_and_clea
 assert.equal(conflict.result.ok, false);
 assert.equal(conflict.result.conflict, true);
 assert.deepEqual(conflict.result.conflict_files, ["app.txt"]);
-assert.equal(fs.readFileSync(path.join(repo2, "app.txt"), "utf8"), "line1\nMAIN SIDE\n",
+assert.equal(readText(path.join(repo2, "app.txt")), "line1\nMAIN SIDE\n",
   "conflict abort restores main");
 assert.ok(!fs.existsSync(path.join(repo2, ".git", "MERGE_HEAD")), "no merge left in progress");
 assert.ok(fs.existsSync(wt2.worktree_path), "conflict keeps worktree for manual resolution");
@@ -191,7 +194,7 @@ if (process.platform !== "win32") {
   assert.equal(done.worktree_path, started.worktree_path, "status shows worktree");
   assert.ok(fs.existsSync(path.join(started.worktree_path, "agy-output.txt")), "agy ran in worktree");
   assert.ok(!fs.existsSync(path.join(repo3, "agy-output.txt")), "main dir not polluted by agy");
-  assert.equal(fs.readFileSync(path.join(repo3, "app.txt"), "utf8"), "line1\nMAIN DIRTY\n");
+  assert.equal(readText(path.join(repo3, "app.txt")), "line1\nMAIN DIRTY\n");
   const listed = await runListAntigravityTasks({ limit: 5 });
   assert.ok(listed.some((r) => r.task_id === started.task_id && r.worktree_path === started.worktree_path),
     "list shows worktree");

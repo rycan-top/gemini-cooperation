@@ -135,7 +135,7 @@ async function readMeta(taskDir) {
 
 async function writeMeta(taskDir, meta) {
   const target = path.join(taskDir, "meta.json");
-  const tmp = `${target}.tmp.${process.pid}`;
+  const tmp = `${target}.tmp.${process.pid}.${crypto.randomBytes(4).toString("hex")}`;
   await fsp.writeFile(tmp, JSON.stringify(meta, null, 2), "utf8");
   await fsp.rename(tmp, target);
 }
