@@ -226,6 +226,7 @@ jobs:
         id: eddsa
         env:
           SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
+          SPARKLE_PUBLIC_ED_KEY: ${{ secrets.SPARKLE_PUBLIC_ED_KEY }}
         run: |
           DMG_PATH="dist/Gemini-Cooperation-${{ steps.meta.outputs.version }}-universal-standalone.dmg"
           SIGN_BIN="apps/gemini-cooperation-menubar/vendor/sparkle-bin/sign_update"
