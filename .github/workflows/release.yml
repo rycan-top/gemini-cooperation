@@ -133,9 +133,17 @@ jobs:
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
           MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
         run: |
-          if [[ -z "${MACOS_CERTIFICATE_P12_BASE64}" || -z "${MACOS_CERTIFICATE_PASSWORD}" ]]; then
+          # Partial configuration must fail loudly: silently falling back to
+          # ad-hoc would ship a build whose Accessibility (TCC) grant drops
+          # again on update, with no signal until it reaches a user's Mac.
+          if [[ -n "${MACOS_CERTIFICATE_P12_BASE64}" || -n "${MACOS_CERTIFICATE_PASSWORD}" || -n "${MACOS_SIGN_IDENTITY}" ]]; then
+            if [[ -z "${MACOS_CERTIFICATE_P12_BASE64}" || -z "${MACOS_CERTIFICATE_PASSWORD}" ]]; then
+              echo "::error::Code-signing Secrets are partially configured. MACOS_CERTIFICATE_P12_BASE64 and MACOS_CERTIFICATE_PASSWORD must be set together (MACOS_SIGN_IDENTITY names the identity inside the .p12); set none of them for an ad-hoc build."
+              exit 1
+            fi
+          else
             echo "signed=false" >> "$GITHUB_OUTPUT"
-            echo "No Developer ID certificate secrets found; building with ad-hoc signature."
+            echo "No code-signing certificate secrets found; building with ad-hoc signature."
             exit 0
           fi
           KEYCHAIN_PATH="${RUNNER_TEMP}/build.keychain-db"
@@ -207,6 +215,8 @@ jobs:
           bash apps/gemini-cooperation-menubar/build.sh "${ARGS[@]}"
 
       - name: Verify built DMG & embedded standalone Node runtime
+        env:
+          CODESIGN_SIGNED: ${{ steps.codesign.outputs.signed }}
         run: |
           VER="${{ steps.meta.outputs.version }}"
           DMG_PATH="dist/Gemini-Cooperation-${VER}-universal-standalone.dmg"
@@ -217,6 +227,20 @@ jobs:
           hdiutil attach "${DMG_PATH}" -mountpoint "${VERIFY_MNT}" -nobrowse -readonly -quiet
           APP_PATH="${VERIFY_MNT}/Gemini Cooperation.app"
           codesign --verify --deep --strict "${APP_PATH}"
+          # When a fixed signing identity is configured, prove the shipped
+          # app actually carries it: the designated requirement must anchor
+          # on the certificate, not on the cdhash (ad-hoc). A cdhash-only
+          # requirement is what makes macOS drop the Accessibility grant
+          # on every update.
+          DESIGNATED_REQUIREMENT="$(codesign -dr - "${APP_PATH}" 2>&1)"
+          echo "Designated requirement: ${DESIGNATED_REQUIREMENT}"
+          if [[ "${CODESIGN_SIGNED}" == "true" ]]; then
+            if ! grep -q "certificate" <<< "${DESIGNATED_REQUIREMENT}" || grep -q "cdhash" <<< "${DESIGNATED_REQUIREMENT}"; then
+              echo "::error::Signing identity was configured but the built app's designated requirement is not certificate-anchored; refusing to ship a build that would lose Accessibility permission on update."
+              exit 1
+            fi
+            echo "✓ Fixed signing identity verified in designated requirement."
+          fi
           echo "Embedded node size: $(ls -lh "${APP_PATH}/Contents/MacOS/node" | awk '{print $5}')"
           echo "App binary archs: $(lipo -archs "${APP_PATH}/Contents/MacOS/GeminiCooperation")"
           echo "Embedded node archs: $(lipo -archs "${APP_PATH}/Contents/MacOS/node")"
