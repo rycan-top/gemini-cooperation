@@ -20,6 +20,9 @@ async function testStdio() {
   const transport = new StdioClientTransport({
     command: binPath,
     args: [],
+    // Pin full: default profile is dev-coding (28 tools); smoke asserts the
+    // complete 65-tool surface.
+    env: { ...process.env, MAC_MCP_TOOL_PROFILE: "full" },
   });
   const client = new Client({ name: "smoke-test-client", version: "1.0.0" });
   await client.connect(transport);

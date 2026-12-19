@@ -648,6 +648,21 @@ flowchart LR
     </div>
     <div class="settings-row">
       <div class="settings-row-info">
+        <div class="settings-row-label">模型可见工具档位（Profile）</div>
+        <div class="settings-row-desc">决定 Gemini 能看到多少 MCP 工具：档位越精简，每轮越省 Token、选型越准。默认 dev-coding（28 个）；要用桌面/终端功能时切 full（65 个）。切换后 Gemini 需开新会话或重连 MCP 才刷新工具列表。</div>
+      </div>
+      <div class="settings-row-actions">
+        <div class="profile-dropdown" id="toolProfileDropdown">
+          <button id="btnToolProfile" class="btn profile-dropdown-btn" type="button" aria-haspopup="listbox" aria-expanded="false">
+            <span id="toolProfileBtnLabel">dev-coding · 28 个工具</span>
+            <span class="profile-dropdown-caret" aria-hidden="true">▾</span>
+          </button>
+          <div id="toolProfileMenu" class="profile-dropdown-menu" role="listbox" aria-label="模型可见工具档位" hidden></div>
+        </div>
+      </div>
+    </div>
+    <div class="settings-row">
+      <div class="settings-row-info">
         <div class="settings-row-label">接入说明与 AI 配置提示词</div>
         <div class="settings-row-desc">查看本地任务模式限制、远程 HTTPS 域名配置步骤，并一键复制提示词发给 AI 执行。</div>
       </div>

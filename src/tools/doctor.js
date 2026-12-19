@@ -10,6 +10,7 @@ import { getSnapshotDir } from "../snapshot.js";
 import { isDesktopCdpEnabled } from "./desktop.js";
 import { getShellAllowlist, isSafeModeEnabled, resolveShell } from "./shell.js";
 import { homeDir, platformCapabilities, shellCommand, splitPathList } from "../platform.js";
+import { resolveToolProfile } from "../tool_profile.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -126,8 +127,7 @@ export async function runDoctorCheck({ probeTunnel = true } = {}) {
   const shellAllowlist = getShellAllowlist();
   const safeMode = isSafeModeEnabled();
   const controlState = getControlState();
-  const rawProfile = (process.env.MAC_MCP_TOOL_PROFILE || "full").trim().toLowerCase();
-  const toolProfile = ["full", "dev", "minimal", "cooperation"].includes(rawProfile) ? rawProfile : "full";
+  const toolProfile = resolveToolProfile(process.env.MAC_MCP_TOOL_PROFILE);
   const traceEnabled = isTransportTraceEnabled();
 
   const report = {

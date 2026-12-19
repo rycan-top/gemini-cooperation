@@ -54,6 +54,12 @@ import {
 import { buildConversationUrls, openExportedFile, openGeminiConversation, pasteToGeminiApp } from "./launcher.js";
 import { findMostRecentlyActiveGeminiConv, makeSessionKeyFromTitle, readGeminiLocalSessions } from "./gemini_store.js";
 import { toolEvents, getRecentToolEvents } from "../audit.js";
+import {
+  TOOL_PROFILE_OPTIONS,
+  TOOL_PROFILES,
+  readCurrentToolProfile,
+  writeToolProfileToEnvFile,
+} from "../tool_profile.js";
 import { buildFeedbackReport } from "./feedback.js";
 import { getActiveWorkspaceInfo } from "../tools/workspace.js";
 import { handleWorkspaceRoutes } from "./routes/workspace.js";
@@ -543,7 +549,11 @@ export async function handleCooperationRequest(req, res, pathname, url) {
   }
 
   if (pathname === "/api/cooperation/settings" && req.method === "GET") {
-    sendJson(res, 200, getAllSettings());
+    sendJson(res, 200, {
+      ...getAllSettings(),
+      tool_profile: readCurrentToolProfile(),
+      tool_profile_options: TOOL_PROFILE_OPTIONS,
+    });
     return true;
   }
 
@@ -718,9 +728,29 @@ export async function handleCooperationRequest(req, res, pathname, url) {
       if (body.auto_hot_update !== undefined) {
         setSetting("auto_hot_update", body.auto_hot_update ? "1" : "0");
       }
+      let toolProfileResult = null;
+      if (body.tool_profile !== undefined) {
+        const requested = String(body.tool_profile || "").trim().toLowerCase();
+        if (!TOOL_PROFILES.includes(requested)) {
+          sendJson(res, 400, { ok: false, error: `未知工具档位：${body.tool_profile}` });
+          return true;
+        }
+        // Persist to ~/.gemini-cooperation/.env (throws on failure -> 500,
+        // never silent) and apply to this process immediately: the HTTP MCP
+        // endpoint builds a fresh server per request and re-reads the env,
+        // so no engine restart is needed. Gemini still needs a new
+        // session / MCP reconnect to re-list tools.
+        toolProfileResult = writeToolProfileToEnvFile(requested);
+        process.env.MAC_MCP_TOOL_PROFILE = toolProfileResult.profile;
+      }
       sendJson(res, 200, {
         ok: true,
-        settings: getAllSettings(),
+        settings: {
+          ...getAllSettings(),
+          tool_profile: readCurrentToolProfile(),
+          tool_profile_options: TOOL_PROFILE_OPTIONS,
+        },
+        ...(toolProfileResult ? { tool_profile: toolProfileResult.profile, reconnect_required: true } : {}),
         ...(mcpPortCheck ? { mcp_port_check: mcpPortCheck } : {}),
       });
       return true;

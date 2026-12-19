@@ -2146,6 +2146,26 @@ export const COOPERATION_STYLE = `  :root {
   .settings-row-label { font-size: var(--fs-md); font-weight: 500; color: var(--text); }
   .settings-row-desc { font-size: var(--fs-xs); color: var(--muted); margin-top: 1px; }
   .settings-row-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .profile-dropdown { position: relative; }
+  .profile-dropdown-btn { display: inline-flex; align-items: center; gap: 6px; min-width: 190px; justify-content: space-between; }
+  .profile-dropdown-caret { color: var(--muted); font-size: var(--fs-xs); }
+  .profile-dropdown-menu {
+    position: absolute; right: 0; top: calc(100% + 6px); z-index: 60;
+    width: 280px; max-height: 264px; overflow-y: auto;
+    background: var(--panel-solid); border: 1px solid var(--border-strong);
+    border-radius: var(--r-lg); box-shadow: var(--shadow-lg); padding: 4px;
+    display: flex; flex-direction: column; gap: 1px;
+  }
+  .profile-dropdown-menu[hidden] { display: none; }
+  .profile-dropdown-item {
+    width: 100%; text-align: left; background: transparent; border: none;
+    border-radius: var(--r-md); padding: 7px 10px; font-family: inherit;
+    color: var(--text); cursor: pointer; display: flex; flex-direction: column; gap: 1px;
+  }
+  .profile-dropdown-item:hover { background: var(--panel-hover); }
+  .profile-dropdown-item.active { background: var(--accent-soft); }
+  .profile-dropdown-item .pd-label { font-size: var(--fs-sm); font-weight: 500; color: var(--text); }
+  .profile-dropdown-item .pd-desc { font-size: var(--fs-xs); color: var(--muted); }
   ::-webkit-scrollbar { width: 7px; height: 7px; }
   ::-webkit-scrollbar-track { background: transparent; }
   ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; border: 2px solid transparent; background-clip: content-box; }

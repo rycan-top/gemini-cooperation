@@ -22,16 +22,15 @@ import { registerDoctorTools } from "./tools/doctor.js";
 import { registerBrowserCheckTools } from "./tools/browser_check.js";
 import { registerResearchBridgeTools } from "./tools/research_bridge.js";
 import { registerPrompts } from "./prompts.js";
-
-const VALID_PROFILES = new Set(["full", "dev", "dev-coding", "minimal", "cooperation"]);
+import { resolveToolProfile } from "./tool_profile.js";
 
 /**
  * Resolve active tool exposure profile from MAC_MCP_TOOL_PROFILE.
- * Supported values: "full" (default), "dev", "dev-coding", "minimal", "cooperation".
+ * Supported: "dev-coding" (default), "full", "dev", "minimal", "cooperation".
+ * Unset/invalid falls back to "dev-coding" (never silently widens to full).
  */
 export function getToolProfile() {
-  const raw = (process.env.MAC_MCP_TOOL_PROFILE || "full").trim().toLowerCase();
-  return VALID_PROFILES.has(raw) ? raw : "full";
+  return resolveToolProfile(process.env.MAC_MCP_TOOL_PROFILE);
 }
 
 function extractReadOnlyHint(args) {

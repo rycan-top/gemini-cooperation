@@ -223,6 +223,83 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     });
   }
 
+  // ---- MCP tool profile dropdown (custom, no native select) ----
+  const TOOL_PROFILE_FALLBACK_OPTIONS = [
+    { value: "dev-coding", label: "dev-coding · 日常编码", tool_count: 28, desc: "编码闭环 + 研究 + 诊断（默认）" },
+    { value: "full", label: "full · 全功能", tool_count: 65, desc: "全部工具，含桌面/终端/剪贴板" },
+    { value: "dev", label: "dev · 开发扩展", tool_count: 39, desc: "编码 + 浏览器检查等开发工具" },
+    { value: "minimal", label: "minimal · 精简", tool_count: 26, desc: "只保留核心读写与执行" },
+    { value: "cooperation", label: "cooperation · 协作", tool_count: 17, desc: "队列/会话协作工具为主" },
+  ];
+  let toolProfileCurrent = "dev-coding";
+  let toolProfileOptions = TOOL_PROFILE_FALLBACK_OPTIONS;
+
+  function renderToolProfileUi() {
+    const labelEl = document.getElementById("toolProfileBtnLabel");
+    const menu = document.getElementById("toolProfileMenu");
+    const cur = toolProfileOptions.find((o) => o.value === toolProfileCurrent) || toolProfileOptions[0];
+    if (labelEl && cur) labelEl.textContent = cur.value + " · " + cur.tool_count + " 个工具";
+    if (!menu) return;
+    menu.innerHTML = toolProfileOptions.map((o) =>
+      '<button type="button" role="option" aria-selected="' + (o.value === toolProfileCurrent) + '" class="profile-dropdown-item' +
+      (o.value === toolProfileCurrent ? " active" : "") + '" data-tool-profile="' + esc(o.value) + '">' +
+      '<span class="pd-label">' + esc(o.label) + " · " + o.tool_count + " 个工具" + (o.value === toolProfileCurrent ? " ✓" : "") + "</span>" +
+      '<span class="pd-desc">' + esc(o.desc || "") + "</span></button>"
+    ).join("");
+    menu.querySelectorAll("[data-tool-profile]").forEach((btn) => {
+      btn.addEventListener("click", () => saveToolProfile(btn.getAttribute("data-tool-profile")));
+    });
+  }
+
+  function setToolProfileMenuOpen(open) {
+    const menu = document.getElementById("toolProfileMenu");
+    const btn = document.getElementById("btnToolProfile");
+    if (menu) menu.hidden = !open;
+    if (btn) btn.setAttribute("aria-expanded", String(Boolean(open)));
+  }
+
+  async function syncToolProfileSetting() {
+    try {
+      const settings = await api("/api/cooperation/settings");
+      if (Array.isArray(settings?.tool_profile_options) && settings.tool_profile_options.length) {
+        toolProfileOptions = settings.tool_profile_options;
+      }
+      if (settings?.tool_profile) toolProfileCurrent = settings.tool_profile;
+    } catch {}
+    renderToolProfileUi();
+  }
+
+  async function saveToolProfile(next) {
+    setToolProfileMenuOpen(false);
+    if (!next || next === toolProfileCurrent) return;
+    const prev = toolProfileCurrent;
+    toolProfileCurrent = next;
+    renderToolProfileUi();
+    try {
+      const res = await api("/api/cooperation/settings", {
+        method: "POST",
+        body: JSON.stringify({ tool_profile: next }),
+      });
+      toolProfileCurrent = res?.settings?.tool_profile || res?.tool_profile || next;
+      renderToolProfileUi();
+      toast("✓ 工具档位已切到 " + toolProfileCurrent + "，Gemini 开新会话或重连 MCP 后刷新工具列表");
+    } catch (err) {
+      toolProfileCurrent = prev;
+      renderToolProfileUi();
+      toast("切换工具档位失败：" + (err?.message || err));
+    }
+  }
+
+  document.getElementById("btnToolProfile")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const menu = document.getElementById("toolProfileMenu");
+    setToolProfileMenuOpen(Boolean(menu?.hidden));
+  });
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest?.("#toolProfileDropdown")) setToolProfileMenuOpen(false);
+  });
+  syncToolProfileSetting();
+
   document.getElementById("btnOpenMcpGuide")?.addEventListener("click", () => {
     openMcpEnableGuideModal({ confirmMode: false });
   });
