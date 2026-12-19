@@ -269,6 +269,27 @@ flowchart LR
       </div>
     </div>
 
+    <details class="settings-advanced-details mcp-fold" id="mcpFoldProfile" open>
+      <summary class="settings-advanced-summary">模型可见工具档位（Profile）</summary>
+      <div class="settings-advanced-body" style="padding:4px 14px 8px;">
+    <div class="settings-row">
+      <div class="settings-row-info">
+        <div class="settings-row-label">模型可见工具档位（Profile）</div>
+        <div class="settings-row-desc">决定 Gemini 能看到多少 MCP 工具：档位越精简，每轮越省 Token、选型越准。默认 dev-coding（28 个）；要用桌面/终端功能时切 full（65 个）。切换后 Gemini 需开新会话或重连 MCP 才刷新工具列表。</div>
+      </div>
+      <div class="settings-row-actions">
+        <div class="profile-dropdown" id="toolProfileDropdown">
+          <button id="btnToolProfile" class="btn profile-dropdown-btn" type="button" aria-haspopup="listbox" aria-expanded="false">
+            <span id="toolProfileBtnLabel">dev-coding · 28 个工具</span>
+            <span class="profile-dropdown-caret" aria-hidden="true">▾</span>
+          </button>
+          <div id="toolProfileMenu" class="profile-dropdown-menu" role="listbox" aria-label="模型可见工具档位" hidden></div>
+        </div>
+      </div>
+    </div>
+      </div>
+    </details>
+
     <details class="settings-advanced-details mcp-fold" id="mcpFoldCatalog" open>
       <summary class="settings-advanced-summary">
         <span>已注册 MCP 工具分类目录</span>
@@ -644,21 +665,6 @@ flowchart LR
           <input id="chkMcpFeatureEnabled" type="checkbox" />
           <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
         </label>
-      </div>
-    </div>
-    <div class="settings-row">
-      <div class="settings-row-info">
-        <div class="settings-row-label">模型可见工具档位（Profile）</div>
-        <div class="settings-row-desc">决定 Gemini 能看到多少 MCP 工具：档位越精简，每轮越省 Token、选型越准。默认 dev-coding（28 个）；要用桌面/终端功能时切 full（65 个）。切换后 Gemini 需开新会话或重连 MCP 才刷新工具列表。</div>
-      </div>
-      <div class="settings-row-actions">
-        <div class="profile-dropdown" id="toolProfileDropdown">
-          <button id="btnToolProfile" class="btn profile-dropdown-btn" type="button" aria-haspopup="listbox" aria-expanded="false">
-            <span id="toolProfileBtnLabel">dev-coding · 28 个工具</span>
-            <span class="profile-dropdown-caret" aria-hidden="true">▾</span>
-          </button>
-          <div id="toolProfileMenu" class="profile-dropdown-menu" role="listbox" aria-label="模型可见工具档位" hidden></div>
-        </div>
       </div>
     </div>
     <div class="settings-row">

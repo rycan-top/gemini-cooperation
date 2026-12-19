@@ -251,12 +251,44 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     });
   }
 
+  function positionToolProfileMenu() {
+    const menu = document.getElementById("toolProfileMenu");
+    const btn = document.getElementById("btnToolProfile");
+    if (!menu || !btn || menu.hidden) return;
+    const rect = btn.getBoundingClientRect();
+    const margin = 8;
+    const gap = 6;
+    const width = Math.min(280, window.innerWidth - margin * 2);
+    const left = Math.max(margin, Math.min(rect.right - width, window.innerWidth - width - margin));
+    const spaceBelow = window.innerHeight - rect.bottom - gap - margin;
+    const spaceAbove = rect.top - gap - margin;
+    const desired = 264;
+    const openUp = spaceBelow < desired && spaceAbove > spaceBelow;
+    const maxHeight = Math.max(120, Math.min(desired, openUp ? spaceAbove : spaceBelow));
+    menu.style.width = width + "px";
+    menu.style.left = left + "px";
+    menu.style.maxHeight = maxHeight + "px";
+    if (openUp) {
+      menu.style.top = "auto";
+      menu.style.bottom = (window.innerHeight - rect.top + gap) + "px";
+    } else {
+      menu.style.bottom = "auto";
+      menu.style.top = (rect.bottom + gap) + "px";
+    }
+  }
+
   function setToolProfileMenuOpen(open) {
     const menu = document.getElementById("toolProfileMenu");
     const btn = document.getElementById("btnToolProfile");
     if (menu) menu.hidden = !open;
     if (btn) btn.setAttribute("aria-expanded", String(Boolean(open)));
+    if (open) positionToolProfileMenu();
   }
+  window.addEventListener("resize", positionToolProfileMenu);
+  document.addEventListener("scroll", positionToolProfileMenu, true);
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") setToolProfileMenuOpen(false);
+  });
 
   async function syncToolProfileSetting() {
     try {

@@ -2150,7 +2150,9 @@ export const COOPERATION_STYLE = `  :root {
   .profile-dropdown-btn { display: inline-flex; align-items: center; gap: 6px; min-width: 190px; justify-content: space-between; }
   .profile-dropdown-caret { color: var(--muted); font-size: var(--fs-xs); }
   .profile-dropdown-menu {
-    position: absolute; right: 0; top: calc(100% + 6px); z-index: 60;
+    /* fixed + JS positioning: escapes overflow:hidden ancestors (.settings-group /
+       .settings-advanced-details) that clipped the menu; flips up near viewport bottom */
+    position: fixed; z-index: 200;
     width: 280px; max-height: 264px; overflow-y: auto;
     background: var(--panel-solid); border: 1px solid var(--border-strong);
     border-radius: var(--r-lg); box-shadow: var(--shadow-lg); padding: 4px;
