@@ -15,7 +15,7 @@ for (const name of ["edit_file", "write_file", "read_file", "batch_read_files", 
 for (const name of ["take_screenshot", "queue_add", "open_terminal_session", "start_gemini_research", "set_clipboard"]) {
   assert.ok(!DEV_CODING_TOOLS.has(name), `dev-coding should exclude ${name}`);
 }
-assert.ok(DEV_CODING_TOOLS.size <= 24, "dev-coding stays lean");
+assert.ok(DEV_CODING_TOOLS.size <= 26, "dev-coding stays lean");
 
 // guardrails: sensitive files blocked, .env.example allowed
 assert.ok(checkGuardrails("read_file", { path: "/proj/.env" }));

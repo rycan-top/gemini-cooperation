@@ -12,6 +12,7 @@ import path from "node:path";
  */
 export const DEV_CODING_TOOLS = new Set([
   "get_active_workspace",
+  "set_active_workspace",
   "read_handoff",
   "write_handoff",
   "get_git_review_summary",
@@ -28,11 +29,13 @@ export const DEV_CODING_TOOLS = new Set([
   "run_shell",
   "run_background_shell",
   "read_shell_job",
+  "list_shell_jobs",
   "stop_shell_job",
   "diagnose_changes",
   "inspect_web_page",
   "start_antigravity_task",
   "get_antigravity_task_status",
+  "mac_mcp_doctor",
 ]);
 
 export const WRITE_FOOTER_TOOLS = new Set(["edit_file", "write_file", "apply_patch"]);
