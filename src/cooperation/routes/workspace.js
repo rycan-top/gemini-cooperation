@@ -23,6 +23,7 @@ import {
 } from "../../tools/workspace.js";
 import { listTerminalSessions, readTerminalOutput } from "../../tools/terminal.js";
 import { assertPathAllowed, resolvePath } from "../../utils.js";
+import { generateRepoMap } from "../../repo_map.js";
 import {
   readFileIfExists,
   readJsonBody,
@@ -249,6 +250,18 @@ export async function handleWorkspaceRoutes(req, res, pathname, url, ctx) {
       }
 
       const ws = getEffectiveWorkspaceDir(url?.searchParams?.get("workspace_dir") || "");
+      if (kind === "repo_map") {
+        const map = await generateRepoMap(ws, { maxChars: 5000 });
+        sendJson(res, 200, {
+          ok: true,
+          available: map.total > 0,
+          kind,
+          label: `RepoMap (${path.basename(ws)})`,
+          text: map.total > 0 ? `### RepoMap\n${map.text}` : "",
+          reason: map.total > 0 ? "" : "工作区未扫描到源码文件",
+        });
+        return true;
+      }
       if (kind === "diff") {
         try {
           const [{ stdout: statOut }, { stdout: diffOut }] = await Promise.all([

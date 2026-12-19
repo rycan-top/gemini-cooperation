@@ -23,7 +23,7 @@ for (const name of ["edit_file", "write_file", "read_file", "batch_read_files", 
 for (const name of ["take_screenshot", "queue_add", "open_terminal_session", "set_clipboard"]) {
   assert.ok(!DEV_CODING_TOOLS.has(name), `dev-coding should exclude ${name}`);
 }
-assert.equal(DEV_CODING_TOOLS.size, 30, "coding tier is 30 tools");
+assert.equal(DEV_CODING_TOOLS.size, 31, "coding tier is 31 tools");
 
 // guardrails: sensitive files blocked, .env.example allowed
 assert.ok(checkGuardrails("read_file", { path: "/proj/.env" }));

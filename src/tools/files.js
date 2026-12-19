@@ -10,6 +10,7 @@ import { assertPathAllowed, resolvePath, textResult, truncateText } from "../uti
 import { createFileSnapshot, listFileSnapshots, rollbackFileSnapshot } from "../snapshot.js";
 import { toolEvents } from "../audit.js";
 import { getEffectiveWorkspaceDir } from "./workspace.js";
+import { generateRepoMap } from "../repo_map.js";
 import {
   escapeRegExp,
   matchEdit,
@@ -998,6 +999,26 @@ export function registerFileTools(server) {
         );
       } catch (err) {
         return textResult(`Error extracting file outline: ${err.message}`, true);
+      }
+    },
+  );
+
+  server.tool(
+    "get_repo_map",
+    "Return a <=1500-token RepoMap of the workspace: source files ranked by recent git activity (last 30 commits) and cross-file references, with exported/top-level signatures (JS/TS exports, Swift struct/func, Python/Go/Rust). Use at the start of a session to orient before reading files; strictly truncated to max_chars (default 5000).",
+    {
+      directory: z.string().optional().describe("Project directory path (defaults to active workspace)"),
+      max_chars: z.number().int().min(500).max(20000).optional().default(5000).describe("Strict character budget (default 5000, ~1500 tokens)"),
+    },
+    READ_ONLY_ANNOTATIONS,
+    async ({ directory, max_chars }) => {
+      try {
+        const fullDir = getEffectiveWorkspaceDir(directory);
+        assertPathAllowed(fullDir);
+        const map = await generateRepoMap(fullDir, { maxChars: max_chars ?? 5000 });
+        return textResult(map.text);
+      } catch (err) {
+        return textResult(`Error building repo map: ${err.message}`, true);
       }
     },
   );

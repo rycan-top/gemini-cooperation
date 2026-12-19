@@ -20,8 +20,8 @@ async function testStdio() {
   const transport = new StdioClientTransport({
     command: binPath,
     args: [],
-    // Pin all: default profile is coding (30 tools); smoke asserts the
-    // complete 67-tool surface.
+    // Pin all: default profile is coding (31 tools); smoke asserts the
+    // complete 68-tool surface.
     env: { ...process.env, MAC_MCP_TOOL_PROFILE: "all" },
   });
   const client = new Client({ name: "smoke-test-client", version: "1.0.0" });
@@ -31,7 +31,7 @@ async function testStdio() {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     console.log("Registered tools:", names.join(", "));
-    assert.equal(names.length, 67, `Expected 67 tools, got ${names.length}`);
+    assert.equal(names.length, 68, `Expected 68 tools, got ${names.length}`);
     for (const newCodingTool of [
       "apply_patch",
       "project_tree",

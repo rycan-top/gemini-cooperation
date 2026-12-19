@@ -225,9 +225,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
 
   // ---- MCP tool profile dropdown (custom, no native select) ----
   const TOOL_PROFILE_FALLBACK_OPTIONS = [
-    { value: "coding", label: "coding · 写代码", tool_count: 30, desc: "编码闭环 + 研究 + 诊断（默认，模型可自选）" },
+    { value: "coding", label: "coding · 写代码", tool_count: 31, desc: "编码闭环 + 研究 + 诊断（默认，模型可自选）" },
     { value: "desktop", label: "desktop · 操作电脑", tool_count: 21, desc: "操作软件/剪贴板/终端/截图，不含写代码工具" },
-    { value: "all", label: "all · 全部", tool_count: 67, desc: "全部工具，写代码 + 操作电脑都要时用" },
+    { value: "all", label: "all · 全部", tool_count: 68, desc: "全部工具，写代码 + 操作电脑都要时用" },
   ];
   let toolProfileCurrent = "coding";
   let toolProfileOptions = TOOL_PROFILE_FALLBACK_OPTIONS;

@@ -4,7 +4,7 @@
 import { spawnSync } from "node:child_process";
 
 const groups = {
-  core: ["platform","quota_health","shared_modules","hot_signing","audit","desktop","terminal","cooperation","cooperation_hud","news","doctor_snapshot","quota_alerts","feedback","queue_features","harness","tool_profile","ui_assertions"],
+  core: ["platform","quota_health","shared_modules","hot_signing","audit","desktop","terminal","cooperation","cooperation_hud","news","doctor_snapshot","quota_alerts","feedback","queue_features","harness","tool_profile","ui_assertions","phase4"],
   mac: ["smoke","oauth","tunnel_pin_research","coding_tools","control_profile_trace"],
 };
 const group = process.argv[2] || "core";

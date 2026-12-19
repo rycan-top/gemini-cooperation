@@ -24,6 +24,7 @@ export const DEV_CODING_TOOLS = new Set([
   "get_git_review_summary",
   "project_tree",
   "file_outline",
+  "get_repo_map",
   "read_file",
   "batch_read_files",
   "search_files",

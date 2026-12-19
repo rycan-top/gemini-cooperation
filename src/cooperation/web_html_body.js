@@ -122,7 +122,21 @@ export function renderCooperationBody() {
           <button id="btnClearSentQueue" class="btn xs" type="button">清理已完</button>
         </div>
       </div>
+      <div class="ctx-quick-bar" style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0;">
+        <button id="btnChipRepoMap" class="btn xs" type="button" title="附带 ≤1500 Token 的 RepoMap（按近期活跃度+引用排序的源码地图），适合新会话首条上下文">+ RepoMap</button>
+        <button id="btnChipHandoff2" class="btn xs" type="button" title="附带 HANDOFF.md 摘要">+ HANDOFF</button>
+      </div>
       <div id="composerChipsBar" class="composer-chips-bar"></div>
+      <div style="display:flex;gap:6px;align-items:center;margin:6px 0;flex-wrap:wrap;">
+        <input id="queueVerifyCmd" type="text" placeholder="Verify Gate 命令（可选，如 npm test；填写后本条入队，生成结束自动验证/自修）" style="flex:1;min-width:180px;font-size:12px;" aria-label="Verify Gate 命令" />
+        <label class="card-meta" for="queueVerifyMaxRetries">自修上限</label>
+        <select id="queueVerifyMaxRetries" style="font-size:12px;" aria-label="Verify Gate 最大自修次数">
+          <option value="0">0</option>
+          <option value="1">1</option>
+          <option value="2">2</option>
+          <option value="3" selected>3</option>
+        </select>
+      </div>
       <div id="unifiedComposerBox" class="unified-input-box">
         <div id="composerCmdPopover" class="composer-cmd-popover" role="listbox" aria-label="快捷指令与 @ 提及补全"></div>
         <textarea id="queueInput" rows="3" placeholder="输入消息，输入 @ 提及扩展/MCP，输入 / 调用模板，⌘V 粘贴或拖入图片与文件…（↵ 发送，⇧↵ 换行）"></textarea>
@@ -176,6 +190,9 @@ export function renderCooperationBody() {
       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
         <select id="checkpointSelect" style="font-size:12px;max-width:190px;" aria-label="选择 Turn Checkpoint"></select>
         <button id="btnRollbackTurn" class="btn xs danger" type="button" title="将该轮所有被修改的文件回滚至编辑前快照">回滚本轮</button>
+        <button id="btnCreateWsCheckpoint" class="btn xs" type="button" title="把当前代码 + HANDOFF.md 打成一个可回滚节点（存 ~/.gemini-cooperation/checkpoints）">打 Checkpoint</button>
+        <select id="wsCheckpointSelect" style="font-size:12px;max-width:210px;" aria-label="选择工作区 Checkpoint"></select>
+        <button id="btnRollbackWsCheckpoint" class="btn xs danger" type="button" title="恢复该节点的代码 + HANDOFF（回滚前自动打安全快照，需二次确认），并把 HANDOFF+RepoMap 填入新会话上下文">回滚并新开会话</button>
       </div>
       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
         <button id="btnReviewDiffGemini" class="btn xs primary" type="button">审查 Diff</button>

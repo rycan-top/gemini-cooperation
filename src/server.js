@@ -220,9 +220,9 @@ export function createMacMcpServer() {
     "switch_tool_profile",
     [
       "Switch which MCP tools are visible to you, by task type. Call this yourself whenever the task type changes; do not ask the user to switch manually.",
-      '- "coding" (30 tools, default): writing/reading code, shell, git review, research.',
+      '- "coding" (31 tools, default): writing/reading code, shell, git review, research.',
       '- "desktop" (21 tools): operating computer software -- apps, clipboard, screenshot, AppleScript, terminal sessions, browser page check. No coding tools.',
-      '- "all" (67 tools): both coding and desktop tools, when a task genuinely needs both.',
+      '- "all" (68 tools): both coding and desktop tools, when a task genuinely needs both.',
       "Prefer the leanest tier that covers the task (fewer tools = less context, sharper tool choice). After switching, a tools/list_changed notification is sent; if the new tools still do not appear in this session, tell the user the switch is saved and takes effect in a new session / after reconnecting MCP.",
     ].join("\n"),
     {
@@ -277,7 +277,7 @@ const TOOL_CATEGORY_RULES = [
   {
     id: "file_read",
     label: "读文件与检索",
-    tools: ["read_file", "batch_read_files", "list_directory", "search_files", "project_tree", "file_outline", "list_file_snapshots"],
+    tools: ["read_file", "batch_read_files", "list_directory", "search_files", "project_tree", "file_outline", "get_repo_map", "list_file_snapshots"],
   },
   {
     id: "file_write",

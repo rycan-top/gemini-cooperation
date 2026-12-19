@@ -1041,7 +1041,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     el.title = status.sessionKey
       ? ("当前会话：" + (status.sessionTitle || "默认会话") + " (" + status.sessionKey + ")")
       : "空闲直接贴入并发送 Gemini.app；忙碌时自动同步到下方队列";
-    if ((state.queue || []).some((x) => x.status === "pending" || x.status === "in_progress") && !autoDrainEnabled) {
+    if ((state.queue || []).some((x) => x.status === "pending" || x.status === "in_progress" || (x.status === "sent" && x.verify_status === "pending")) && !autoDrainEnabled) {
       startAutoDrainLoop();
     }
   }
@@ -1152,7 +1152,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       container.innerHTML = queueSubTab === "done"
         ? '<div class="empty">暂无已完成消息 · 发送成功的队列消息会归到这里</div>'
         : '<div class="empty">空闲 · 忙时自动按会话排队</div>';
-      if (items.some((x) => x.status === "pending") && !autoDrainEnabled) startAutoDrainLoop();
+      if (items.some((x) => x.status === "pending" || (x.status === "sent" && x.verify_status === "pending")) && !autoDrainEnabled) startAutoDrainLoop();
       return;
     }
 
@@ -1232,6 +1232,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
               <div class="queue-text clamp-2" data-q-expand="\${esc(item.id)}" \${isEditable ? 'data-q-dbl-edit="' + esc(item.id) + '" title="点击展开/收起，双击直接编辑"' : 'title="点击展开/收起全文"'}>\${esc(parsed.displayText || (item.has_image ? "[图片附件]" : ""))}</div>
               \${thumbHtml}
               \${(item.attachments || []).length ? '<div class="queue-file-chips">' + item.attachments.map((a) => '<span class="queue-file-chip" title="' + esc(a.name) + (a.cleaned ? '（附件已随发送清理）' : '（发送时附在消息后）') + '"><span class="queue-file-chip-name">' + esc(a.name) + '</span><span class="card-meta">' + esc(formatFileSize(a.size)) + (a.cleaned ? ' · 已清理' : '') + '</span></span>').join("") + '</div>' : ''}
+              \${item.verify_cmd ? '<div class="card-meta">Verify: ' + esc(item.verify_cmd) + ' · 自修 ' + (item.retry_count || 0) + '/' + (item.max_retries ?? 3) + (item.verify_status ? ' · ' + esc(item.verify_status) : '') + '</div>' : ''}
               \${item.result_summary ? '<div class="queue-result">' + esc(item.result_summary) + '</div>' : ''}
             </div>
             <div class="queue-row-actions">
@@ -1780,7 +1781,16 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     autoDrainTurboMode = false;
     try {
       const pendingItems = (state.queue || []).filter((x) => x.status === "pending");
-      if (!pendingItems.length) {
+      const verifyPendingItems = (state.queue || []).filter(
+        (x) => x.status === "sent" && x.verify_cmd && x.verify_status === "pending",
+      );
+      // Circuit-break: a session with a blocked Verify Gate item stays
+      // paused until the user clears finished items (清理已完).
+      const blockedSessions = new Set(
+        (state.queue || []).filter((x) => x.verify_status === "blocked")
+          .map((x) => x.session_key || "sess_default"),
+      );
+      if (!pendingItems.length && !verifyPendingItems.length) {
         autoDrainEnabled = false;
         if (autoDrainTimer) { clearTimeout(autoDrainTimer); autoDrainTimer = null; }
         return;
@@ -1805,7 +1815,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           seenKeys.add(s.session_key);
         }
       }
-      for (const item of pendingItems) {
+      for (const item of [...pendingItems, ...verifyPendingItems]) {
         const k = item.session_key || "sess_default";
         if (!seenKeys.has(k)) {
           seenKeys.add(k);
@@ -1816,7 +1826,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       const now = Date.now();
       for (const sKey of sessionKeys) {
         const matching = pendingItems.filter((x) => (x.session_key || "sess_default") === sKey);
-        if (!matching.length) continue;
+        const matchingVerify = verifyPendingItems.filter((x) => (x.session_key || "sess_default") === sKey);
+        if (!matching.length && !matchingVerify.length) continue;
+        if (blockedSessions.has(sKey) && !matchingVerify.length) continue;
 
         const st = getOrCreateDrainState(sKey);
         if (st.nextCheckAt && now < st.nextCheckAt) continue;
@@ -1845,7 +1857,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         //  - global idle must be stable for ~1.2s before we switch away.
         const hasNativeBridge = Boolean(window.webkit?.messageHandlers?.pasteToGemini);
         const isCrossSession = !isDefaultFallback && !(openSess && openSess.is_focused);
-        if (isCrossSession && (!hasNativeBridge || !busy.running || !busy.hasActiveWindow)) {
+        if (isCrossSession && !matchingVerify.length && (!hasNativeBridge || !busy.running || !busy.hasActiveWindow)) {
           st.consecutiveIdle = 0;
           st.crossIdleSince = 0;
           continue;
@@ -1892,6 +1904,41 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           continue;
         }
 
+        // Verify Gate self-healing: generation for a sent item has ended
+        // (session idle here) -> run its verify_cmd locally before sending
+        // anything else to this session. Failure inserts a fix prompt at
+        // the queue head server-side; it then dispatches through the same
+        // atomic-claim silent path. Require having seen busy, or a long
+        // idle age (HUD reopened after generation), to avoid verifying
+        // before Gemini even starts.
+        if (matchingVerify.length && !st.verifying) {
+          const vItem = matchingVerify[0];
+          const sentAgeMs = Date.now() - (Date.parse(vItem.updated_at || "") || 0);
+          if (!st.seenBusyAfterSend && sentAgeMs < 30000) {
+            autoDrainTurboMode = true;
+            continue;
+          }
+          st.verifying = true;
+          try {
+            toast("Verify Gate 验证中：" + vItem.verify_cmd);
+            const vRes = await api("/api/cooperation/verify-gate/run", {
+              method: "POST",
+              body: JSON.stringify({ session_key: sKey, queue_item_id: vItem.id }),
+            });
+            if (vRes.passed) toast("Verify Gate 通过，继续队列");
+            else if (vRes.action === "retry") toast("验证失败，第 " + vRes.retry_count + "/" + vRes.max_retries + " 次自动修复已插到队首");
+            else toast("Verify Gate 熔断：队列已暂停，请查看报错（清理已完可解除）");
+          } catch (err) {
+            toast("Verify Gate 执行失败：" + err.message);
+          } finally {
+            st.verifying = false;
+            st.seenBusyAfterSend = false;
+            st.consecutiveIdle = 0;
+          }
+          await loadQueueOnly();
+          break;
+        }
+        if (!matching.length) continue;
         const target = matching[0];
         const meta = findConversationMetaForSession(sKey, target.session_title);
         if (isCrossSession) {
@@ -2158,6 +2205,8 @@ resolve({ ok: true, copied: false, pasted: false, ambiguous: true, timeout: true
     clearQueueImages();
     inputEl.focus();
 
+    const verifyCmdVal = (document.getElementById("queueVerifyCmd")?.value || "").trim();
+    const verifyMaxRetriesVal = Number(document.getElementById("queueVerifyMaxRetries")?.value ?? 3);
     const enqueueForTarget = async (targetInfo, reasonToast) => {
       await api("/api/cooperation/queue", {
         method: "POST",
@@ -2168,6 +2217,8 @@ resolve({ ok: true, copied: false, pasted: false, ambiguous: true, timeout: true
           gemini_conv_id: targetInfo.gemini_conv_id || "",
           images: imgsPayload,
           attachments: filesPayload,
+          verify_cmd: verifyCmdVal,
+          max_retries: verifyMaxRetriesVal,
         }),
       });
       window.__COOPERATION_HUD__?.onPromptSubmitted?.(rawVal, targetInfo.session_key || "sess_default").catch?.(() => {});
@@ -2212,6 +2263,13 @@ resolve({ ok: true, copied: false, pasted: false, ambiguous: true, timeout: true
     };
 
     try {
+      // Verify-Gate-configured tasks always go through the queue so the
+      // gate can run after generation and self-heal via queue-head retry.
+      if (verifyCmdVal && targetModeSnap.mode !== "new") {
+        clearOptimistic();
+        await enqueueForTarget(resolveQueueTargetSession(), "已入队（Verify Gate: " + verifyCmdVal + "，生成结束自动验证）");
+        return;
+      }
       // Case 1: Explicit new Gemini conversation — immediate dispatch
       if (targetModeSnap.mode === "new") {
         toast("⚡ 正在新建会话并推送…");

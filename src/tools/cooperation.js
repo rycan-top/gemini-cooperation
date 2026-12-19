@@ -274,12 +274,25 @@ export function registerCooperationTools(server) {
         .min(1)
         .max(50)
         .describe("One or more task descriptions to enqueue in order"),
+      verify_cmd: z.string().optional().describe("Optional Verify Gate command run locally after generation ends; failure auto-queues a fix prompt (self-healing)"),
+      verify_cwd: z.string().optional().describe("Working directory for verify_cmd (defaults to active workspace)"),
+      max_retries: z.number().int().min(0).max(10).optional().default(3).describe("Max auto-fix retries before circuit-break pauses the queue (default 3)"),
+      session_key: z.string().optional().describe("Target Gemini session key (defaults to sess_default)"),
+      session_title: z.string().optional().describe("Target Gemini session title"),
     },
     WRITE_SAFE,
-    async ({ items }) => {
+    async ({ items, verify_cmd, verify_cwd, max_retries, session_key, session_title }) => {
       const created = [];
       for (const content of items) {
-        created.push(addQueueItem({ content, updated_by: "Gemini" }));
+        created.push(addQueueItem({
+          content,
+          updated_by: "Gemini",
+          verify_cmd: verify_cmd || "",
+          verify_cwd: verify_cwd || "",
+          max_retries: max_retries ?? 3,
+          session_key: session_key || "",
+          session_title: session_title || "",
+        }));
       }
       return textResult(JSON.stringify({ ok: true, added: created.length, items: created }, null, 2));
     },

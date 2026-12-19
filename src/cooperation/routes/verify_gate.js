@@ -5,9 +5,11 @@ import {
   addQueueItem,
   getQueueItemById,
   getQueueRun,
+  listQueueItems,
   updateQueueItem,
   upsertQueueRun,
 } from "../db.js";
+import { distillAndPersistLog } from "../../harness.js";
 import { appendAuditLog, emitToolEvent, getRecentToolEvents } from "../../audit.js";
 import { getControlState, setControlPaused, setControlServerName, setControlReplyNotify } from "../../control.js";
 import { getMcpToolCatalog } from "../../server.js";
@@ -179,14 +181,20 @@ export async function handleVerifyGateRoutes(req, res, pathname, url, ctx) {
           return true;
         }
         const body = await readJsonBody(req);
-        const sKey = String(body.session_key || "sess_default").trim() || "sess_default";
+        const queueItemId = String(body.queue_item_id || "").trim();
+        const queueItem = queueItemId ? getQueueItemById(queueItemId) : null;
+        const sKey = String(body.session_key || queueItem?.session_key || "sess_default").trim() || "sess_default";
         const curRun = getQueueRun(sKey);
-        const verifyCmd = String(body.verify_cmd ?? curRun.verify_cmd ?? "").trim();
+        // Per-item Verify Gate (Phase 4): the queue item's own verify_cmd /
+        // max_retries / retry_count win over the session-level run config.
+        const verifyCmd = [body.verify_cmd, queueItem?.verify_cmd, curRun.verify_cmd]
+          .map((v) => String(v || "").trim()).find(Boolean) || "";
         if (!verifyCmd) {
           sendJson(res, 400, { ok: false, error: "verify_cmd is not configured" });
           return true;
         }
-        let verifyCwd = String(body.verify_cwd ?? curRun.verify_cwd ?? "").trim();
+        let verifyCwd = [body.verify_cwd, queueItem?.verify_cwd, curRun.verify_cwd]
+          .map((v) => String(v || "").trim()).find(Boolean) || "";
         if (!verifyCwd) {
           try {
             verifyCwd = getEffectiveWorkspaceDir("");
@@ -198,9 +206,13 @@ export async function handleVerifyGateRoutes(req, res, pathname, url, ctx) {
         }
         assertPathAllowed(verifyCwd);
 
-        const maxRetries = Math.max(0, Math.min(3, Number(body.max_retries ?? curRun.max_retries ?? 2)));
+        // Item-scoped only when the item carries its own verify_cmd; a bare
+        // queue_item_id with session config keeps legacy session semantics.
+        const itemScoped = Boolean(queueItem?.verify_cmd);
+        const maxRetries = Math.max(0, Math.min(10, Number(
+          body.max_retries ?? (itemScoped ? queueItem.max_retries : curRun.max_retries) ?? 3,
+        )));
         const timeoutMs = Math.max(2000, Math.min(120_000, Number(body.timeout_ms || 120_000)));
-        const queueItemId = String(body.queue_item_id || "").trim();
 
         upsertQueueRun(sKey, {
           verify_cmd: verifyCmd,
@@ -238,7 +250,8 @@ export async function handleVerifyGateRoutes(req, res, pathname, url, ctx) {
         });
 
         const combinedOut = [execRes.stdout, execRes.stderr].filter((x) => x && x.trim()).join("\n").trim();
-        const tail80 = combinedOut.split("\n").slice(-80).join("\n");
+        // Phase 3 log distillation: head + error context + tail, full log persisted.
+        const tail80 = distillAndPersistLog(combinedOut, { label: "verify-gate" }).text;
 
         if (execRes.ok) {
           let checkedPlan = false;
@@ -247,6 +260,7 @@ export async function handleVerifyGateRoutes(req, res, pathname, url, ctx) {
             if (item) {
               updateQueueItem(item.id, {
                 status: "done",
+                verify_status: "passed",
                 result_summary: `Verify Gate 通过 (${(elapsedMs / 1000).toFixed(1)}s)`,
                 updated_by: "VerifyGate",
               });
@@ -283,14 +297,14 @@ export async function handleVerifyGateRoutes(req, res, pathname, url, ctx) {
           // non-git
         }
 
-        const currentRetries = curRun.retry_count || 0;
+        const currentRetries = itemScoped ? (queueItem.retry_count || 0) : (curRun.retry_count || 0);
         if (currentRetries < maxRetries) {
           const nextRetry = currentRetries + 1;
           const retryPrompt = [
             `[Verify Gate 自动验证失败 · 第 ${nextRetry}/${maxRetries} 次自动修复]`,
             `验证命令：\`${verifyCmd}\`（目录：\`${verifyCwd}\`，退出码：${execRes.exitCode}${execRes.killed ? " / 超时" : ""}）`,
             diffStat ? `\n当前变更概览 (\`git diff --stat\`)：\n\`\`\`text\n${diffStat}\n\`\`\`` : "",
-            `\n关键报错日志（最后 80 行）：\n\`\`\`text\n${tail80 || execRes.error || "(无输出)"}\n\`\`\``,
+            `\n关键报错日志（已蒸馏）：\n\`\`\`text\n${tail80 || execRes.error || "(无输出)"}\n\`\`\``,
             `\n请定位根因并直接修复，使上述验证命令通过。`,
           ]
             .filter(Boolean)
@@ -302,6 +316,37 @@ export async function handleVerifyGateRoutes(req, res, pathname, url, ctx) {
             last_output: tail80.slice(-4000),
           });
           ctx.broadcastSse("verify_gate", run);
+          // Item-scoped gate: insert the fix prompt at the head of the same
+          // session queue. It goes through the normal atomic-claim dispatch
+          // (silent background send), so it cannot duplicate or steal focus.
+          let retryItem = null;
+          if (itemScoped) {
+            const pendingSame = listQueueItems("pending")
+              .filter((x) => (x.session_key || "sess_default") === sKey);
+            const headOrder = pendingSame.length
+              ? Math.min(...pendingSame.map((x) => Number(x.sort_order || 0))) - 10
+              : undefined;
+            retryItem = addQueueItem({
+              content: retryPrompt,
+              session_key: queueItem.session_key || sKey,
+              session_title: queueItem.session_title || "",
+              gemini_conv_id: queueItem.gemini_conv_id || "",
+              folder_id: queueItem.folder_id || "",
+              verify_cmd: verifyCmd,
+              verify_cwd: verifyCwd,
+              max_retries: maxRetries,
+              retry_count: nextRetry,
+              updated_by: "VerifyGate",
+              ...(headOrder !== undefined ? { sort_order: headOrder } : {}),
+            });
+            updateQueueItem(queueItem.id, {
+              status: "failed",
+              verify_status: "retrying",
+              retry_count: nextRetry,
+              result_summary: `Verify Gate 失败，已插入第 ${nextRetry}/${maxRetries} 次自动修复任务`,
+              updated_by: "VerifyGate",
+            });
+          }
           sendJson(res, 200, {
             ok: true,
             passed: false,
@@ -312,12 +357,22 @@ export async function handleVerifyGateRoutes(req, res, pathname, url, ctx) {
             max_retries: maxRetries,
             output_tail: tail80,
             retry_prompt: retryPrompt,
+            retry_item: retryItem,
             run,
           });
           return true;
         }
 
-        // Retries exhausted -> block queue and notify user
+        // Retries exhausted -> circuit-break: pause this session's queue
+        // (gate_status=blocked; auto-drain skips blocked sessions) + notify.
+        if (itemScoped) {
+          updateQueueItem(queueItem.id, {
+            status: "failed",
+            verify_status: "blocked",
+            result_summary: `Verify Gate 熔断：已达最大自动修复次数 (${maxRetries})，队列已暂停`,
+            updated_by: "VerifyGate",
+          });
+        }
         const run = upsertQueueRun(sKey, {
           gate_status: "blocked",
           last_output: tail80.slice(-4000),
@@ -378,6 +433,8 @@ export async function handleVerifyGateRoutes(req, res, pathname, url, ctx) {
             plan_file: planPath,
             plan_line_text: it.raw_line,
             folder_id: folderId,
+            verify_cmd: String(body.verify_cmd || "").trim(),
+            max_retries: body.max_retries !== undefined ? Number(body.max_retries) : 3,
             updated_by: "PlanImport",
           });
           created.push(qItem);

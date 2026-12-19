@@ -18,6 +18,12 @@ import { createFileSnapshot, listAllSnapshots, listFileSnapshots, rollbackFileSn
 import { listTerminalSessions, sendTerminalCommand } from "../../tools/terminal.js";
 import { getEffectiveWorkspaceDir } from "../../tools/workspace.js";
 import { assertPathAllowed, resolvePath } from "../../utils.js";
+import {
+  createWorkspaceCheckpoint,
+  listWorkspaceCheckpoints,
+  rollbackWorkspaceCheckpoint,
+} from "../../checkpoint.js";
+import { generateRepoMap } from "../../repo_map.js";
 import { readJsonBody, runGit, sendJson } from "./helpers.js";
 
 const execFileAsync = promisify(execFile);
@@ -223,11 +229,12 @@ export async function handleChangesRoutes(req, res, pathname, url, ctx) {
     try {
       ws = getEffectiveWorkspaceDir(url?.searchParams?.get("workspace_dir") || "");
     } catch {
-      sendJson(res, 200, { ok: true, available: false, is_git_repo: false, workspace: null, files: [], checkpoints: [] });
+      sendJson(res, 200, { ok: true, available: false, is_git_repo: false, workspace: null, files: [], checkpoints: [], workspace_checkpoints: [] });
       return true;
     }
 
     const checkpoints = listCheckpoints(ws, 15);
+    const workspaceCheckpoints = await listWorkspaceCheckpoints({ workspaceDir: ws, limit: 20 }).catch(() => []);
     let isGitRepo = false;
     let branch = "";
     const fileList = [];
@@ -313,6 +320,7 @@ export async function handleChangesRoutes(req, res, pathname, url, ctx) {
       branch,
       files: fileList,
       checkpoints,
+      workspace_checkpoints: workspaceCheckpoints,
     });
     return true;
   }
@@ -459,6 +467,54 @@ export async function handleChangesRoutes(req, res, pathname, url, ctx) {
           return true;
         }
         sendJson(res, 404, { ok: false, error: `No snapshots found for ${rawFile}` });
+        return true;
+      }
+
+      if (pathname === "/api/cooperation/changes/workspace-checkpoint" && req.method === "POST") {
+        const body = await readJsonBody(req);
+        const ws = getEffectiveWorkspaceDir(body.workspace_dir || "");
+        assertPathAllowed(ws);
+        const cp = await createWorkspaceCheckpoint({
+          workspaceDir: ws,
+          label: body.label || "",
+          sessionKey: body.session_key || "",
+        });
+        const { files, ...summary } = cp;
+        emitWorkspaceChange({ tool: "workspace_checkpoint_create", checkpoint_id: cp.id });
+        sendJson(res, 200, { ok: true, checkpoint: summary });
+        return true;
+      }
+
+      if (pathname === "/api/cooperation/changes/workspace-checkpoint-rollback" && req.method === "POST") {
+        const body = await readJsonBody(req);
+        // Overwriting the workspace requires explicit double confirmation
+        // from the HUD (two confirm dialogs -> confirmed: true).
+        if (body.confirmed !== true) {
+          sendJson(res, 200, {
+            ok: false,
+            confirmation_required: true,
+            message: "回滚将覆盖当前工作区代码与 HANDOFF.md（回滚前会自动打安全快照），请二次确认。",
+          });
+          return true;
+        }
+        const ws = getEffectiveWorkspaceDir(body.workspace_dir || "");
+        assertPathAllowed(ws);
+        const result = await rollbackWorkspaceCheckpoint(String(body.checkpoint_id || ""), { workspaceDir: ws });
+        const map = await generateRepoMap(ws, { maxChars: 5000 }).catch(() => null);
+        const contextParts = [
+          `[已回滚到 Checkpoint「${result.checkpoint.label}」，以下为新会话上下文]`,
+        ];
+        if (result.handoff.trim()) contextParts.push(`### HANDOFF.md\n${result.handoff.trim().slice(0, 4000)}`);
+        if (map?.text) contextParts.push(`### RepoMap\n${map.text}`);
+        emitWorkspaceChange({ tool: "workspace_checkpoint_rollback", checkpoint_id: result.checkpoint.id });
+        sendJson(res, 200, {
+          ok: true,
+          checkpoint: result.checkpoint,
+          safety_checkpoint: result.safety_checkpoint,
+          restored_count: result.restored_count,
+          deleted: result.deleted,
+          context_text: contextParts.join("\n\n"),
+        });
         return true;
       }
 

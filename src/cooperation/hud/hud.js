@@ -551,8 +551,19 @@
       const badge = document.getElementById("changesCountBadge");
       if (badge) badge.textContent = files.length > 0 ? String(files.length) : "";
 
+      const wsCps = data.workspace_checkpoints || [];
+      const wsCpSelect = document.getElementById("wsCheckpointSelect");
+      if (wsCpSelect) {
+        const prevWs = wsCpSelect.value;
+        wsCpSelect.innerHTML = wsCps.length
+          ? wsCps.map((cp) =>
+              '<option value="' + esc(cp.id) + '">' +
+              esc(cp.label || cp.id) + " (" + (cp.file_count || 0) + " 文件)</option>").join("")
+          : '<option value="">暂无工作区 Checkpoint</option>';
+        if (prevWs && wsCps.some((c) => c.id === prevWs)) wsCpSelect.value = prevWs;
+      }
       if (headerBar) {
-        headerBar.style.display = files.length > 0 || cps.length > 0 ? "flex" : "none";
+        headerBar.style.display = files.length > 0 || cps.length > 0 || wsCps.length > 0 || data.available ? "flex" : "none";
       }
       if (btnCommit) btnCommit.style.display = data.is_git_repo ? "inline-flex" : "none";
       if (btnRollbackTurn) btnRollbackTurn.style.display = cps.length > 0 ? "inline-flex" : "none";
@@ -803,6 +814,13 @@
       renderVerifyGate(res.run);
       if (res.passed) {
         toast("Verify Gate 验证通过" + (res.plan_checked_off ? "（已自动勾选 PLAN.md）" : ""));
+        H().loadState?.();
+        return res;
+      }
+      if (res.action === "retry" && res.retry_item) {
+        // Item-scoped gate: fix prompt already inserted at queue head and
+        // will dispatch via the atomic-claim silent path; do not send again.
+        toast("验证失败，第 " + res.retry_count + "/" + res.max_retries + " 次自动修复任务已插到队首");
         H().loadState?.();
         return res;
       }
@@ -1388,6 +1406,8 @@
     document.getElementById("btnChipTermErr")?.addEventListener("click", () => attachContextChipByKind("terminal_error"));
     document.getElementById("btnChipHandoff")?.addEventListener("click", () => attachContextChipByKind("handoff"));
     document.getElementById("btnChipResearchNote")?.addEventListener("click", () => attachContextChipByKind("research_note"));
+    document.getElementById("btnChipRepoMap")?.addEventListener("click", () => attachContextChipByKind("repo_map"));
+    document.getElementById("btnChipHandoff2")?.addEventListener("click", () => attachContextChipByKind("handoff"));
 
     // Reverse research note save (Preview tab)
     document.getElementById("btnSaveResearchNote")?.addEventListener("click", () => saveResearchNote({ append: false }));
@@ -1452,6 +1472,48 @@
         refreshWorkspaceBar();
       } catch (err) {
         toast("批量回滚失败：" + err.message);
+      }
+    });
+    document.getElementById("btnCreateWsCheckpoint")?.addEventListener("click", async () => {
+      const label = prompt("Checkpoint 名称（留空用时间）", "");
+      if (label === null) return;
+      try {
+        const res = await api("/api/cooperation/changes/workspace-checkpoint", {
+          method: "POST",
+          body: JSON.stringify({ label: label.trim(), session_key: getSessionKey() }),
+        });
+        toast("已打 Checkpoint：" + (res.checkpoint?.label || "") + "（" + (res.checkpoint?.file_count || 0) + " 文件）");
+        refreshChangesTab();
+      } catch (err) {
+        toast("打 Checkpoint 失败：" + err.message);
+      }
+    });
+    document.getElementById("btnRollbackWsCheckpoint")?.addEventListener("click", async () => {
+      const cpId = document.getElementById("wsCheckpointSelect")?.value;
+      if (!cpId) return toast("当前没有可回滚的工作区 Checkpoint");
+      const label = document.getElementById("wsCheckpointSelect")?.selectedOptions?.[0]?.textContent || cpId;
+      if (!confirm("确认回滚到「" + label + "」？将覆盖当前工作区代码与 HANDOFF.md。")) return;
+      if (!confirm("二次确认：回滚前会自动给当前状态打一个安全 Checkpoint 以便反悔。确定继续？")) return;
+      try {
+        const res = await api("/api/cooperation/changes/workspace-checkpoint-rollback", {
+          method: "POST",
+          body: JSON.stringify({ checkpoint_id: cpId, confirmed: true }),
+        });
+        if (!res.ok) return toast(res.message || "回滚未执行");
+        if (res.context_text) {
+          addAttachedChip({ kind: "checkpoint", label: "+ Checkpoint 上下文 (HANDOFF+RepoMap)", text: res.context_text });
+        }
+        const targetSel = document.getElementById("queueTargetSelect");
+        if (targetSel) {
+          targetSel.value = "new";
+          targetSel.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+        document.querySelector('.tab-btn[data-tab="queue"]')?.click();
+        toast("已回滚（恢复 " + (res.restored_count || 0) + " 文件，安全快照 " + (res.safety_checkpoint?.id || "-") + "），上下文已填入新会话");
+        refreshChangesTab();
+        refreshWorkspaceBar();
+      } catch (err) {
+        toast("回滚失败：" + err.message);
       }
     });
     document.getElementById("btnReviewDiffGemini")?.addEventListener("click", async () => {
