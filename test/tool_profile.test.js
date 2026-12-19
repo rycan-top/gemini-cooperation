@@ -76,4 +76,25 @@ assert.equal(getMcpToolCatalog().total, 28);
 if (prev === undefined) delete process.env.MAC_MCP_TOOL_PROFILE;
 else process.env.MAC_MCP_TOOL_PROFILE = prev;
 
+
+// HUD dropdown regression guard: the menu must be portaled to <body>.
+// .mcp-fold has backdrop-filter (containing block for fixed descendants) +
+// overflow:hidden, so a fixed menu left inside the fold opens invisibly
+// (user-reported "click does nothing" after the move to the MCP tab).
+const { renderCooperationHtml } = await import("../src/cooperation/web_html.js");
+const hudHtml = renderCooperationHtml("test-token");
+assert.equal((hudHtml.match(/id="btnToolProfile"/g) || []).length, 1, "exactly one profile button");
+assert.equal((hudHtml.match(/id="toolProfileMenu"/g) || []).length, 1, "exactly one profile menu");
+const mcpViewAt = hudHtml.indexOf('id="view-mcp"');
+const profileBtnAt = hudHtml.indexOf('id="btnToolProfile"');
+const catalogAt = hudHtml.indexOf('id="mcpFoldCatalog"');
+assert.ok(mcpViewAt !== -1 && profileBtnAt > mcpViewAt && profileBtnAt < catalogAt,
+  "profile dropdown lives in MCP tab above the tool catalog");
+assert.ok(hudHtml.includes("document.body.appendChild(toolProfileMenuEl)"),
+  "profile menu is portaled to body so backdrop-filter/overflow ancestors cannot clip it");
+assert.ok(hudHtml.includes('closest?.("#toolProfileMenu")'),
+  "outside-click close check accounts for the portaled menu");
+assert.ok(hudHtml.includes('getElementById("btnToolProfile")?.addEventListener("click"'),
+  "profile button click handler is bound");
+
 console.log("tool_profile.test.js: all assertions passed");

@@ -322,13 +322,21 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     }
   }
 
+  // Portal the menu to <body>: the MCP tab fold (.mcp-fold) has backdrop-filter,
+  // which makes it the containing block for fixed-position descendants, and its
+  // overflow:hidden then clips the menu -- the click opened it but it stayed
+  // invisible. Same portal pattern as the app-select popover in hud.js.
+  const toolProfileMenuEl = document.getElementById("toolProfileMenu");
+  if (toolProfileMenuEl && toolProfileMenuEl.parentElement !== document.body) {
+    document.body.appendChild(toolProfileMenuEl);
+  }
   document.getElementById("btnToolProfile")?.addEventListener("click", (e) => {
     e.stopPropagation();
     const menu = document.getElementById("toolProfileMenu");
     setToolProfileMenuOpen(Boolean(menu?.hidden));
   });
   document.addEventListener("click", (e) => {
-    if (!e.target.closest?.("#toolProfileDropdown")) setToolProfileMenuOpen(false);
+    if (!e.target.closest?.("#toolProfileDropdown") && !e.target.closest?.("#toolProfileMenu")) setToolProfileMenuOpen(false);
   });
   syncToolProfileSetting();
 

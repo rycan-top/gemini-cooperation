@@ -2152,7 +2152,7 @@ export const COOPERATION_STYLE = `  :root {
   .profile-dropdown-menu {
     /* fixed + JS positioning: escapes overflow:hidden ancestors (.settings-group /
        .settings-advanced-details) that clipped the menu; flips up near viewport bottom */
-    position: fixed; z-index: 200;
+    position: fixed; z-index: 9999;
     width: 280px; max-height: 264px; overflow-y: auto;
     background: var(--panel-solid); border: 1px solid var(--border-strong);
     border-radius: var(--r-lg); box-shadow: var(--shadow-lg); padding: 4px;
