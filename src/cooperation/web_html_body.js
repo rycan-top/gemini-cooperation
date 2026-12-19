@@ -275,12 +275,12 @@ flowchart LR
     <div class="settings-row">
       <div class="settings-row-info">
         <div class="settings-row-label">模型可见工具档位（Profile）</div>
-        <div class="settings-row-desc">三档：写代码 coding（29 个，默认）/ 操作电脑 desktop（21 个）/ 全部 all（66 个）。一般不用手动选——模型会按任务类型自己切换，这里只是手动覆盖，显示的是当前实际档位。切换后 Gemini 若未刷新工具列表，开新会话或重连 MCP 即可。</div>
+        <div class="settings-row-desc">三档：写代码 coding（30 个，默认）/ 操作电脑 desktop（21 个）/ 全部 all（67 个）。一般不用手动选——模型会按任务类型自己切换，这里只是手动覆盖，显示的是当前实际档位。切换后 Gemini 若未刷新工具列表，开新会话或重连 MCP 即可。</div>
       </div>
       <div class="settings-row-actions">
         <div class="profile-dropdown" id="toolProfileDropdown">
           <button id="btnToolProfile" class="btn profile-dropdown-btn" type="button" aria-haspopup="listbox" aria-expanded="false">
-            <span id="toolProfileBtnLabel">coding · 29 个工具</span>
+            <span id="toolProfileBtnLabel">coding · 30 个工具</span>
             <span class="profile-dropdown-caret" aria-hidden="true">▾</span>
           </button>
           <div id="toolProfileMenu" class="profile-dropdown-menu" role="listbox" aria-label="模型可见工具档位" hidden></div>

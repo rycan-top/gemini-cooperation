@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { assertPathAllowed, resolvePath, textResult, truncateText } from "../utils.js";
+import { distillAndPersistLog } from "../harness.js";
 import { readWorkspaceStateSync } from "./workspace.js";
 import { homeDir, resolveShell, shellCommand } from "../platform.js";
 
@@ -209,7 +210,7 @@ export function registerShellTools(server) {
   const defaultTimeout = getDefaultShellTimeoutMs();
   server.tool(
     "run_shell",
-    "Run a shell command in the platform shell (zsh/bash on macOS/Linux, PowerShell on Windows) for building code, running scripts, git, package managers, or editing configs.",
+    "Run a shell command in the platform shell (zsh/bash on macOS/Linux, PowerShell on Windows) for building code, running scripts, git, package managers, or editing configs. Output over 80 lines or 4000 chars is distilled (head + error context + tail) with the full log saved under ~/.gemini-cooperation/logs/ and its path appended.",
     {
       command: z.string().min(1).describe("The shell command string to execute (zsh/bash syntax on POSIX, PowerShell syntax on Windows)"),
       cwd: z.string().optional().describe("Working directory (defaults to user home directory)"),
@@ -239,7 +240,7 @@ export function registerShellTools(server) {
           if (res.stdout?.trim()) sections.push(`--- STDOUT ---\n${res.stdout.trimEnd()}`);
           if (res.stderr?.trim()) sections.push(`--- STDERR ---\n${res.stderr.trimEnd()}`);
           if (!res.stdout?.trim() && !res.stderr?.trim()) sections.push("(no output)");
-          return textResult(truncateText(sections.join("\n\n")));
+          return textResult(distillAndPersistLog(sections.join("\n\n"), { label: "run-shell" }).text);
         }
         const sections = [
           `Exit code: ${res.exitCode}${res.killed ? " (timed out)" : ""}`,
@@ -250,7 +251,7 @@ export function registerShellTools(server) {
         if (!res.stdout?.trim() && !res.stderr?.trim()) {
           sections.push(`Error: ${res.error}`);
         }
-        return textResult(truncateText(sections.join("\n\n")), true);
+        return textResult(distillAndPersistLog(sections.join("\n\n"), { label: "run-shell" }).text, true);
       } catch (err) {
         return textResult(`Error running command: ${err.message}`, true);
       }
@@ -368,7 +369,7 @@ export function registerShellTools(server) {
 
   server.tool(
     "read_shell_job",
-    "Read the current status, PID, elapsed time, exit code, and recent log output of a background shell job.",
+    "Read the current status, PID, elapsed time, exit code, and recent log output of a background shell job. Logs over 80 lines or 4000 chars are distilled (head + error context + tail) instead of tail-clipped, with the full log saved under ~/.gemini-cooperation/logs/ (full_log_path).",
     {
       job_id: z.string().optional().default("latest").describe("Job ID from run_background_shell, or 'latest'"),
       tail_lines: z.number().int().min(10).max(500).optional().default(120).describe("Max tail lines to return"),
@@ -394,8 +395,14 @@ export function registerShellTools(server) {
         }
         const rawLog = await fsp.readFile(path.join(jobDir, "output.log"), "utf8").catch(() => "");
         const lines = rawLog.split("\n");
-        const tail = lines.slice(-tail_lines).join("\n");
-        const clipped = tail.length > tail_chars ? tail.slice(-tail_chars) : tail;
+        const distilled = distillAndPersistLog(rawLog, { label: "read-shell-job" });
+        let outputTail;
+        if (distilled.distilled) {
+          outputTail = distilled.text;
+        } else {
+          const tail = lines.slice(-tail_lines).join("\n");
+          outputTail = tail.length > tail_chars ? tail.slice(-tail_chars) : tail;
+        }
         const startMs = Date.parse(meta.started_at);
         const endMs = meta.finished_at ? Date.parse(meta.finished_at) : Date.now();
         const elapsedSeconds = Number(((endMs - startMs) / 1000).toFixed(1));
@@ -412,8 +419,10 @@ export function registerShellTools(server) {
               status: meta.status,
               exit_code: meta.exit_code,
               elapsed_seconds: elapsedSeconds,
-              total_lines: lines.length,
-              output_tail: clipped,
+              total_lines: distilled.totalLines,
+              distilled: distilled.distilled,
+              full_log_path: distilled.logPath,
+              output_tail: outputTail,
             },
             null,
             2,

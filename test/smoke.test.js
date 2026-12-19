@@ -20,8 +20,8 @@ async function testStdio() {
   const transport = new StdioClientTransport({
     command: binPath,
     args: [],
-    // Pin all: default profile is coding (29 tools); smoke asserts the
-    // complete 66-tool surface.
+    // Pin all: default profile is coding (30 tools); smoke asserts the
+    // complete 67-tool surface.
     env: { ...process.env, MAC_MCP_TOOL_PROFILE: "all" },
   });
   const client = new Client({ name: "smoke-test-client", version: "1.0.0" });
@@ -31,7 +31,7 @@ async function testStdio() {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     console.log("Registered tools:", names.join(", "));
-    assert.equal(names.length, 66, `Expected 66 tools, got ${names.length}`);
+    assert.equal(names.length, 67, `Expected 67 tools, got ${names.length}`);
     for (const newCodingTool of [
       "apply_patch",
       "project_tree",
@@ -41,6 +41,7 @@ async function testStdio() {
       "list_shell_jobs",
       "stop_shell_job",
       "inspect_web_page",
+      "find_symbol_refs",
     ]) {
       assert.ok(names.includes(newCodingTool), `${newCodingTool} must be registered`);
     }

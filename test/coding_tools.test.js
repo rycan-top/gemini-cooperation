@@ -28,6 +28,11 @@ fs.writeFileSync(
 );
 fs.writeFileSync(path.join(repoDir, "src", "greet.js"), "export const greet = (name) => `Hi ${name}`;\n", "utf8");
 fs.writeFileSync(path.join(repoDir, "README.md"), "# Demo\n\n## Architecture\nDetails\n", "utf8");
+fs.writeFileSync(
+  path.join(repoDir, "src", "use.js"),
+  ["import { add } from \"./math.js\";", "export const total = add(1, 2);", `const padded = add(${"1, ".repeat(80)}2);`].join("\n") + "\n",
+  "utf8",
+);
 // Dangling symlink test fixture
 fs.symlinkSync(path.join(tmpRoot, "does-not-exist-target"), path.join(repoDir, "dangling.link"));
 
@@ -39,7 +44,7 @@ execFileSync("git", ["-C", repoDir, "commit", "-q", "-m", "init"]);
 
 const testHtmlServer = http.createServer((req, res) => {
   res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-  res.end(`<!doctype html><html><head><title>Coding QA Demo</title></head><body><h1>QA Heading</h1><p>Hello isolated browser</p><script>console.error("demo_console_boom");</script></body></html>`);
+  res.end(`<!doctype html><html><head><title>Coding QA Demo</title></head><body><h1>QA Heading</h1><p>Hello isolated browser</p><select id="nativePick"><option>One</option></select><div class="dropdown-menu" style="position:fixed;left:10px;top:10px;width:200px;height:500px;background:#fff">menu</div><script>console.error("demo_console_boom");</script></body></html>`);
 });
 await new Promise((resolve) => testHtmlServer.listen(0, "127.0.0.1", resolve));
 const htmlPort = testHtmlServer.address().port;
@@ -55,6 +60,7 @@ const transport = new StdioClientTransport({
     MAC_MCP_WORKSPACE_STATE_PATH: path.join(tmpRoot, "workspace.json"),
     MAC_MCP_CONTROL_STATE_PATH: path.join(tmpRoot, "control.json"),
     MAC_MCP_AUDIT_LOG: path.join(tmpRoot, "audit.jsonl"),
+    GEMINI_COOPERATION_LOG_DIR: path.join(tmpRoot, "distilled-logs"),
   },
 });
 
@@ -70,6 +76,7 @@ try {
   assert.ok(names.includes("file_outline"));
   assert.ok(names.includes("run_background_shell"));
   assert.ok(names.includes("inspect_web_page"));
+  assert.ok(names.includes("find_symbol_refs"));
   assert.ok(!names.includes("prompt_upsert"), "dev-coding should omit cooperation CRUD tools");
   assert.ok(!names.includes("take_screenshot"), "dev-coding should omit macOS GUI tools");
 
@@ -114,6 +121,58 @@ try {
   const outlineMd = await client.callTool({ name: "file_outline", arguments: { path: path.join(repoDir, "README.md") } });
   assert.ok(!outlineMd.isError);
   assert.ok(outlineMd.content[0].text.includes("L3: ## Architecture"));
+
+
+  // 4b. find_symbol_refs: definition ranked first, context, 160-char cap
+  const symRes = await client.callTool({
+    name: "find_symbol_refs",
+    arguments: { symbol: "add", directory: repoDir },
+  });
+  assert.ok(!symRes.isError, symRes.content[0].text);
+  const symJson = JSON.parse(symRes.content[0].text);
+  assert.equal(symJson.ok, true);
+  assert.ok(symJson.total >= 3, `expected definition + usages, got ${symJson.total}`);
+  assert.equal(symJson.results[0].kind, "definition", "definition ranked first");
+  assert.ok(symJson.results[0].file.endsWith("math.js"));
+  assert.ok(symJson.results.some((r) => r.kind === "reference" && r.file.endsWith("use.js")));
+  for (const r of symJson.results) {
+    assert.ok(r.text.length <= 160, "match line truncated to 160 chars");
+    assert.ok(r.context.length >= 1 && r.context.length <= 5, "context is +-2 lines");
+    assert.ok(r.context.some((c) => c.is_match && c.line === r.line));
+    for (const c of r.context) assert.ok(c.text.length <= 160);
+  }
+  const symBad = await client.callTool({
+    name: "find_symbol_refs",
+    arguments: { symbol: "add(1)", directory: repoDir },
+  });
+  assert.equal(symBad.isError, true, "non-identifier symbol rejected");
+  const symNone = await client.callTool({
+    name: "find_symbol_refs",
+    arguments: { symbol: "noSuchSymbolAnywhere", directory: repoDir },
+  });
+  assert.equal(JSON.parse(symNone.content[0].text).total, 0);
+
+  // 4c. run_shell long output: distilled, error kept, full log persisted
+  const shellRes = await client.callTool({
+    name: "run_shell",
+    arguments: {
+      command: "node -e \"for (let i = 0; i < 300; i++) console.log(i === 150 ? 'Error: shell boom' : 'sline ' + i)\"",
+      cwd: repoDir,
+    },
+  });
+  assert.ok(!shellRes.isError, shellRes.content[0].text);
+  const shellText = shellRes.content[0].text;
+  assert.ok(shellText.includes("Error: shell boom"), "shell error line kept");
+  assert.ok(shellText.includes("sline 299"), "shell tail kept");
+  assert.ok(!shellText.includes("sline 100\n"), "shell middle omitted");
+  assert.ok(shellText.includes("full log:"), "full log path appended");
+  assert.ok(shellText.split("\n").length <= 90, "shell output lines bounded");
+  const shellShort = await client.callTool({
+    name: "run_shell",
+    arguments: { command: "echo short_marker", cwd: repoDir },
+  });
+  assert.ok(shellShort.content[0].text.includes("short_marker"));
+  assert.ok(!shellShort.content[0].text.includes("distilled log"), "short output not distilled");
 
   // 5. apply_patch (bad patch, traversal guard, dry_run, real multi-file apply + snapshots + rollback)
   const badPatch = await client.callTool({ name: "apply_patch", arguments: { patch: "garbage patch" } });
@@ -182,6 +241,24 @@ try {
   assert.equal(readJson.status, "running");
   assert.ok(readJson.output_tail.includes("bg_ready_marker"));
 
+  const bgLong = await client.callTool({
+    name: "run_background_shell",
+    arguments: {
+      command: "node -e \"for (let i = 0; i < 300; i++) console.log(i === 150 ? 'Error: bg boom' : 'bline ' + i)\"",
+      label: "demo-bg-long",
+    },
+  });
+  assert.ok(!bgLong.isError, bgLong.content[0].text);
+  const bgLongJson = JSON.parse(bgLong.content[0].text);
+  await new Promise((r) => setTimeout(r, 800));
+  const bgLongRead = await client.callTool({ name: "read_shell_job", arguments: { job_id: bgLongJson.job_id } });
+  assert.ok(!bgLongRead.isError, bgLongRead.content[0].text);
+  const bgLongReadJson = JSON.parse(bgLongRead.content[0].text);
+  assert.equal(bgLongReadJson.distilled, true);
+  assert.ok(bgLongReadJson.output_tail.includes("Error: bg boom"), "bg error line kept");
+  assert.ok(bgLongReadJson.output_tail.includes("bline 299"), "bg tail kept");
+  assert.ok(bgLongReadJson.full_log_path, "bg full log path returned");
+
   const bgList = await client.callTool({ name: "list_shell_jobs", arguments: { limit: 5 } });
   assert.ok(!bgList.isError);
   const listJson = JSON.parse(bgList.content[0].text);
@@ -216,6 +293,9 @@ try {
   assert.equal(webJson.horizontal_overflow, false);
   assert.ok(webJson.console_error_count >= 1);
   assert.ok(webJson.console_errors.some((e) => e.includes("demo_console_boom")));
+  const issueCodes = (webJson.issues || []).map((i) => i.code);
+  assert.ok(issueCodes.includes("NATIVE_SELECT_DETECTED"), `native select flagged: ${issueCodes}`);
+  assert.ok(issueCodes.includes("POPUP_UNBOUNDED_HEIGHT"), `tall popup flagged: ${issueCodes}`);
   assert.ok(fs.existsSync(shotPath) && fs.statSync(shotPath).size > 1000);
   }
 

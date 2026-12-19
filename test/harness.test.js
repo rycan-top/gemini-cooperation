@@ -1,21 +1,29 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import {
   DEV_CODING_TOOLS,
   buildWriteFooter,
   checkGuardrails,
+  distillAndPersistLog,
   distillLog,
+  distillLogText,
+  isSymbolDefinitionLine,
   matchEdit,
+  rankSymbolMatches,
   runVerifyCommand,
+  truncateSymbolLine,
 } from "../src/harness.js";
 
 // dev-coding allowlist: core coding loop present, heavy modules absent
-for (const name of ["edit_file", "write_file", "read_file", "batch_read_files", "search_files", "apply_patch", "run_shell", "get_active_workspace", "project_tree", "file_outline", "get_git_review_summary", "read_handoff", "write_handoff", "diagnose_changes"]) {
+for (const name of ["edit_file", "write_file", "read_file", "batch_read_files", "search_files", "find_symbol_refs", "apply_patch", "run_shell", "get_active_workspace", "project_tree", "file_outline", "get_git_review_summary", "read_handoff", "write_handoff", "diagnose_changes"]) {
   assert.ok(DEV_CODING_TOOLS.has(name), `dev-coding should include ${name}`);
 }
 for (const name of ["take_screenshot", "queue_add", "open_terminal_session", "set_clipboard"]) {
   assert.ok(!DEV_CODING_TOOLS.has(name), `dev-coding should exclude ${name}`);
 }
-assert.ok(DEV_CODING_TOOLS.size <= 30, "dev-coding stays lean");
+assert.equal(DEV_CODING_TOOLS.size, 30, "coding tier is 30 tools");
 
 // guardrails: sensitive files blocked, .env.example allowed
 assert.ok(checkGuardrails("read_file", { path: "/proj/.env" }));
@@ -76,11 +84,92 @@ assert.equal(r.ok, false);
 r = matchEdit("hello world\n", "hello wurld", "hi");
 assert.equal(r.ok, false);
 
-// distillLog keeps error lines, caps length
+// distillLog: under threshold (80 lines / 4000 chars) returned verbatim
+const shortLog = Array.from({ length: 80 }, (_, i) => `line ${i}`).join("\n");
+assert.equal(distillLogText(shortLog).distilled, false);
+assert.equal(distillLogText(shortLog).text, shortLog);
+assert.equal(distillLog("a\nb\n"), "a\nb\n");
+// 81 lines crosses the line threshold even when short
+const eightyOne = Array.from({ length: 81 }, (_, i) => `l${i}`).join("\n");
+assert.equal(distillLogText(eightyOne).distilled, true);
+// few lines but over 4000 chars crosses the char threshold
+const fatLog = "x".repeat(4001);
+const fat = distillLogText(fatLog);
+assert.equal(fat.distilled, true);
+assert.ok(fat.text.length <= 400, "single huge line is capped for display");
+
+// distillLog keeps head + error context + tail, total lines bounded
 const longLog = Array.from({ length: 500 }, (_, i) => (i === 250 ? "Error: boom happened" : `line ${i}`)).join("\n");
 const distilled = distillLog(longLog);
-assert.ok(distilled.includes("Error: boom happened"));
-assert.ok(distilled.split("\n").length <= 40);
+assert.ok(distilled.includes("line 0"), "head kept");
+assert.ok(distilled.includes("line 9"), "head is 10 lines");
+assert.ok(distilled.includes("Error: boom happened"), "error line kept");
+assert.ok(distilled.includes("line 248") && distilled.includes("line 252"), "error context +-2 kept");
+assert.ok(!distilled.includes("line 247\n") && !distilled.includes("line 253\n"), "context stops at +-2");
+assert.ok(distilled.includes("line 499"), "tail kept");
+assert.ok(distilled.includes("line 475"), "tail is 25 lines");
+assert.ok(!distilled.includes("line 100\n"), "middle non-error lines omitted");
+assert.ok(distilled.includes("[omitted"), "omission markers present");
+assert.ok(distilled.split("\n").length <= 10 + 40 + 25 + 4, "total lines controlled");
+
+// error section capped at 40 lines even with errors everywhere
+const errorStorm = Array.from({ length: 1000 }, (_, i) => (i % 10 === 0 ? `error: failure ${i}` : `line ${i}`)).join("\n");
+const storm = distillLogText(errorStorm);
+assert.equal(storm.errorLineCount, 100);
+assert.ok(storm.text.split("\n").length <= 10 + 40 + 25 + 12, `storm lines bounded, got ${storm.text.split("\n").length}`);
+// TS diagnostics and FAIL count as error lines
+for (const probe of ["src/a.ts(1,2): error TS2304: Cannot find name", "FAIL test/foo.test.js", "AssertionError: expected 1", "Traceback (most recent call last):"]) {
+  const log = [...Array.from({ length: 200 }, (_, i) => `filler ${i}`), probe, ...Array.from({ length: 200 }, (_, i) => `tail ${i}`)].join("\n");
+  assert.ok(distillLog(log).includes(probe), `error probe kept: ${probe}`);
+}
+
+// distillAndPersistLog: full log saved, path appended; short log untouched
+{
+  const logDir = fs.mkdtempSync(path.join(os.tmpdir(), "distill-logs-"));
+  try {
+    const short = distillAndPersistLog("hello\nworld", { label: "unit", logDir });
+    assert.equal(short.distilled, false);
+    assert.equal(short.logPath, null);
+    assert.equal(short.text, "hello\nworld");
+    assert.equal(fs.readdirSync(logDir).length, 0, "nothing persisted under threshold");
+
+    const long = distillAndPersistLog(longLog, { label: "unit", logDir });
+    assert.equal(long.distilled, true);
+    assert.ok(long.logPath && long.logPath.startsWith(logDir), "full log path returned");
+    assert.ok(long.text.includes(long.logPath), "path appended to returned text");
+    assert.equal(fs.readFileSync(long.logPath, "utf8"), longLog, "persisted log is the full original");
+  } finally {
+    fs.rmSync(logDir, { recursive: true, force: true });
+  }
+}
+
+// find_symbol_refs helpers: definition detection across languages
+assert.ok(isSymbolDefinitionLine("export function add(a, b) {", "add"));
+assert.ok(isSymbolDefinitionLine("export class Calculator {", "Calculator"));
+assert.ok(isSymbolDefinitionLine("export const greet = (name) => name;", "greet"));
+assert.ok(isSymbolDefinitionLine("const handler = async (req) => {", "handler"));
+assert.ok(isSymbolDefinitionLine("def compute_total(items):", "compute_total"));
+assert.ok(isSymbolDefinitionLine("func (s *Server) Start() error {", "Start"));
+assert.ok(isSymbolDefinitionLine("type Config struct {", "Config"));
+assert.ok(isSymbolDefinitionLine("struct Point {", "Point"));
+assert.ok(isSymbolDefinitionLine("  mul(a, b) { return a * b; }", "mul"));
+assert.ok(!isSymbolDefinitionLine("  return add(a, b);", "add"), "call site is not a definition");
+assert.ok(!isSymbolDefinitionLine("const x = add;", "add"), "bare reference is not a definition");
+assert.ok(!isSymbolDefinitionLine("export function addAll(a) {", "add"), "word boundary respected");
+
+// ranking: definitions first, then file/line; long lines truncated to 160
+{
+  const ranked = rankSymbolMatches([
+    { file: "/p/b.js", line: 3, text: "add(1, 2);" },
+    { file: "/p/a.js", line: 9, text: "add(3, 4);" },
+    { file: "/p/z.js", line: 1, text: "export function add(a, b) {" },
+  ], "add");
+  assert.equal(ranked[0].kind, "definition");
+  assert.equal(ranked[0].file, "/p/z.js");
+  assert.deepEqual(ranked.slice(1).map((m) => m.file), ["/p/a.js", "/p/b.js"]);
+  assert.equal(truncateSymbolLine("y".repeat(300)).length, 160);
+  assert.equal(truncateSymbolLine("short"), "short");
+}
 
 // runVerifyCommand pass/fail
 const okRes = await runVerifyCommand("node -e \"process.exit(0)\"", { cwd: process.cwd() });
@@ -88,5 +177,26 @@ assert.equal(okRes.passed, true); assert.equal(okRes.exitCode, 0);
 const badRes = await runVerifyCommand("node -e \"console.error('Error: nope'); process.exit(3)\"", { cwd: process.cwd() });
 assert.equal(badRes.passed, false); assert.equal(badRes.exitCode, 3);
 assert.ok(badRes.output.includes("Error: nope"));
+
+// verify_cmd long output is distilled with the full log persisted
+{
+  const logDir = fs.mkdtempSync(path.join(os.tmpdir(), "verify-logs-"));
+  const prevLogDir = process.env.GEMINI_COOPERATION_LOG_DIR;
+  process.env.GEMINI_COOPERATION_LOG_DIR = logDir;
+  try {
+    const script = "for (let i = 0; i < 300; i++) console.log(i === 150 ? 'Error: verify boom' : 'vline ' + i); process.exit(1)";
+    const res = await runVerifyCommand(`node -e "${script}"`, { cwd: process.cwd() });
+    assert.equal(res.passed, false);
+    assert.equal(res.distilled, true);
+    assert.ok(res.output.includes("Error: verify boom"), "verify error line kept");
+    assert.ok(res.output.includes("vline 299"), "verify tail kept");
+    assert.ok(res.logPath && fs.existsSync(res.logPath), "verify full log persisted");
+    assert.ok(fs.readFileSync(res.logPath, "utf8").includes("vline 100"), "full log has omitted middle");
+  } finally {
+    if (prevLogDir === undefined) delete process.env.GEMINI_COOPERATION_LOG_DIR;
+    else process.env.GEMINI_COOPERATION_LOG_DIR = prevLogDir;
+    fs.rmSync(logDir, { recursive: true, force: true });
+  }
+}
 
 console.log("harness.test.js: all assertions passed");

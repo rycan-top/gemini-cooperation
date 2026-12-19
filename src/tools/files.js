@@ -10,7 +10,13 @@ import { assertPathAllowed, resolvePath, textResult, truncateText } from "../uti
 import { createFileSnapshot, listFileSnapshots, rollbackFileSnapshot } from "../snapshot.js";
 import { toolEvents } from "../audit.js";
 import { getEffectiveWorkspaceDir } from "./workspace.js";
-import { matchEdit, runVerifyCommand } from "../harness.js";
+import {
+  escapeRegExp,
+  matchEdit,
+  rankSymbolMatches,
+  runVerifyCommand,
+  truncateSymbolLine,
+} from "../harness.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -226,6 +232,88 @@ function extractOutlineSymbols(content, filePath, maxSymbols = 150) {
     }
   }
   return out;
+}
+
+
+const SYMBOL_MATCH_CAP = 2000;
+
+/**
+ * Collect whole-word symbol matches via the ripgrep channel (same binary
+ * lookup as search_files, --json so file/line/text parse unambiguously).
+ * Returns null when ripgrep is unavailable/fails so the caller can fall
+ * back to the pure-Node walker.
+ */
+async function collectSymbolMatchesRg(fullDir, symbol) {
+  const rgBin = findRipgrepBinary();
+  if (!rgBin) return null;
+  const pattern = `\\b${escapeRegExp(symbol)}\\b`;
+  let stdout;
+  try {
+    ({ stdout } = await execFileAsync(
+      rgBin,
+      ["--json", "--color=never", "--max-count", "50", "--", pattern, fullDir],
+      { timeout: 20_000, maxBuffer: 16 * 1024 * 1024 },
+    ));
+  } catch (err) {
+    if (err.code === 1) return { matches: [], capped: false };
+    if (err.stdout) stdout = err.stdout;
+    else return null;
+  }
+  const matches = [];
+  let capped = false;
+  for (const line of String(stdout || "").split("\n")) {
+    if (!line.trim()) continue;
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (event.type !== "match") continue;
+    const file = event.data?.path?.text;
+    const lineNo = event.data?.line_number;
+    const text = String(event.data?.lines?.text || "").replace(/\r?\n$/, "");
+    if (!file || !lineNo) continue;
+    if (matches.length >= SYMBOL_MATCH_CAP) {
+      capped = true;
+      break;
+    }
+    matches.push({ file, line: lineNo, text });
+  }
+  return { matches, capped };
+}
+
+/** Pure-Node fallback (no ripgrep): walk + whole-word regex per line. */
+async function collectSymbolMatchesNode(fullDir, symbol) {
+  const re = new RegExp(`\\b${escapeRegExp(symbol)}\\b`);
+  const files = await walkFilesForSearch(fullDir);
+  const matches = [];
+  let capped = false;
+  for (const file of files) {
+    if (capped) break;
+    let text;
+    try {
+      const st = await fs.stat(file);
+      if (st.size > 2 * 1024 * 1024) continue;
+      text = await fs.readFile(file, "utf8");
+    } catch {
+      continue;
+    }
+    if (text.includes("\0")) continue;
+    const lines = text.split(/\r?\n/);
+    let perFile = 0;
+    for (let i = 0; i < lines.length; i += 1) {
+      if (!re.test(lines[i])) continue;
+      if (matches.length >= SYMBOL_MATCH_CAP) {
+        capped = true;
+        break;
+      }
+      matches.push({ file, line: i + 1, text: lines[i] });
+      perFile += 1;
+      if (perFile >= 50) break;
+    }
+  }
+  return { matches, capped };
 }
 
 const READ_ONLY_ANNOTATIONS = {
@@ -637,6 +725,84 @@ export function registerFileTools(server) {
         }
       } catch (err) {
         return textResult(`Error searching files: ${err.message}`, true);
+      }
+    },
+  );
+
+
+  server.tool(
+    "find_symbol_refs",
+    "Find whole-word references to a code symbol (function/class/const/...) under a directory, definitions ranked first, each with +-2 lines of context. Uses ripgrep when available. Prefer this over search_files when looking up where a symbol is defined and used.",
+    {
+      symbol: z.string().min(1).describe("Identifier to look up, e.g. \"runVerifyCommand\" (letters, digits, _ and $; must not start with a digit)"),
+      directory: z.string().optional().describe("Root directory to search (supports ~ expansion; defaults to the active workspace)"),
+      max_results: z.number().int().min(1).max(200).optional().describe("Max results to return (default 30)"),
+      maxResults: z.number().int().min(1).max(200).optional().describe("Alias of max_results"),
+    },
+    READ_ONLY_ANNOTATIONS,
+    async ({ symbol, directory, max_results, maxResults }) => {
+      try {
+        const name = String(symbol || "").trim();
+        if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name)) {
+          return textResult(
+            `Invalid symbol "${symbol}": expected a plain identifier (letters, digits, _ and $).`,
+            true,
+          );
+        }
+        const fullDir = directory ? resolvePath(directory) : getEffectiveWorkspaceDir(undefined);
+        assertPathAllowed(fullDir);
+        const limit = max_results ?? maxResults ?? 30;
+
+        const collected =
+          (await collectSymbolMatchesRg(fullDir, name)) ||
+          (await collectSymbolMatchesNode(fullDir, name));
+        const ranked = rankSymbolMatches(collected.matches, name);
+        const shown = ranked.slice(0, limit);
+
+        // Attach +-2 lines of context, reading each shown file once.
+        const fileLines = new Map();
+        const results = [];
+        for (const match of shown) {
+          if (!fileLines.has(match.file)) {
+            const content = await fs.readFile(match.file, "utf8").catch(() => "");
+            fileLines.set(match.file, content.split(/\r?\n/));
+          }
+          const lines = fileLines.get(match.file);
+          const context = [];
+          for (let ln = Math.max(1, match.line - 2); ln <= Math.min(lines.length, match.line + 2); ln += 1) {
+            context.push({
+              line: ln,
+              text: truncateSymbolLine(lines[ln - 1] ?? ""),
+              is_match: ln === match.line,
+            });
+          }
+          results.push({
+            file: match.file,
+            line: match.line,
+            kind: match.kind,
+            text: truncateSymbolLine(match.text),
+            context,
+          });
+        }
+
+        return textResult(
+          JSON.stringify(
+            {
+              ok: true,
+              symbol: name,
+              directory: fullDir,
+              total: ranked.length,
+              returned: results.length,
+              truncated: collected.capped || ranked.length > results.length,
+              definitions: ranked.filter((m) => m.kind === "definition").length,
+              results,
+            },
+            null,
+            2,
+          ),
+        );
+      } catch (err) {
+        return textResult(`Error finding symbol refs: ${err.message}`, true);
       }
     },
   );
