@@ -36,6 +36,9 @@ export const DEV_CODING_TOOLS = new Set([
   "start_antigravity_task",
   "get_antigravity_task_status",
   "mac_mcp_doctor",
+  "start_gemini_research",
+  "get_gemini_research_status",
+  "list_gemini_research_jobs",
 ]);
 
 export const WRITE_FOOTER_TOOLS = new Set(["edit_file", "write_file", "apply_patch"]);
@@ -121,7 +124,7 @@ export function extractArgPaths(args) {
 export function checkGuardrails(toolName, args, { workspaceDir = null } = {}) {
   for (const p of extractArgPaths(args)) {
     const sensitive = sensitivePathReason(p);
-    if (sensitive) return `Guardrail blocked ${toolName}: ${sensitive} — "${p}"`;
+    if (sensitive) return `Access denied: Guardrail blocked ${toolName}: ${sensitive} (sensitive path shield) — "${p}"`;
     if (workspaceDir && !path.isAbsolute(p) && !p.startsWith("~")) {
       const resolved = path.resolve(workspaceDir, p);
       const ws = path.resolve(workspaceDir);

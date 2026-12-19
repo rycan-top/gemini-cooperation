@@ -12,10 +12,10 @@ import {
 for (const name of ["edit_file", "write_file", "read_file", "batch_read_files", "search_files", "apply_patch", "run_shell", "get_active_workspace", "project_tree", "file_outline", "get_git_review_summary", "read_handoff", "write_handoff", "diagnose_changes"]) {
   assert.ok(DEV_CODING_TOOLS.has(name), `dev-coding should include ${name}`);
 }
-for (const name of ["take_screenshot", "queue_add", "open_terminal_session", "start_gemini_research", "set_clipboard"]) {
+for (const name of ["take_screenshot", "queue_add", "open_terminal_session", "set_clipboard"]) {
   assert.ok(!DEV_CODING_TOOLS.has(name), `dev-coding should exclude ${name}`);
 }
-assert.ok(DEV_CODING_TOOLS.size <= 26, "dev-coding stays lean");
+assert.ok(DEV_CODING_TOOLS.size <= 30, "dev-coding stays lean");
 
 // guardrails: sensitive files blocked, .env.example allowed
 assert.ok(checkGuardrails("read_file", { path: "/proj/.env" }));
