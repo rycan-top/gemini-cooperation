@@ -5,7 +5,14 @@ import { requestPinApproval } from "./pin_gate.js";
 import { registerFileTools } from "./tools/files.js";
 import { registerShellTools } from "./tools/shell.js";
 import { registerMacOSTools } from "./tools/macos.js";
-import { registerWorkspaceTools } from "./tools/workspace.js";
+import { registerWorkspaceTools, readWorkspaceStateSync } from "./tools/workspace.js";
+import {
+  DEV_CODING_TOOLS,
+  WRITE_FOOTER_TOOLS,
+  buildWriteFooter,
+  checkGuardrails,
+  extractArgPaths,
+} from "./harness.js";
 import { registerAntigravityTools } from "./tools/antigravity.js";
 import { registerDesktopTools } from "./tools/desktop.js";
 import { registerVoyagerTools } from "./tools/voyager.js";
@@ -77,9 +84,28 @@ export function createMacMcpServer() {
   server.tool = (...args) => {
     const cb = args[args.length - 1];
     const name = typeof args[0] === "string" ? args[0] : "unknown";
+    // dev-coding: tool-level allowlist on top of module registration.
+    if (profile === "dev-coding" && !DEV_CODING_TOOLS.has(name)) {
+      return undefined;
+    }
     const isReadOnly = extractReadOnlyHint(args);
     if (typeof cb === "function") {
       const guarded = async (toolArgs, extra) => {
+        // Deterministic guardrails apply to read and write tools alike and
+        // reject outright (no PIN override); pause/PIN flow is unchanged.
+        const guardrailReason = checkGuardrails(name, toolArgs, {
+          workspaceDir: readWorkspaceStateSync().activeWorkspace || null,
+        });
+        if (guardrailReason) {
+          return textResult(
+            JSON.stringify(
+              { ok: false, guardrail_blocked: true, tool: name, message: guardrailReason },
+              null,
+              2,
+            ),
+            true,
+          );
+        }
         if (!isReadOnly) {
           const ctrl = getControlState();
           if (ctrl.paused) {
@@ -119,7 +145,23 @@ export function createMacMcpServer() {
             );
           }
         }
-        return cb(toolArgs, extra);
+        const result = await cb(toolArgs, extra);
+        if (
+          WRITE_FOOTER_TOOLS.has(name) &&
+          result &&
+          !result.isError &&
+          Array.isArray(result.content) &&
+          result.content[0]?.type === "text"
+        ) {
+          const text = result.content[0].text || "";
+          const verifyMatch = text.match(/verify:\s*(passed|failed)[^\n]*/i);
+          const footer = buildWriteFooter({
+            paths: extractArgPaths(toolArgs),
+            verifyStatus: verifyMatch ? verifyMatch[0].replace(/^verify:\s*/i, "") : null,
+          });
+          result.content[0] = { ...result.content[0], text: `${text}\n${footer}` };
+        }
+        return result;
       };
       args[args.length - 1] = withAudit(name, guarded);
     }
@@ -229,7 +271,7 @@ const TOOL_CATEGORY_RULES = [
   {
     id: "diagnostics",
     label: "诊断与扩展面板",
-    tools: ["mac_mcp_doctor", "voyager_probe", "voyager_probe_report"],
+    tools: ["mac_mcp_doctor", "diagnose_changes", "voyager_probe", "voyager_probe_report"],
   },
 ];
 

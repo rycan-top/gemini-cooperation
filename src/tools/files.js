@@ -10,6 +10,7 @@ import { assertPathAllowed, resolvePath, textResult, truncateText } from "../uti
 import { createFileSnapshot, listFileSnapshots, rollbackFileSnapshot } from "../snapshot.js";
 import { toolEvents } from "../audit.js";
 import { getEffectiveWorkspaceDir } from "./workspace.js";
+import { matchEdit, runVerifyCommand } from "../harness.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -333,9 +334,12 @@ export function registerFileTools(server) {
         .min(1)
         .optional()
         .describe("PREFERRED: Batch multiple exact replacements across one or more files in a single atomic call"),
+      verify_cmd: z.string().optional().describe("Optional command run in the workspace after writing (e.g. 'node --check src/index.js'); result is returned in this same call"),
+      rollback_on_fail: z.boolean().optional().default(false).describe("If true and verify_cmd fails, restore every touched file to its pre-edit content"),
+      fuzzy_threshold: z.number().min(0.5).max(1).optional().default(0.92).describe("Similarity threshold for tier-3 fuzzy matching (default 0.92)"),
     },
     WRITE_ANNOTATIONS,
-    async ({ path: inputPath, old_text, new_text, replace_all, edits }) => {
+    async ({ path: inputPath, old_text, new_text, replace_all, edits, verify_cmd, rollback_on_fail, fuzzy_threshold }) => {
       try {
         const rawEdits = Array.isArray(edits) && edits.length > 0
           ? edits
@@ -366,24 +370,20 @@ export function registerFileTools(server) {
             fileBuffers.set(fullPath, { original, current: original, replacements: 0 });
           }
           const entry = fileBuffers.get(fullPath);
-          const parts = entry.current.split(item.old_text);
-          const matchCount = parts.length - 1;
-
-          if (matchCount === 0) {
-            errors.push(`Edit #${i + 1} (${fullPath}): target text not found.`);
+          const matched = matchEdit(entry.current, item.old_text, item.new_text, {
+            replaceAll: Boolean(item.replace_all),
+            fuzzyThreshold: fuzzy_threshold ?? 0.92,
+          });
+          if (!matched.ok) {
+            errors.push(`Edit #${i + 1} (${fullPath}): ${matched.reason}.`);
             continue;
           }
-          if (matchCount > 1 && !item.replace_all) {
-            errors.push(
-              `Edit #${i + 1} (${fullPath}): found ${matchCount} occurrences; provide more surrounding context or set replace_all=true.`,
-            );
-            continue;
-          }
-
-          entry.current = item.replace_all
-            ? parts.join(item.new_text)
-            : entry.current.replace(item.old_text, () => item.new_text);
-          entry.replacements += item.replace_all ? matchCount : 1;
+          entry.current = matched.content;
+          entry.replacements += matched.count;
+          entry.matchNotes = entry.matchNotes || [];
+          entry.matchNotes.push(
+            `match_mode=${matched.mode} line=${matched.line}${matched.score ? ` score=${matched.score}` : ""}`,
+          );
         }
 
         if (errors.length > 0) {
@@ -398,15 +398,42 @@ export function registerFileTools(server) {
           }
           await fs.writeFile(fullPath, entry.current, "utf8");
           summaries.push(
-            `${fullPath} (${entry.replacements} replacement${entry.replacements > 1 ? "s" : ""})`,
+            `${fullPath} (${entry.replacements} replacement${entry.replacements > 1 ? "s" : ""}; ${(entry.matchNotes || []).join(", ")})`,
           );
         }
 
+        let verifyNote = "";
+        if (verify_cmd) {
+          let cwd;
+          try {
+            cwd = getEffectiveWorkspaceDir(undefined);
+          } catch {
+            cwd = path.dirname([...fileBuffers.keys()][0]);
+          }
+          const verify = await runVerifyCommand(verify_cmd, { cwd });
+          if (!verify.passed && rollback_on_fail) {
+            for (const [fullPath, entry] of fileBuffers.entries()) {
+              await fs.writeFile(fullPath, entry.original, "utf8").catch(() => {});
+            }
+            return textResult(
+              `verify: failed (exit ${verify.exitCode}) — rolled back ${fileBuffers.size} file(s) to pre-edit content.\n${verify.output}`,
+              true,
+            );
+          }
+          verifyNote = `\nverify: ${verify.passed ? "passed" : "failed"} (exit ${verify.exitCode})${verify.output ? `\n${verify.output}` : ""}`;
+          if (!verify.passed) {
+            return textResult(
+              `Atomically updated ${summaries.length} file(s) but verification failed:\n- ${summaries.join("\n- ")}${verifyNote}`,
+              true,
+            );
+          }
+        }
+
         if (summaries.length === 1) {
-          return textResult(`Updated ${summaries[0]}.`);
+          return textResult(`Updated ${summaries[0]}.${verifyNote}`);
         }
         return textResult(
-          `Atomically updated ${summaries.length} files (${rawEdits.length} edits):\n- ${summaries.join("\n- ")}`,
+          `Atomically updated ${summaries.length} files (${rawEdits.length} edits):\n- ${summaries.join("\n- ")}${verifyNote}`,
         );
       } catch (err) {
         return textResult(`Error editing file: ${err.message}`, true);
@@ -816,9 +843,11 @@ export function registerFileTools(server) {
       patch: z.string().min(1).describe("Standard unified diff patch (e.g. `diff --git` or `--- a/...` / `+++ b/...`)"),
       workspace_dir: z.string().optional().describe("Repository/workspace directory (defaults to active workspace)"),
       dry_run: z.boolean().optional().default(false).describe("If true, only run `git apply --check` without modifying files"),
+      verify_cmd: z.string().optional().describe("Optional command run in the workspace after applying; result returned in this same call"),
+      rollback_on_fail: z.boolean().optional().default(false).describe("If true and verify_cmd fails, restore touched files to pre-patch content"),
     },
     WRITE_ANNOTATIONS,
-    async ({ patch, workspace_dir, dry_run }) => {
+    async ({ patch, workspace_dir, dry_run, verify_cmd, rollback_on_fail }) => {
       let tmpPatch = "";
       try {
         const ws = getEffectiveWorkspaceDir(workspace_dir);
@@ -864,6 +893,12 @@ export function registerFileTools(server) {
           );
         }
 
+        // Capture pre-patch contents so verify failure can roll back.
+        const originals = new Map();
+        for (const { abs } of resolvedTargets) {
+          originals.set(abs, await fs.readFile(abs, "utf8").catch(() => null));
+        }
+
         // Snapshot all existing touched files and bind to active Turn Checkpoint
         const snapshots = [];
         for (const { rel, abs } of resolvedTargets) {
@@ -879,18 +914,34 @@ export function registerFileTools(server) {
           maxBuffer: 4 * 1024 * 1024,
         });
 
-        return textResult(
-          JSON.stringify(
-            {
-              ok: true,
-              workspace: ws,
-              applied_files: touched,
-              snapshots,
-            },
-            null,
-            2,
-          ),
-        );
+        let verify = null;
+        if (verify_cmd) {
+          verify = await runVerifyCommand(verify_cmd, { cwd: ws });
+          if (!verify.passed && rollback_on_fail) {
+            for (const [abs, original] of originals.entries()) {
+              if (original === null) await fs.unlink(abs).catch(() => {});
+              else await fs.writeFile(abs, original, "utf8").catch(() => {});
+            }
+            return textResult(
+              `verify: failed (exit ${verify.exitCode}) — rolled back ${originals.size} file(s) to pre-patch content.\n${verify.output}`,
+              true,
+            );
+          }
+        }
+
+        const payload = {
+          ok: verify ? verify.passed : true,
+          workspace: ws,
+          applied_files: touched,
+          snapshots,
+          ...(verify
+            ? { verify: { passed: verify.passed, exitCode: verify.exitCode, output: verify.output } }
+            : {}),
+        };
+        const verifyLine = verify
+          ? `\nverify: ${verify.passed ? "passed" : "failed"} (exit ${verify.exitCode})`
+          : "";
+        return textResult(JSON.stringify(payload, null, 2) + verifyLine, verify ? !verify.passed : false);
       } catch (err) {
         return textResult(`Error applying patch: ${err.message}`, true);
       } finally {
@@ -900,4 +951,148 @@ export function registerFileTools(server) {
       }
     },
   );
+
+  server.tool(
+    "diagnose_changes",
+    "Lightweight incremental diagnostics for files changed in the workspace (git status), or an explicit `files` list. JS/MJS/CJS via `node --check`, JSON via parse, TS/TSX via local tsc when present, Swift via swiftc when present; checks whose tool is missing are skipped with a note instead of failing. Returns JSON diagnostics (max 25 + total).",
+    {
+      workspace_dir: z.string().optional().describe("Workspace directory (defaults to active workspace)"),
+      files: z.array(z.string()).max(100).optional().describe("Explicit files to check (relative to workspace or absolute); defaults to git-changed files"),
+    },
+    READ_ONLY_ANNOTATIONS,
+    async ({ workspace_dir, files }) => {
+      try {
+        const ws = getEffectiveWorkspaceDir(workspace_dir);
+        let targets = Array.isArray(files) && files.length ? files : null;
+        if (!targets) {
+          const { stdout } = await execFileAsync(resolveGit(), ["-C", ws, "status", "--porcelain"], {
+            timeout: 15_000,
+            maxBuffer: 4 * 1024 * 1024,
+          }).catch(() => ({ stdout: "" }));
+          targets = stdout
+            .split("\n")
+            .map((line) => line.slice(3).trim())
+            .filter(Boolean)
+            .map((entry) => (entry.includes(" -> ") ? entry.split(" -> ")[1] : entry).replace(/^"|"$/g, ""));
+        }
+
+        const diagnostics = [];
+        const skipped = [];
+        const tsFiles = [];
+        const swiftFiles = [];
+
+        for (const rel of targets) {
+          const abs = path.isAbsolute(rel) ? rel : path.resolve(ws, rel);
+          const ext = path.extname(abs).toLowerCase();
+          if (!fsSync.existsSync(abs)) continue;
+          if ([".js", ".mjs", ".cjs"].includes(ext)) {
+            try {
+              await execFileAsync(process.execPath, ["--check", abs], { timeout: 15_000 });
+              // `node --check` does not validate ESM syntax; compile (without
+              // executing) via vm.SourceTextModule when the file uses ESM.
+              const source = await fs.readFile(abs, "utf8").catch(() => "");
+              if (ext === ".mjs" || /^\s*(import|export)\s/m.test(source)) {
+                await execFileAsync(
+                  process.execPath,
+                  [
+                    "--experimental-vm-modules",
+                    "--input-type=module",
+                    "-e",
+                    "import vm from 'node:vm'; import fs from 'node:fs'; new vm.SourceTextModule(fs.readFileSync(process.argv[1], 'utf8'));",
+                    abs,
+                  ],
+                  { timeout: 15_000 },
+                );
+              }
+            } catch (err) {
+              const text = `${err.stderr || ""}\n${err.stdout || ""}`;
+              const lineMatch = text.match(new RegExp(`${abs.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:(\\d+)`)) || text.match(/vm:module\(\d+\):(\d+)/);
+              const msgMatch = text.match(/(SyntaxError:[^\n]*)/);
+              diagnostics.push({
+                file: rel,
+                line: lineMatch ? Number(lineMatch[1]) : 1,
+                col: 1,
+                severity: "error",
+                message: msgMatch ? msgMatch[1] : "node --check failed",
+              });
+            }
+          } else if (ext === ".json") {
+            try {
+              JSON.parse(await fs.readFile(abs, "utf8"));
+            } catch (err) {
+              diagnostics.push({ file: rel, line: 1, col: 1, severity: "error", message: err.message });
+            }
+          } else if ([".ts", ".tsx"].includes(ext)) {
+            tsFiles.push(rel);
+          } else if (ext === ".swift") {
+            swiftFiles.push(rel);
+          }
+        }
+
+        if (tsFiles.length) {
+          const localTsc = path.join(ws, "node_modules", ".bin", process.platform === "win32" ? "tsc.cmd" : "tsc");
+          if (fsSync.existsSync(localTsc)) {
+            try {
+              await execFileAsync(localTsc, ["--noEmit", "--pretty", "false", "-p", ws], {
+                timeout: 60_000,
+                maxBuffer: 4 * 1024 * 1024,
+              });
+            } catch (err) {
+              const text = `${err.stdout || ""}\n${err.stderr || ""}`;
+              for (const line of text.split("\n")) {
+                const m = line.match(/^(.+?)\((\d+),(\d+)\):\s*(error|warning)\s+(TS\d+:\s*.+)$/);
+                if (m && tsFiles.some((f) => m[1].endsWith(f))) {
+                  diagnostics.push({ file: m[1], line: Number(m[2]), col: Number(m[3]), severity: m[4], message: m[5] });
+                }
+              }
+            }
+          } else {
+            skipped.push(`tsc not found in workspace node_modules; skipped ${tsFiles.length} TS file(s)`);
+          }
+        }
+
+        if (swiftFiles.length) {
+          const swiftcAvailable = await execFileAsync("swiftc", ["--version"], { timeout: 10_000 })
+            .then(() => true)
+            .catch(() => false);
+          if (swiftcAvailable) {
+            for (const rel of swiftFiles) {
+              const abs = path.isAbsolute(rel) ? rel : path.resolve(ws, rel);
+              try {
+                await execFileAsync("swiftc", ["-typecheck", abs], { timeout: 60_000, maxBuffer: 4 * 1024 * 1024 });
+              } catch (err) {
+                const text = `${err.stderr || ""}\n${err.stdout || ""}`;
+                for (const line of text.split("\n")) {
+                  const m = line.match(/:(\d+):(\d+):\s*(error|warning):\s*(.+)$/);
+                  if (m) {
+                    diagnostics.push({ file: rel, line: Number(m[1]), col: Number(m[2]), severity: m[3], message: m[4] });
+                  }
+                }
+              }
+            }
+          } else {
+            skipped.push(`swiftc not available; skipped ${swiftFiles.length} Swift file(s)`);
+          }
+        }
+
+        return textResult(
+          JSON.stringify(
+            {
+              ok: diagnostics.length === 0,
+              workspace: ws,
+              checked: targets.length,
+              total: diagnostics.length,
+              diagnostics: diagnostics.slice(0, 25),
+              skipped,
+            },
+            null,
+            2,
+          ),
+        );
+      } catch (err) {
+        return textResult(`Error running diagnose_changes: ${err.message}`, true);
+      }
+    },
+  );
+
 }
