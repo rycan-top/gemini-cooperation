@@ -411,6 +411,8 @@ fi
 
 # 5. Resolve code signing identity & Hardened Runtime settings
 SIGN_IDENTITY="${COOPERATION_SIGN_IDENTITY:-}"
+EXPLICIT_SIGN_IDENTITY=0
+[[ -n "${SIGN_IDENTITY}" ]] && EXPLICIT_SIGN_IDENTITY=1
 IS_DEV_ID=0
 
 if [[ -z "${SIGN_IDENTITY}" ]]; then
@@ -429,6 +431,14 @@ fi
 HAS_VALID_SIGN_IDENTITY=0
 if [[ -n "${SIGN_IDENTITY}" ]] && security find-identity -p codesigning 2>/dev/null | grep -Fq "${SIGN_IDENTITY}"; then
   HAS_VALID_SIGN_IDENTITY=1
+fi
+
+# Explicit identity must exist: silently falling back to ad-hoc changes cdhash
+# every build and resets TCC (Accessibility) grants. Fail loudly instead.
+if [[ "${EXPLICIT_SIGN_IDENTITY}" -eq 1 && "${HAS_VALID_SIGN_IDENTITY}" -eq 0 ]]; then
+  echo "❌ COOPERATION_SIGN_IDENTITY=\"${SIGN_IDENTITY}\" not found in keychain; refusing silent ad-hoc fallback." >&2
+  echo "   Import/trust the certificate first (see docs/signing-local.md)." >&2
+  exit 1
 fi
 
 if [[ "${REQUIRE_DEV_ID}" -eq 1 && ( "${IS_DEV_ID}" -eq 0 || "${HAS_VALID_SIGN_IDENTITY}" -eq 0 ) ]]; then
