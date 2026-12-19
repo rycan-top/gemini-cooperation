@@ -7,6 +7,7 @@ import { resolveGit, homeDir } from "../platform.js";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { assertPathAllowed, resolvePath, textResult, truncateText } from "../utils.js";
+import { findTaskMetaByWorktreePath, isRecordedWorktreePath } from "../worktree.js";
 
 const execFileAsync = promisify(execFile);
 function getWorkspaceStatePath() {
@@ -383,56 +384,98 @@ export function registerWorkspaceTools(server) {
 
   server.tool(
     "get_git_review_summary",
-    "Read-only git review helper: returns current branch, `git status --short`, `git diff --stat`, and optionally the patch diff so Gemini.app can audit Antigravity's edits before approving or requesting revisions.",
+    "Read-only git review helper: returns current branch, `git status --short`, `git diff --stat`, and optionally the patch diff so Gemini.app can audit Antigravity's edits before approving or requesting revisions. Pass worktree_path (from start_antigravity_task) to review an isolated task worktree instead of the main directory; the diff against the worktree's base commit is included.",
     {
       workspace_dir: z.string().optional().describe("Optional git repository path (defaults to active workspace)"),
+      worktree_path: z
+        .string()
+        .optional()
+        .describe("Optional isolated task worktree path to review (takes precedence over workspace_dir)"),
       include_diff: z.boolean().optional().default(true).describe("Include unified git diff output"),
       max_diff_chars: z.number().int().min(1000).max(80_000).optional().default(20_000),
     },
     READ_ONLY_ANNOTATIONS,
-    async ({ workspace_dir, include_diff, max_diff_chars }) => {
+    async ({ workspace_dir, worktree_path, include_diff, max_diff_chars }) => {
       try {
-        const ws = getEffectiveWorkspaceDir(workspace_dir);
-        const runGit = async (args) => {
-          const { stdout } = await execFileAsync(resolveGit(), ["-C", ws, ...args], {
-            timeout: 15_000,
-            maxBuffer: 8 * 1024 * 1024,
-          });
-          return stdout.trimEnd();
-        };
-
-        const [branch, status, stat, stagedStat] = await Promise.all([
-          runGit(["rev-parse", "--abbrev-ref", "HEAD"]),
-          runGit(["status", "--short"]),
-          runGit(["diff", "--stat"]),
-          runGit(["diff", "--cached", "--stat"]),
-        ]);
-
-        const parts = [
-          `Repository: ${ws}`,
-          `Branch: ${branch}`,
-          `\n--- git status --short ---\n${status || "(clean)"}`,
-          `\n--- git diff --stat (unstaged) ---\n${stat || "(none)"}`,
-        ];
-        if (stagedStat) {
-          parts.push(`\n--- git diff --cached --stat (staged) ---\n${stagedStat}`);
-        }
-
-        if (include_diff) {
-          const diff = await runGit(["diff"]);
-          const stagedDiff = await runGit(["diff", "--cached"]);
-          if (diff) {
-            parts.push(`\n--- git diff (unstaged) ---\n${truncateText(diff, max_diff_chars)}`);
-          }
-          if (stagedDiff) {
-            parts.push(`\n--- git diff --cached (staged) ---\n${truncateText(stagedDiff, max_diff_chars)}`);
-          }
-        }
-
-        return textResult(parts.join("\n"));
+        return textResult(
+          await getGitReviewSummary({ workspace_dir, worktree_path, include_diff, max_diff_chars }),
+        );
       } catch (err) {
         return textResult(`Error reading git review summary: ${err.message}`, true);
       }
     },
   );
+}
+
+/**
+ * Git review summary for the main workspace or an isolated task worktree.
+ * A managed/recorded worktree path is explicitly allowed past the
+ * MAC_MCP_ALLOWED_DIRS guard (it lives outside the repo by design); any
+ * other path still goes through assertPathAllowed. Only worktrees this
+ * tool created get the exemption.
+ */
+export async function getGitReviewSummary({
+  workspace_dir,
+  worktree_path,
+  include_diff = true,
+  max_diff_chars = 20_000,
+} = {}) {
+  let ws;
+  let baseSha = null;
+  let isWorktree = false;
+  if (worktree_path && worktree_path.trim()) {
+    ws = resolvePath(worktree_path.trim());
+    if (!(await isRecordedWorktreePath(ws))) assertPathAllowed(ws);
+    const found = await findTaskMetaByWorktreePath(ws);
+    baseSha = found?.meta?.worktree_base_sha || null;
+    isWorktree = true;
+  } else {
+    ws = getEffectiveWorkspaceDir(workspace_dir);
+  }
+  const runGit = async (args) => {
+    const { stdout } = await execFileAsync(resolveGit(), ["-C", ws, ...args], {
+      timeout: 15_000,
+      maxBuffer: 8 * 1024 * 1024,
+    });
+    return stdout.trimEnd();
+  };
+
+  const [branch, status, stat, stagedStat] = await Promise.all([
+    runGit(["rev-parse", "--abbrev-ref", "HEAD"]),
+    runGit(["status", "--short"]),
+    runGit(["diff", "--stat"]),
+    runGit(["diff", "--cached", "--stat"]),
+  ]);
+
+  const parts = [
+    isWorktree ? `Worktree: ${ws}` : `Repository: ${ws}`,
+    `Branch: ${branch}`,
+    ...(baseSha ? [`Base commit: ${baseSha}`] : []),
+    `\n--- git status --short ---\n${status || "(clean)"}`,
+    `\n--- git diff --stat (unstaged) ---\n${stat || "(none)"}`,
+  ];
+  if (stagedStat) {
+    parts.push(`\n--- git diff --cached --stat (staged) ---\n${stagedStat}`);
+  }
+
+  if (include_diff) {
+    if (baseSha) {
+      // Committed + staged + unstaged tracked changes vs the base the
+      // worktree was cut from (untracked files show in status above).
+      const baseDiff = await runGit(["diff", baseSha]).catch(() => "");
+      if (baseDiff) {
+        parts.push(`\n--- git diff vs base ${String(baseSha).slice(0, 12)} ---\n${truncateText(baseDiff, max_diff_chars)}`);
+      }
+    }
+    const diff = await runGit(["diff"]);
+    const stagedDiff = await runGit(["diff", "--cached"]);
+    if (diff) {
+      parts.push(`\n--- git diff (unstaged) ---\n${truncateText(diff, max_diff_chars)}`);
+    }
+    if (stagedDiff) {
+      parts.push(`\n--- git diff --cached (staged) ---\n${truncateText(stagedDiff, max_diff_chars)}`);
+    }
+  }
+
+  return parts.join("\n");
 }

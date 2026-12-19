@@ -220,9 +220,9 @@ export function createMacMcpServer() {
     "switch_tool_profile",
     [
       "Switch which MCP tools are visible to you, by task type. Call this yourself whenever the task type changes; do not ask the user to switch manually.",
-      '- "coding" (31 tools, default): writing/reading code, shell, git review, research.',
+      '- "coding" (32 tools, default): writing/reading code, shell, git review, research.',
       '- "desktop" (21 tools): operating computer software -- apps, clipboard, screenshot, AppleScript, terminal sessions, browser page check. No coding tools.',
-      '- "all" (68 tools): both coding and desktop tools, when a task genuinely needs both.',
+      '- "all" (69 tools): both coding and desktop tools, when a task genuinely needs both.',
       "Prefer the leanest tier that covers the task (fewer tools = less context, sharper tool choice). After switching, a tools/list_changed notification is sent; if the new tools still do not appear in this session, tell the user the switch is saved and takes effect in a new session / after reconnecting MCP.",
     ].join("\n"),
     {
@@ -307,7 +307,7 @@ const TOOL_CATEGORY_RULES = [
   {
     id: "antigravity",
     label: "Antigravity 协同编排",
-    tools: ["start_desktop_task", "get_desktop_task_status", "start_antigravity_task", "get_antigravity_task_status", "list_antigravity_tasks", "cancel_antigravity_task"],
+    tools: ["start_desktop_task", "get_desktop_task_status", "start_antigravity_task", "get_antigravity_task_status", "list_antigravity_tasks", "cancel_antigravity_task", "manage_antigravity_worktree"],
   },
   {
     id: "research_web",

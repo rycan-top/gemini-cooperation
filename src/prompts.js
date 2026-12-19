@@ -23,7 +23,7 @@ export function registerPrompts(server) {
               `2. Research the codebase using list_directory / search_files / read_file and write a concrete PLAN.md.`,
               `3. BEFORE invoking Antigravity Desktop or CLI, STOP and explicitly ask the user for approval (show workspace, execution target: Antigravity Desktop preferred or agy CLI fallback, and concise task summary). Only after the user explicitly agrees, call start_desktop_task(..., user_confirmed=true) first — or start_antigravity_task(..., user_confirmed=true) only if Desktop is unavailable.`,
               `4. Poll get_desktop_task_status (or get_antigravity_task_status if CLI fallback was used) until finished. If quota_exhausted=true, seamlessly continue executing directly with Mac Mcp Server tools.`,
-              `5. Run get_git_review_summary to audit changes; if issues exist, ask the user for confirmation before resuming with the returned conversation_id via start_desktop_task(..., user_confirmed=true) (or start_antigravity_task).`,
+              `5. Run get_git_review_summary to audit changes (for a CLI worktree task pass worktree_path from get_antigravity_task_status); if issues exist, ask the user for confirmation before resuming with the returned conversation_id via start_desktop_task(..., user_confirmed=true) (or start_antigravity_task). For a worktree task, only after the user explicitly approves the reviewed diff, call manage_antigravity_worktree(task_id, action='merge_and_cleanup', confirmed=true); never merge or clean up automatically.`,
               `6. Update HANDOFF.md via write_handoff with final status and verification results.`,
               ``,
               `Requirement: ${requirement}`,
@@ -71,7 +71,7 @@ export function registerPrompts(server) {
           content: {
             type: "text",
             text: [
-              `1. Call get_desktop_task_status(task_id="${task_id || "latest"}") (or get_antigravity_task_status if it was a CLI task) and get_git_review_summary(include_diff=true).`,
+              `1. Call get_desktop_task_status(task_id="${task_id || "latest"}") (or get_antigravity_task_status if it was a CLI task) and get_git_review_summary(include_diff=true) — for a CLI worktree task, pass its worktree_path to get_git_review_summary.`,
               `2. Critically review the diff against PLAN.md for bugs, edge cases, missing tests, or unintended edits.`,
               `3. If fixes are needed, first ask the user for explicit approval, and after they agree call start_desktop_task(..., user_confirmed=true) with the returned conversation_id and clear fix instructions (falling back to start_antigravity_task(..., user_confirmed=true) only if Desktop is unavailable); otherwise update HANDOFF.md via write_handoff.`,
             ].join("\n"),

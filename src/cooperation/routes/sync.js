@@ -746,6 +746,10 @@ export async function handleSyncRoutes(req, res, pathname, url, ctx) {
             user_confirmed: true,
             mode: body.mode || "accept-edits",
             model: body.model || undefined,
+            // Handoff prompt reads the HANDOFF.md just written (possibly
+            // uncommitted) in the main directory; a HEAD worktree would
+            // not contain it, so this path explicitly opts out.
+            use_worktree: false,
           });
           emitToolEvent({
             tool: "handoff_cli",

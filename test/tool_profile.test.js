@@ -78,10 +78,10 @@ for (const opt of TOOL_PROFILE_OPTIONS) {
   assert.equal(catalog.total, opt.tool_count, `${opt.value} tool_count drift: catalog=${catalog.total} option=${opt.tool_count}`);
   assert.equal(catalog.profile, opt.value);
 }
-// unset env -> coding catalog (31)
+// unset env -> coding catalog (32)
 delete process.env.MAC_MCP_TOOL_PROFILE;
 assert.equal(getMcpToolCatalog().profile, "coding");
-assert.equal(getMcpToolCatalog().total, 31);
+assert.equal(getMcpToolCatalog().total, 32);
 if (prev === undefined) delete process.env.MAC_MCP_TOOL_PROFILE;
 else process.env.MAC_MCP_TOOL_PROFILE = prev;
 
@@ -120,7 +120,7 @@ assert.ok(hudHtml.includes('getElementById("btnToolProfile")?.addEventListener("
     const server = createMacMcpServer();
     const reg = server._registeredTools;
     const enabledNames = () => Object.entries(reg).filter(([, t]) => t.enabled).map(([n]) => n);
-    assert.equal(enabledNames().length, 31);
+    assert.equal(enabledNames().length, 32);
     assert.ok(enabledNames().includes("switch_tool_profile"));
     assert.ok(!enabledNames().includes("take_screenshot"));
 
@@ -142,7 +142,7 @@ assert.ok(hudHtml.includes('getElementById("btnToolProfile")?.addEventListener("
 
     const toAll = JSON.parse((await handler({ profile: "all" }, {})).content[0].text);
     assert.equal(toAll.changed, true);
-    assert.equal(enabledNames().length, 68);
+    assert.equal(enabledNames().length, 69);
   } finally {
     if (prevEnvFile === undefined) delete process.env.GEMINI_COOPERATION_ENV_FILE;
     else process.env.GEMINI_COOPERATION_ENV_FILE = prevEnvFile;

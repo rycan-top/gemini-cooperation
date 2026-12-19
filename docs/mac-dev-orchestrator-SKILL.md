@@ -24,6 +24,8 @@ description: macOS 本地开发精简编排规范：配合 mac-mcp-server 与 Ge
 - **协作台协同**：多步任务优先拆成 `PLAN.md` 的 `- [ ]` 列表，方便协作导入队列并挂载 Verify Gate 自动验修。
 
 ## 3. 审查、限流接管与收尾
-- **审查**：Antigravity 完成后调 1 次 `get_git_review_summary(include_diff=true)` 验收；需返工时经确认带原 `conversation_id` 继续。
+- **Worktree 隔离（Phase 5）**：`start_antigravity_task` 编辑模式默认在隔离 git worktree（分支 `agy/task-<taskId>`，位于仓库外 `~/.gemini/mac-mcp-run/worktrees/`，基于 HEAD 切出）运行，主目录及未提交改动不受影响，适合多轮/并行任务；单次小任务或需看到主目录未提交改动时传 `use_worktree: false`。主目录 dirty 时结果会明确警告 worktree 不含这些改动。
+- **审查**：Antigravity 完成后调 1 次 `get_git_review_summary(include_diff=true)` 验收（worktree 任务传 `worktree_path`）；需返工时经确认带原 `conversation_id` 继续（自动复用原 worktree）。
+- **合并/清理**：worktree 任务验收通过后，先向用户展示分支、diff 摘要并取得明确同意，再调 `manage_antigravity_worktree(task_id, action="merge_and_cleanup", confirmed=true)`；未确认只返回预览不做任何改动，禁止自动合并/清理。合并冲突会中止并报告冲突文件，分支与 worktree 保留待人工处理。
 - **限流接管**：返回 `quota_exhausted: true` 时，读 `HANDOFF.md` 与 Diff，直接用 `apply_patch` / `run_shell` 接续完成。
 - **交接沉淀**：阶段完成或暂停时调 `write_handoff`（`updated_by: "Gemini.app"`）写清已完成项、验证结果、下一步与 `conversation_id`。

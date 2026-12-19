@@ -43,6 +43,7 @@ export const DEV_CODING_TOOLS = new Set([
   "inspect_web_page",
   "start_antigravity_task",
   "get_antigravity_task_status",
+  "manage_antigravity_worktree",
   "mac_mcp_doctor",
   "start_gemini_research",
   "get_gemini_research_status",
@@ -134,7 +135,7 @@ export function dangerousCommandReason(command) {
 export function extractArgPaths(args) {
   const out = [];
   if (!args || typeof args !== "object") return out;
-  for (const key of ["path", "directory", "workspace_dir", "cwd"]) {
+  for (const key of ["path", "directory", "workspace_dir", "cwd", "worktree_path"]) {
     if (typeof args[key] === "string" && args[key]) out.push(args[key]);
   }
   for (const key of ["files", "edits"]) {
