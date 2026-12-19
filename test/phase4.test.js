@@ -81,7 +81,7 @@ assert.ok(rolled.safety_checkpoint?.id, "safety checkpoint created before rollba
 assert.ok(fs.readFileSync(path.join(repoDir, "src", "app.js"), "utf8").includes("export function main"));
 assert.ok(fs.readFileSync(path.join(repoDir, "HANDOFF.md"), "utf8").includes("phase4"));
 assert.ok(!fs.existsSync(path.join(repoDir, "src", "newfile.js")), "post-checkpoint file removed");
-assert.ok(rolled.deleted.includes("src/newfile.js"));
+assert.ok(rolled.deleted.some((d) => d.split("\\").join("/") === "src/newfile.js"));
 assert.ok(rolled.handoff.includes("phase4"));
 // safety checkpoint holds the pre-rollback (broken) state -> reversible
 const listed = await listWorkspaceCheckpoints({ workspaceDir: repoDir });
@@ -129,10 +129,11 @@ try {
 
   // failing verify: retry item inserted at head with retry_count+1
   const later = addQueueItem({ content: "later task", session_key: "sess_p4" });
+  fs.writeFileSync(path.join(repoDir, "fail-verify.js"), "console.error('boom_marker'); process.exit(1);\n");
   const task = addQueueItem({
     content: "do the thing",
     session_key: "sess_p4",
-    verify_cmd: "node -e \"console.error('boom_marker'); process.exit(1)\"",
+    verify_cmd: "node fail-verify.js",
     verify_cwd: repoDir,
     max_retries: 1,
   });
@@ -170,7 +171,7 @@ try {
   // passing verify marks done
   const okTask = addQueueItem({
     content: "ok task", session_key: "sess_p4",
-    verify_cmd: "node -e \"process.exit(0)\"", verify_cwd: repoDir, max_retries: 3,
+    verify_cmd: "node --version", verify_cwd: repoDir, max_retries: 3,
   });
   claimQueueItemForDispatch(okTask.id, "tok3");
   settleQueueItemClaim(okTask.id, "tok3", "sent");
@@ -215,5 +216,6 @@ try {
   server.close();
 }
 
-fs.rmSync(tmpRoot, { recursive: true, force: true });
+// Best-effort cleanup: on Windows the open SQLite handle can block rm.
+try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch {}
 console.log("phase4.test.js: all assertions passed");
