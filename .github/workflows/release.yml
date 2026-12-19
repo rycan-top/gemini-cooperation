@@ -149,6 +149,13 @@ jobs:
           security import "${CERT_PATH}" -P "${MACOS_CERTIFICATE_PASSWORD}" -A -t cert -f pkcs12 -k "${KEYCHAIN_PATH}"
           security list-keychain -d user -s "${KEYCHAIN_PATH}"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          # Self-signed certs (方案 A) need explicit code-signing trust or
+          # codesign rejects the identity. Harmless for Developer ID certs.
+          security find-certificate -c "${MACOS_SIGN_IDENTITY}" -p "${KEYCHAIN_PATH}" > "${RUNNER_TEMP}/cert.pem" || true
+          if [[ -s "${RUNNER_TEMP}/cert.pem" ]]; then
+            security add-trusted-cert -d -r trustRoot -p codeSign -k "${KEYCHAIN_PATH}" "${RUNNER_TEMP}/cert.pem" || true
+          fi
+          security find-identity -p codesigning "${KEYCHAIN_PATH}"
 
           echo "signed=true" >> "$GITHUB_OUTPUT"
           echo "COOPERATION_SIGN_IDENTITY=${MACOS_SIGN_IDENTITY}" >> "$GITHUB_ENV"
