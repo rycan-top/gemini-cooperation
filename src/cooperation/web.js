@@ -56,7 +56,7 @@ import { findMostRecentlyActiveGeminiConv, makeSessionKeyFromTitle, readGeminiLo
 import { toolEvents, getRecentToolEvents } from "../audit.js";
 import {
   TOOL_PROFILE_OPTIONS,
-  TOOL_PROFILES,
+  isRecognizedToolProfile,
   readCurrentToolProfile,
   writeToolProfileToEnvFile,
 } from "../tool_profile.js";
@@ -731,7 +731,7 @@ export async function handleCooperationRequest(req, res, pathname, url) {
       let toolProfileResult = null;
       if (body.tool_profile !== undefined) {
         const requested = String(body.tool_profile || "").trim().toLowerCase();
-        if (!TOOL_PROFILES.includes(requested)) {
+        if (!isRecognizedToolProfile(requested)) {
           sendJson(res, 400, { ok: false, error: `未知工具档位：${body.tool_profile}` });
           return true;
         }

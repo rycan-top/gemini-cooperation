@@ -12,52 +12,61 @@ import {
   writeToolProfileToEnvFile,
 } from "../src/tool_profile.js";
 
-// default + fallback: unset/invalid -> dev-coding, never silently full
-assert.equal(DEFAULT_TOOL_PROFILE, "dev-coding");
-assert.equal(resolveToolProfile(undefined), "dev-coding");
-assert.equal(resolveToolProfile(""), "dev-coding");
-assert.equal(resolveToolProfile("coding"), "dev-coding");
-assert.equal(resolveToolProfile("FULL"), "full");
-assert.equal(resolveToolProfile(" dev-coding "), "dev-coding");
-for (const p of ["full", "dev", "dev-coding", "minimal", "cooperation"]) {
+// three tiers; default + fallback: unset/invalid -> coding, never silently all
+assert.equal(DEFAULT_TOOL_PROFILE, "coding");
+assert.equal(resolveToolProfile(undefined), "coding");
+assert.equal(resolveToolProfile(""), "coding");
+assert.equal(resolveToolProfile("bogus"), "coding");
+assert.equal(resolveToolProfile("ALL"), "all");
+assert.equal(resolveToolProfile(" desktop "), "desktop");
+for (const p of ["coding", "desktop", "all"]) {
   assert.equal(resolveToolProfile(p), p);
 }
+// legacy five-tier values map onto the three tiers (existing .env keeps working)
+assert.equal(resolveToolProfile("dev-coding"), "coding");
+assert.equal(resolveToolProfile("minimal"), "coding");
+assert.equal(resolveToolProfile("full"), "all");
+assert.equal(resolveToolProfile("dev"), "all");
+assert.equal(resolveToolProfile("cooperation"), "all");
+assert.deepEqual(TOOL_PROFILE_OPTIONS.map((o) => o.value), ["coding", "desktop", "all"]);
 
 // .env update: existing active line replaced in place, others preserved
-let out = updateEnvContentProfile("A=1\nMAC_MCP_TOOL_PROFILE=full\nB=2\n", "dev-coding");
-assert.equal(out, "A=1\nMAC_MCP_TOOL_PROFILE=dev-coding\nB=2\n");
+let out = updateEnvContentProfile("A=1\nMAC_MCP_TOOL_PROFILE=full\nB=2\n", "coding");
+assert.equal(out, "A=1\nMAC_MCP_TOOL_PROFILE=coding\nB=2\n");
 // commented line uncommented in place
-out = updateEnvContentProfile("# MAC_MCP_TOOL_PROFILE=full\nB=2\n", "minimal");
-assert.equal(out, "MAC_MCP_TOOL_PROFILE=minimal\nB=2\n");
+out = updateEnvContentProfile("# MAC_MCP_TOOL_PROFILE=full\nB=2\n", "desktop");
+assert.equal(out, "MAC_MCP_TOOL_PROFILE=desktop\nB=2\n");
 // missing key appended, other content preserved
-out = updateEnvContentProfile("A=1\n", "cooperation");
-assert.equal(out, "A=1\nMAC_MCP_TOOL_PROFILE=cooperation\n");
+out = updateEnvContentProfile("A=1\n", "all");
+assert.equal(out, "A=1\nMAC_MCP_TOOL_PROFILE=all\n");
 // empty file
-out = updateEnvContentProfile("", "full");
-assert.equal(out, "MAC_MCP_TOOL_PROFILE=full\n");
+out = updateEnvContentProfile("", "all");
+assert.equal(out, "MAC_MCP_TOOL_PROFILE=all\n");
 // active line wins over commented duplicate
-out = updateEnvContentProfile("# MAC_MCP_TOOL_PROFILE=full\nMAC_MCP_TOOL_PROFILE=dev\n", "minimal");
-assert.equal(parseEnvFileProfile(out), "minimal");
+out = updateEnvContentProfile("# MAC_MCP_TOOL_PROFILE=full\nMAC_MCP_TOOL_PROFILE=dev\n", "desktop");
+assert.equal(parseEnvFileProfile(out), "desktop");
 
 // parse: commented/absent -> null
 assert.equal(parseEnvFileProfile("# MAC_MCP_TOOL_PROFILE=full\n"), null);
 assert.equal(parseEnvFileProfile("A=1\n"), null);
-assert.equal(parseEnvFileProfile('MAC_MCP_TOOL_PROFILE="full"\n'), "full");
+assert.equal(parseEnvFileProfile('MAC_MCP_TOOL_PROFILE="full"\n'), "full"); // raw parse; resolve maps it
 
 // write + read round-trip in a temp env file
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tool-profile-"));
 const envPath = path.join(dir, ".env");
 fs.writeFileSync(envPath, "# keep me\nOTHER=1\n# MAC_MCP_TOOL_PROFILE=full\n");
 assert.equal(readCurrentToolProfile(envPath), resolveToolProfile(process.env.MAC_MCP_TOOL_PROFILE));
-writeToolProfileToEnvFile("full", envPath);
-assert.equal(readCurrentToolProfile(envPath), "full");
+writeToolProfileToEnvFile("full", envPath); // legacy input normalized on write
+assert.equal(readCurrentToolProfile(envPath), "all");
 const written = fs.readFileSync(envPath, "utf8");
 assert.ok(written.includes("# keep me") && written.includes("OTHER=1"), "other .env lines preserved");
 writeToolProfileToEnvFile("dev-coding", envPath);
-assert.equal(readCurrentToolProfile(envPath), "dev-coding");
-// invalid value in file -> default, not full
-fs.writeFileSync(envPath, "MAC_MCP_TOOL_PROFILE=coding\n");
-assert.equal(readCurrentToolProfile(envPath), "dev-coding");
+assert.equal(readCurrentToolProfile(envPath), "coding");
+// invalid value in file -> default, not all; legacy value in file maps
+fs.writeFileSync(envPath, "MAC_MCP_TOOL_PROFILE=bogus\n");
+assert.equal(readCurrentToolProfile(envPath), "coding");
+fs.writeFileSync(envPath, "MAC_MCP_TOOL_PROFILE=full\n");
+assert.equal(readCurrentToolProfile(envPath), "all");
 fs.rmSync(dir, { recursive: true, force: true });
 
 // option tool counts match the real catalog totals (drift guard)
@@ -69,10 +78,10 @@ for (const opt of TOOL_PROFILE_OPTIONS) {
   assert.equal(catalog.total, opt.tool_count, `${opt.value} tool_count drift: catalog=${catalog.total} option=${opt.tool_count}`);
   assert.equal(catalog.profile, opt.value);
 }
-// unset env -> dev-coding catalog (28)
+// unset env -> coding catalog (29)
 delete process.env.MAC_MCP_TOOL_PROFILE;
-assert.equal(getMcpToolCatalog().profile, "dev-coding");
-assert.equal(getMcpToolCatalog().total, 28);
+assert.equal(getMcpToolCatalog().profile, "coding");
+assert.equal(getMcpToolCatalog().total, 29);
 if (prev === undefined) delete process.env.MAC_MCP_TOOL_PROFILE;
 else process.env.MAC_MCP_TOOL_PROFILE = prev;
 
@@ -96,5 +105,51 @@ assert.ok(hudHtml.includes('closest?.("#toolProfileMenu")'),
   "outside-click close check accounts for the portaled menu");
 assert.ok(hudHtml.includes('getElementById("btnToolProfile")?.addEventListener("click"'),
   "profile button click handler is bound");
+
+
+// switch_tool_profile: model self-switch toggles enabled set + persists .env
+{
+  const { createMacMcpServer } = await import("../src/server.js");
+  const swDir = fs.mkdtempSync(path.join(os.tmpdir(), "tool-profile-switch-"));
+  const swEnv = path.join(swDir, ".env");
+  const prevEnvFile = process.env.GEMINI_COOPERATION_ENV_FILE;
+  const prevProfile = process.env.MAC_MCP_TOOL_PROFILE;
+  process.env.GEMINI_COOPERATION_ENV_FILE = swEnv;
+  process.env.MAC_MCP_TOOL_PROFILE = "coding";
+  try {
+    const server = createMacMcpServer();
+    const reg = server._registeredTools;
+    const enabledNames = () => Object.entries(reg).filter(([, t]) => t.enabled).map(([n]) => n);
+    assert.equal(enabledNames().length, 29);
+    assert.ok(enabledNames().includes("switch_tool_profile"));
+    assert.ok(!enabledNames().includes("take_screenshot"));
+
+    const handler = reg.switch_tool_profile.handler;
+    const res = await handler({ profile: "desktop" }, {});
+    assert.ok(!res.isError, res.content?.[0]?.text);
+    const payload = JSON.parse(res.content[0].text);
+    assert.equal(payload.profile, "desktop");
+    assert.equal(payload.previous, "coding");
+    assert.equal(payload.changed, true);
+    assert.equal(enabledNames().length, 21);
+    assert.ok(enabledNames().includes("take_screenshot"));
+    assert.ok(!enabledNames().includes("edit_file"), "desktop tier has no coding tools");
+    assert.equal(process.env.MAC_MCP_TOOL_PROFILE, "desktop");
+    assert.equal(readCurrentToolProfile(swEnv), "desktop", "switch persists to .env for HUD display");
+
+    const again = JSON.parse((await handler({ profile: "desktop" }, {})).content[0].text);
+    assert.equal(again.changed, false);
+
+    const toAll = JSON.parse((await handler({ profile: "all" }, {})).content[0].text);
+    assert.equal(toAll.changed, true);
+    assert.equal(enabledNames().length, 66);
+  } finally {
+    if (prevEnvFile === undefined) delete process.env.GEMINI_COOPERATION_ENV_FILE;
+    else process.env.GEMINI_COOPERATION_ENV_FILE = prevEnvFile;
+    if (prevProfile === undefined) delete process.env.MAC_MCP_TOOL_PROFILE;
+    else process.env.MAC_MCP_TOOL_PROFILE = prevProfile;
+    fs.rmSync(swDir, { recursive: true, force: true });
+  }
+}
 
 console.log("tool_profile.test.js: all assertions passed");

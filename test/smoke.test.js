@@ -20,9 +20,9 @@ async function testStdio() {
   const transport = new StdioClientTransport({
     command: binPath,
     args: [],
-    // Pin full: default profile is dev-coding (28 tools); smoke asserts the
-    // complete 65-tool surface.
-    env: { ...process.env, MAC_MCP_TOOL_PROFILE: "full" },
+    // Pin all: default profile is coding (29 tools); smoke asserts the
+    // complete 66-tool surface.
+    env: { ...process.env, MAC_MCP_TOOL_PROFILE: "all" },
   });
   const client = new Client({ name: "smoke-test-client", version: "1.0.0" });
   await client.connect(transport);
@@ -31,7 +31,7 @@ async function testStdio() {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     console.log("Registered tools:", names.join(", "));
-    assert.equal(names.length, 65, `Expected 65 tools, got ${names.length}`);
+    assert.equal(names.length, 66, `Expected 66 tools, got ${names.length}`);
     for (const newCodingTool of [
       "apply_patch",
       "project_tree",
@@ -215,7 +215,7 @@ async function testHttp() {
   const port = 13847;
   const child = spawn(binPath, ["--http", "--port", String(port)], {
     stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, MAC_MCP_TOOL_PROFILE: "full" },
+    env: { ...process.env, MAC_MCP_TOOL_PROFILE: "all" },
   });
   let childLog = "";
   child.stdout.on("data", (d) => { childLog += d; });

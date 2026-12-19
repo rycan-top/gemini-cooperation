@@ -82,11 +82,14 @@ try {
   assert.ok(!traceRec.error.includes("secret_token_1234567890"));
   assert.ok(traceRec.error.includes("[REDACTED_TOKEN]"));
 
-  // 3. Tool profile filtering via stdio (minimal & cooperation)
+  // 3. Tool profile filtering via stdio (three tiers + legacy mapping)
   for (const [profile, expectedInclude, expectedExclude] of [
+    ["coding", "apply_patch", "prompt_upsert"],
+    ["desktop", "take_screenshot", "edit_file"],
+    ["all", "prompt_upsert", "no_such_tool_xyz"],
     ["minimal", "read_file", "prompt_upsert"],
-    ["cooperation", "prompt_upsert", "run_shell"],
-    ["dev", "open_terminal_session", "prompt_upsert"],
+    ["cooperation", "prompt_upsert", "no_such_tool_xyz"],
+    ["dev", "open_terminal_session", "no_such_tool_xyz"],
     ["dev-coding", "apply_patch", "prompt_upsert"],
   ]) {
     const transport = new StdioClientTransport({
@@ -101,7 +104,7 @@ try {
       const names = tools.map((t) => t.name);
       assert.ok(names.includes(expectedInclude), `${profile} should include ${expectedInclude}`);
       assert.ok(!names.includes(expectedExclude), `${profile} should exclude ${expectedExclude}`);
-      assert.ok(names.includes("mac_mcp_doctor"), `${profile} should always include mac_mcp_doctor`);
+      assert.ok(names.includes("switch_tool_profile"), `${profile} should always include switch_tool_profile`);
     } finally {
       await client.close();
     }
@@ -112,7 +115,7 @@ try {
   const pausedTransport = new StdioClientTransport({
     command: binPath,
     args: [],
-    env: { ...process.env, MAC_MCP_TOOL_PROFILE: "minimal", MAC_MCP_CONTROL_STATE_PATH: ctrlPath },
+    env: { ...process.env, MAC_MCP_TOOL_PROFILE: "coding", MAC_MCP_CONTROL_STATE_PATH: ctrlPath },
   });
   const pausedClient = new Client({ name: "pause-gate-test", version: "1.0.0" });
   await pausedClient.connect(pausedTransport);

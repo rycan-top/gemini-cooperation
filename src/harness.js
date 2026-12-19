@@ -7,8 +7,11 @@ import { exec } from "node:child_process";
 import path from "node:path";
 
 /**
- * Tool-level allowlist for the `dev-coding` profile. The other profiles keep
- * their module-level registration; the default profile stays `full`.
+ * Tool-level allowlists for the three profiles. All tools are registered
+ * once; the active profile toggles each tool's `enabled` flag (the SDK
+ * filters disabled tools out of tools/list and rejects calls to them), so
+ * the model can switch tiers mid-session via `switch_tool_profile`.
+ * The switch tool itself is in every tier.
  */
 export const DEV_CODING_TOOLS = new Set([
   "get_active_workspace",
@@ -39,6 +42,34 @@ export const DEV_CODING_TOOLS = new Set([
   "start_gemini_research",
   "get_gemini_research_status",
   "list_gemini_research_jobs",
+  "switch_tool_profile",
+]);
+
+export const CODING_TOOLS = DEV_CODING_TOOLS;
+
+/** desktop tier: operate computer software, no coding tools. */
+export const DESKTOP_TOOLS = new Set([
+  "get_clipboard",
+  "set_clipboard",
+  "open_app_or_path",
+  "run_applescript",
+  "take_screenshot",
+  "send_notification",
+  "list_running_apps",
+  "get_system_info",
+  "start_desktop_task",
+  "get_desktop_task_status",
+  "list_terminal_sessions",
+  "open_terminal_session",
+  "send_terminal_command",
+  "send_terminal_key",
+  "read_terminal_output",
+  "close_terminal_session",
+  "inspect_web_page",
+  "voyager_probe",
+  "voyager_probe_report",
+  "mac_mcp_doctor",
+  "switch_tool_profile",
 ]);
 
 export const WRITE_FOOTER_TOOLS = new Set(["edit_file", "write_file", "apply_patch"]);

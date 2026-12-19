@@ -656,7 +656,7 @@
     const rwCount = Number(toolCatalogState.write_count || 0);
     const categories = Array.isArray(toolCatalogState.categories) ? toolCatalogState.categories : [];
     if (countEl) {
-      countEl.textContent = "共 " + total + " 个工具 · " + categories.length + " 个分类（Profile: " + (toolCatalogState.profile || "full") + "）";
+      countEl.textContent = "共 " + total + " 个工具 · " + categories.length + " 个分类（Profile: " + (toolCatalogState.profile || "coding") + "）";
     }
 
     const q = catalogSearchQuery.trim().toLowerCase();

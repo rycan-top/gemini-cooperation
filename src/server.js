@@ -1,4 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
 import { textResult, withAudit } from "./utils.js";
 import { getControlState, getEffectiveServerName } from "./control.js";
 import { requestPinApproval } from "./pin_gate.js";
@@ -7,7 +8,8 @@ import { registerShellTools } from "./tools/shell.js";
 import { registerMacOSTools } from "./tools/macos.js";
 import { registerWorkspaceTools, readWorkspaceStateSync } from "./tools/workspace.js";
 import {
-  DEV_CODING_TOOLS,
+  CODING_TOOLS,
+  DESKTOP_TOOLS,
   WRITE_FOOTER_TOOLS,
   buildWriteFooter,
   checkGuardrails,
@@ -22,12 +24,13 @@ import { registerDoctorTools } from "./tools/doctor.js";
 import { registerBrowserCheckTools } from "./tools/browser_check.js";
 import { registerResearchBridgeTools } from "./tools/research_bridge.js";
 import { registerPrompts } from "./prompts.js";
-import { resolveToolProfile } from "./tool_profile.js";
+import { resolveToolProfile, writeToolProfileToEnvFile } from "./tool_profile.js";
 
 /**
  * Resolve active tool exposure profile from MAC_MCP_TOOL_PROFILE.
- * Supported: "dev-coding" (default), "full", "dev", "minimal", "cooperation".
- * Unset/invalid falls back to "dev-coding" (never silently widens to full).
+ * Three tiers: "coding" (default), "desktop", "all". Legacy five-tier
+ * values map onto these (see tool_profile.js); unset/invalid falls back
+ * to "coding" (never silently widens to "all").
  */
 export function getToolProfile() {
   return resolveToolProfile(process.env.MAC_MCP_TOOL_PROFILE);
@@ -43,6 +46,15 @@ function extractReadOnlyHint(args) {
       typeof candidate.readOnlyHint === "boolean"
     ) {
       return candidate.readOnlyHint;
+    }
+    // registerTool(name, { annotations: { readOnlyHint } }, cb) shape
+    if (
+      candidate &&
+      typeof candidate === "object" &&
+      !Array.isArray(candidate) &&
+      typeof candidate.annotations?.readOnlyHint === "boolean"
+    ) {
+      return candidate.annotations.readOnlyHint;
     }
   }
   return false;
@@ -70,6 +82,7 @@ export function createMacMcpServer() {
         "1. Prefer `project_tree`, `ripgrep_search`, and `batch_read_files` over many sequential single-file reads.",
         "2. When making multiple edits across one or several files, ALWAYS bundle all changes into a SINGLE `edit_file({ edits: [...] })` call or a single `apply_patch` call instead of calling `edit_file` repeatedly.",
         "3. Every `edit_file`, `write_file`, and `apply_patch` automatically snapshots touched files for 1-click rollback in the Cooperation Changes tab.",
+        `4. Tool tiers: you are currently in the "${profile}" tier. Call \`switch_tool_profile\` yourself when the task type changes -- "coding" for writing code, "desktop" for operating computer software (apps/clipboard/terminal/screenshot), "all" when you need both. Do not ask the user to switch manually.`,
       ].join("\n"),
       capabilities: {
         tools: {},
@@ -79,14 +92,25 @@ export function createMacMcpServer() {
     },
   );
 
+  // All tools register once; the active tier toggles `enabled` on each
+  // handle. The SDK omits disabled tools from tools/list and rejects calls
+  // to them, and advertises tools.listChanged -- so a tier switch can take
+  // effect mid-session on clients that honor the notification.
+  let currentProfile = profile;
+  const toolHandles = new Map();
+  const applyToolProfile = (next) => {
+    currentProfile = next;
+    const allow = next === "all" ? null : next === "desktop" ? DESKTOP_TOOLS : CODING_TOOLS;
+    for (const [toolName, handle] of toolHandles) {
+      if (handle) handle.enabled = !allow || allow.has(toolName);
+    }
+  };
+
   const origTool = server.tool.bind(server);
-  server.tool = (...args) => {
+  const origRegisterTool = server.registerTool.bind(server);
+  const wrapRegistration = (register) => (...args) => {
     const cb = args[args.length - 1];
     const name = typeof args[0] === "string" ? args[0] : "unknown";
-    // dev-coding: tool-level allowlist on top of module registration.
-    if (profile === "dev-coding" && !DEV_CODING_TOOLS.has(name)) {
-      return undefined;
-    }
     const isReadOnly = extractReadOnlyHint(args);
     if (typeof cb === "function") {
       const guarded = async (toolArgs, extra) => {
@@ -167,51 +191,82 @@ export function createMacMcpServer() {
       };
       args[args.length - 1] = withAudit(name, guarded);
     }
-    return origTool(...args);
+    const handle = register(...args);
+    toolHandles.set(name, handle);
+    return handle;
   };
+  server.tool = wrapRegistration(origTool);
+  server.registerTool = wrapRegistration(origRegisterTool);
 
-  if (profile === "cooperation") {
-    registerCooperationTools(server);
-    registerDoctorTools(server);
-  } else if (profile === "minimal") {
-    registerFileTools(server);
-    registerShellTools(server);
-    registerWorkspaceTools(server);
-    registerResearchBridgeTools(server);
-    registerDoctorTools(server);
-  } else if (profile === "dev-coding") {
-    registerFileTools(server);
-    registerShellTools(server);
-    registerWorkspaceTools(server);
-    registerBrowserCheckTools(server);
-    registerAntigravityTools(server);
-    registerDesktopTools(server);
-    registerResearchBridgeTools(server);
-    registerDoctorTools(server);
-  } else if (profile === "dev") {
-    registerFileTools(server);
-    registerShellTools(server);
-    registerWorkspaceTools(server);
-    registerBrowserCheckTools(server);
-    registerAntigravityTools(server);
-    registerDesktopTools(server);
-    registerTerminalTools(server);
-    registerResearchBridgeTools(server);
-    registerDoctorTools(server);
-  } else {
-    registerFileTools(server);
-    registerShellTools(server);
-    registerMacOSTools(server);
-    registerWorkspaceTools(server);
-    registerBrowserCheckTools(server);
-    registerAntigravityTools(server);
-    registerDesktopTools(server);
-    registerVoyagerTools(server);
-    registerTerminalTools(server);
-    registerCooperationTools(server);
-    registerResearchBridgeTools(server);
-    registerDoctorTools(server);
-  }
+  registerFileTools(server);
+  registerShellTools(server);
+  registerMacOSTools(server);
+  registerWorkspaceTools(server);
+  registerBrowserCheckTools(server);
+  registerAntigravityTools(server);
+  registerDesktopTools(server);
+  registerVoyagerTools(server);
+  registerTerminalTools(server);
+  registerCooperationTools(server);
+  registerResearchBridgeTools(server);
+  registerDoctorTools(server);
+
+  // Meta tool, visible in every tier: the model picks its own tier by task
+  // type instead of the user toggling the HUD dropdown. readOnlyHint keeps
+  // it out of the PIN/pause gate -- widening exposure is safe on its own
+  // because every write/execution tool behind it stays PIN-gated, and the
+  // switch itself is audit-logged via withAudit like any other tool.
+  server.tool(
+    "switch_tool_profile",
+    [
+      "Switch which MCP tools are visible to you, by task type. Call this yourself whenever the task type changes; do not ask the user to switch manually.",
+      '- "coding" (29 tools, default): writing/reading code, shell, git review, research.',
+      '- "desktop" (21 tools): operating computer software -- apps, clipboard, screenshot, AppleScript, terminal sessions, browser page check. No coding tools.',
+      '- "all" (66 tools): both coding and desktop tools, when a task genuinely needs both.',
+      "Prefer the leanest tier that covers the task (fewer tools = less context, sharper tool choice). After switching, a tools/list_changed notification is sent; if the new tools still do not appear in this session, tell the user the switch is saved and takes effect in a new session / after reconnecting MCP.",
+    ].join("\n"),
+    {
+      profile: z.enum(["coding", "desktop", "all"]).describe("Target tier: coding = write code, desktop = operate computer software, all = everything"),
+    },
+    {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    async ({ profile: requested }) => {
+      const previous = currentProfile;
+      if (requested === previous) {
+        return textResult(JSON.stringify({ ok: true, profile: requested, previous, changed: false, message: `Already in the "${requested}" tier.` }, null, 2));
+      }
+      // Persist (HUD dropdown reflects this) + apply to this process so the
+      // next per-request HTTP server and any tools/list re-request agree.
+      let persisted = true;
+      try {
+        writeToolProfileToEnvFile(requested);
+      } catch {
+        persisted = false;
+      }
+      process.env.MAC_MCP_TOOL_PROFILE = requested;
+      applyToolProfile(requested);
+      let notified = false;
+      try {
+        server.sendToolListChanged();
+        notified = true;
+      } catch { /* not connected / stateless transport: re-list still works */ }
+      return textResult(JSON.stringify({
+        ok: true,
+        profile: requested,
+        previous,
+        changed: true,
+        persisted,
+        list_changed_notified: notified,
+        message: `Switched to the "${requested}" tier. If the new tools are not visible yet in this session, they will appear after the client refreshes the tool list (new session / reconnect MCP); the switch is saved either way.`,
+      }, null, 2));
+    },
+  );
+
+  applyToolProfile(currentProfile);
 
   registerPrompts(server);
 
@@ -273,7 +328,7 @@ const TOOL_CATEGORY_RULES = [
   {
     id: "diagnostics",
     label: "诊断与扩展面板",
-    tools: ["mac_mcp_doctor", "diagnose_changes", "voyager_probe", "voyager_probe_report"],
+    tools: ["mac_mcp_doctor", "diagnose_changes", "switch_tool_profile", "voyager_probe", "voyager_probe_report"],
   },
 ];
 
@@ -291,6 +346,7 @@ export function getMcpToolCatalog() {
   const reg = server?._registeredTools || {};
   const toolMetaByName = new Map();
   for (const [name, info] of Object.entries(reg)) {
+    if (info && info.enabled === false) continue;
     toolMetaByName.set(name, {
       name,
       read_only: Boolean(info?.annotations?.readOnlyHint),

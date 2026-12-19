@@ -225,13 +225,11 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
 
   // ---- MCP tool profile dropdown (custom, no native select) ----
   const TOOL_PROFILE_FALLBACK_OPTIONS = [
-    { value: "dev-coding", label: "dev-coding · 日常编码", tool_count: 28, desc: "编码闭环 + 研究 + 诊断（默认）" },
-    { value: "full", label: "full · 全功能", tool_count: 65, desc: "全部工具，含桌面/终端/剪贴板" },
-    { value: "dev", label: "dev · 开发扩展", tool_count: 39, desc: "编码 + 浏览器检查等开发工具" },
-    { value: "minimal", label: "minimal · 精简", tool_count: 26, desc: "只保留核心读写与执行" },
-    { value: "cooperation", label: "cooperation · 协作", tool_count: 17, desc: "队列/会话协作工具为主" },
+    { value: "coding", label: "coding · 写代码", tool_count: 29, desc: "编码闭环 + 研究 + 诊断（默认，模型可自选）" },
+    { value: "desktop", label: "desktop · 操作电脑", tool_count: 21, desc: "操作软件/剪贴板/终端/截图，不含写代码工具" },
+    { value: "all", label: "all · 全部", tool_count: 66, desc: "全部工具，写代码 + 操作电脑都要时用" },
   ];
-  let toolProfileCurrent = "dev-coding";
+  let toolProfileCurrent = "coding";
   let toolProfileOptions = TOOL_PROFILE_FALLBACK_OPTIONS;
 
   function renderToolProfileUi() {
@@ -314,7 +312,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       });
       toolProfileCurrent = res?.settings?.tool_profile || res?.tool_profile || next;
       renderToolProfileUi();
-      toast("✓ 工具档位已切到 " + toolProfileCurrent + "，Gemini 开新会话或重连 MCP 后刷新工具列表");
+      toast("✓ 工具档位已切到 " + toolProfileCurrent + "（手动覆盖；模型也会按任务自己切），Gemini 开新会话或重连 MCP 后刷新工具列表");
     } catch (err) {
       toolProfileCurrent = prev;
       renderToolProfileUi();

@@ -3,27 +3,50 @@ import path from "node:path";
 import { homeDir } from "./platform.js";
 
 /**
- * MCP tool exposure profiles.
+ * MCP tool exposure profiles -- three tiers, model-switchable.
  *
- * Default is "dev-coding" (28 tools): the daily coding loop without the
- * desktop/terminal/clipboard surface. Unset AND invalid values both fall
- * back to the default -- a typo must never silently widen exposure to
- * "full". Explicitly configured valid values are always honored.
+ *   coding   (default, 29 tools) writing code: files/shell/workspace/research
+ *   desktop  (21 tools) operating computer software, not coding:
+ *            macOS apps/clipboard/screenshot, terminal sessions, browser check
+ *   all      (66 tools) everything
+ *
+ * The model switches tiers itself via the always-visible
+ * `switch_tool_profile` meta tool; the HUD dropdown is only a manual
+ * override. Unset AND invalid values fall back to "coding" -- a typo must
+ * never silently widen exposure to "all".
+ *
+ * Legacy five-tier values in existing .env files keep working via
+ * LEGACY_TOOL_PROFILE_MAP (capability-preserving: dev/cooperation users
+ * keep the tools they had, which only "all" still contains).
  */
-export const TOOL_PROFILES = ["full", "dev", "dev-coding", "minimal", "cooperation"];
-export const DEFAULT_TOOL_PROFILE = "dev-coding";
+export const TOOL_PROFILES = ["coding", "desktop", "all"];
+export const DEFAULT_TOOL_PROFILE = "coding";
+export const SWITCH_TOOL_NAME = "switch_tool_profile";
+
+export const LEGACY_TOOL_PROFILE_MAP = {
+  "dev-coding": "coding",
+  minimal: "coding",
+  full: "all",
+  dev: "all",
+  cooperation: "all",
+};
 
 export const TOOL_PROFILE_OPTIONS = [
-  { value: "dev-coding", label: "dev-coding · 日常编码", tool_count: 28, desc: "编码闭环 + 研究 + 诊断（默认）" },
-  { value: "full", label: "full · 全功能", tool_count: 65, desc: "全部工具，含桌面/终端/剪贴板" },
-  { value: "dev", label: "dev · 开发扩展", tool_count: 39, desc: "编码 + 浏览器检查等开发工具" },
-  { value: "minimal", label: "minimal · 精简", tool_count: 26, desc: "只保留核心读写与执行" },
-  { value: "cooperation", label: "cooperation · 协作", tool_count: 17, desc: "队列/会话协作工具为主" },
+  { value: "coding", label: "coding · 写代码", tool_count: 29, desc: "编码闭环 + 研究 + 诊断（默认，模型可自选）" },
+  { value: "desktop", label: "desktop · 操作电脑", tool_count: 21, desc: "操作软件/剪贴板/终端/截图，不含写代码工具" },
+  { value: "all", label: "all · 全部", tool_count: 66, desc: "全部工具，写代码 + 操作电脑都要时用" },
 ];
+
+export function isRecognizedToolProfile(raw) {
+  const v = String(raw ?? "").trim().toLowerCase();
+  return TOOL_PROFILES.includes(v) || Object.hasOwn(LEGACY_TOOL_PROFILE_MAP, v);
+}
 
 export function resolveToolProfile(raw) {
   const v = String(raw ?? "").trim().toLowerCase();
-  return TOOL_PROFILES.includes(v) ? v : DEFAULT_TOOL_PROFILE;
+  if (TOOL_PROFILES.includes(v)) return v;
+  if (Object.hasOwn(LEGACY_TOOL_PROFILE_MAP, v)) return LEGACY_TOOL_PROFILE_MAP[v];
+  return DEFAULT_TOOL_PROFILE;
 }
 
 export function getUserEnvPath() {
