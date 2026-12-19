@@ -154,6 +154,9 @@ export function createMacMcpServer() {
           result.content[0]?.type === "text"
         ) {
           const text = result.content[0].text || "";
+          // Never append the footer to JSON payloads (apply_patch) — it would
+          // break consumers that JSON.parse the response.
+          if (/^\s*[{[]/.test(text)) return result;
           const verifyMatch = text.match(/verify:\s*(passed|failed)[^\n]*/i);
           const footer = buildWriteFooter({
             paths: extractArgPaths(toolArgs),

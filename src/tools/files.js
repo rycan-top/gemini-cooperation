@@ -938,10 +938,7 @@ export function registerFileTools(server) {
             ? { verify: { passed: verify.passed, exitCode: verify.exitCode, output: verify.output } }
             : {}),
         };
-        const verifyLine = verify
-          ? `\nverify: ${verify.passed ? "passed" : "failed"} (exit ${verify.exitCode})`
-          : "";
-        return textResult(JSON.stringify(payload, null, 2) + verifyLine, verify ? !verify.passed : false);
+        return textResult(JSON.stringify(payload, null, 2), verify ? !verify.passed : false);
       } catch (err) {
         return textResult(`Error applying patch: ${err.message}`, true);
       } finally {
