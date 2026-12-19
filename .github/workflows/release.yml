@@ -128,17 +128,30 @@ jobs:
 
       - name: Import Apple Developer ID Certificate (if configured in Secrets)
         id: codesign
+        # Hard cap: this step must fail in minutes, never hang the job.
+        # (Run #10 hung here for the full 25-minute job timeout: the old
+        # `security add-trusted-cert -d ...` writes the *admin* trust
+        # domain, which pops a SecurityAgent authorization dialog; on a
+        # headless runner nobody can click it, so it blocks forever.)
+        timeout-minutes: 5
         env:
           MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
           MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
         run: |
+          set -euo pipefail
+          # Run a command with a hard timeout (macOS has no GNU `timeout`;
+          # perl's alarm survives exec and SIGALRM kills the child).
+          run_timeout() {
+            local secs="$1"; shift
+            perl -e 'alarm shift; exec @ARGV' "${secs}" "$@"
+          }
           # Partial configuration must fail loudly: silently falling back to
           # ad-hoc would ship a build whose Accessibility (TCC) grant drops
           # again on update, with no signal until it reaches a user's Mac.
           if [[ -n "${MACOS_CERTIFICATE_P12_BASE64}" || -n "${MACOS_CERTIFICATE_PASSWORD}" || -n "${MACOS_SIGN_IDENTITY}" ]]; then
-            if [[ -z "${MACOS_CERTIFICATE_P12_BASE64}" || -z "${MACOS_CERTIFICATE_PASSWORD}" ]]; then
-              echo "::error::Code-signing Secrets are partially configured. MACOS_CERTIFICATE_P12_BASE64 and MACOS_CERTIFICATE_PASSWORD must be set together (MACOS_SIGN_IDENTITY names the identity inside the .p12); set none of them for an ad-hoc build."
+            if [[ -z "${MACOS_CERTIFICATE_P12_BASE64}" || -z "${MACOS_CERTIFICATE_PASSWORD}" || -z "${MACOS_SIGN_IDENTITY}" ]]; then
+              echo "::error::Code-signing Secrets are partially configured. MACOS_CERTIFICATE_P12_BASE64, MACOS_CERTIFICATE_PASSWORD and MACOS_SIGN_IDENTITY must all be set together; set none of them for an ad-hoc build."
               exit 1
             fi
           else
@@ -149,25 +162,53 @@ jobs:
           KEYCHAIN_PATH="${RUNNER_TEMP}/build.keychain-db"
           CERT_PATH="${RUNNER_TEMP}/cert.p12"
           KEYCHAIN_PASS="$(openssl rand -base64 24)"
-          echo -n "${MACOS_CERTIFICATE_P12_BASE64}" | base64 --decode -o "${CERT_PATH}"
-
-          security create-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
-          security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
-          security unlock-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
-          security import "${CERT_PATH}" -P "${MACOS_CERTIFICATE_PASSWORD}" -A -t cert -f pkcs12 -k "${KEYCHAIN_PATH}"
-          security list-keychain -d user -s "${KEYCHAIN_PATH}"
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
-          # Self-signed certs (方案 A) need explicit code-signing trust or
-          # codesign rejects the identity. Harmless for Developer ID certs.
-          security find-certificate -c "${MACOS_SIGN_IDENTITY}" -p "${KEYCHAIN_PATH}" > "${RUNNER_TEMP}/cert.pem" || true
-          if [[ -s "${RUNNER_TEMP}/cert.pem" ]]; then
-            security add-trusted-cert -d -r trustRoot -p codeSign -k "${KEYCHAIN_PATH}" "${RUNNER_TEMP}/cert.pem" || true
+          # Tolerate whitespace/newlines/quotes pasted into the Secret.
+          if ! printf '%s' "${MACOS_CERTIFICATE_P12_BASE64}" | tr -d '[:space:]\"' | base64 --decode -o "${CERT_PATH}" || [[ ! -s "${CERT_PATH}" ]]; then
+            echo "::error::MACOS_CERTIFICATE_P12_BASE64 did not decode to a non-empty .p12 file. Re-copy it with: base64 -i cert.p12 | pbcopy"
+            exit 1
           fi
-          security find-identity -p codesigning "${KEYCHAIN_PATH}"
-
+          echo "Decoded .p12 ($(stat -f%z "${CERT_PATH}") bytes). Creating temporary keychain..."
+          rm -f "${KEYCHAIN_PATH}"
+          run_timeout 30 security create-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          run_timeout 30 security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
+          run_timeout 30 security unlock-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          echo "Importing certificate (wrong p12 password fails here, fast)..."
+          if ! run_timeout 60 security import "${CERT_PATH}" -P "${MACOS_CERTIFICATE_PASSWORD}" -T /usr/bin/codesign -t cert -f pkcs12 -k "${KEYCHAIN_PATH}"; then
+            echo "::error::security import failed. Most likely MACOS_CERTIFICATE_PASSWORD does not match the password set when the .p12 was exported, or the base64 Secret is not this .p12. Verify both, then re-run."
+            exit 1
+          fi
+          # Keep the login keychain in the search list alongside ours.
+          run_timeout 30 security list-keychains -d user -s "${KEYCHAIN_PATH}" "${HOME}/Library/Keychains/login.keychain-db"
+          echo "Setting key partition list (non-interactive)..."
+          run_timeout 30 security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}" >/dev/null
+          # Self-signed certs need explicit code-signing trust or codesign
+          # rejects the identity. NEVER use bare `add-trusted-cert -d`
+          # here: the admin trust domain asks SecurityAgent for
+          # authorization and hangs forever on a headless runner (that is
+          # what killed run #10). GitHub macOS runners have passwordless
+          # sudo, so write the system trust store through sudo -n, which
+          # fails immediately instead of prompting if sudo is unavailable.
+          run_timeout 30 security find-certificate -c "${MACOS_SIGN_IDENTITY}" -p "${KEYCHAIN_PATH}" > "${RUNNER_TEMP}/cert.pem" || true
+          if [[ ! -s "${RUNNER_TEMP}/cert.pem" ]]; then
+            echo "::error::No certificate named '${MACOS_SIGN_IDENTITY}' inside the imported .p12. MACOS_SIGN_IDENTITY must exactly match the certificate name in Keychain Access (check Cooperation vs Companion)."
+            run_timeout 30 security find-identity -p codesigning "${KEYCHAIN_PATH}" || true
+            exit 1
+          fi
+          echo "Adding code-signing trust via sudo (non-interactive)..."
+          if ! run_timeout 30 sudo -n security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain "${RUNNER_TEMP}/cert.pem"; then
+            echo "::warning::System trust store update failed; trying user trust domain."
+            run_timeout 30 security add-trusted-cert -r trustRoot -p codeSign -k "${KEYCHAIN_PATH}" "${RUNNER_TEMP}/cert.pem" || true
+          fi
+          echo "Verifying signing identity is usable..."
+          IDENTITIES="$(run_timeout 30 security find-identity -v -p codesigning "${KEYCHAIN_PATH}")"
+          echo "${IDENTITIES}"
+          if ! grep -Fq "${MACOS_SIGN_IDENTITY}" <<< "${IDENTITIES}"; then
+            echo "::error::Identity '${MACOS_SIGN_IDENTITY}' is not a valid codesigning identity after import+trust. Check the identity name and that the .p12 contains the private key (export from 'My Certificates')."
+            exit 1
+          fi
           echo "signed=true" >> "$GITHUB_OUTPUT"
           echo "COOPERATION_SIGN_IDENTITY=${MACOS_SIGN_IDENTITY}" >> "$GITHUB_ENV"
-          echo "Imported Developer ID certificate successfully."
+          echo "Imported signing certificate successfully."
 
       - name: Prepare Apple Notarization credentials (if configured)
         id: notary
@@ -316,5 +357,5 @@ jobs:
       - name: Clean temporary keychain & vendor artifacts
         if: always()
         run: |
-          rm -f "${RUNNER_TEMP}/build.keychain-db" "${RUNNER_TEMP}/cert.p12" "${RUNNER_TEMP}"/AuthKey_*.p8 || true
+          rm -f "${RUNNER_TEMP}/build.keychain-db" "${RUNNER_TEMP}/cert.p12" "${RUNNER_TEMP}/cert.pem" "${RUNNER_TEMP}"/AuthKey_*.p8 || true
           rm -rf apps/gemini-cooperation-menubar/vendor || true
