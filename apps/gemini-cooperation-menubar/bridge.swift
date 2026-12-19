@@ -146,6 +146,7 @@ extension AppDelegate {
             let targetTitle = (body["targetSessionTitle"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let targetConvId = (body["targetConvId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let createNewChat = body["createNewChat"] as? Bool ?? false
+            let silentBackground = body["silentBackground"] as? Bool ?? false
             sidebarCacheLock.lock(); activeUserActionCount += 1; sidebarCacheLock.unlock()
             DispatchQueue.global(qos: .userInteractive).async { [weak self] in
                 guard let self else { return }
@@ -154,7 +155,8 @@ extension AppDelegate {
                     targetTitle: targetTitle,
                     targetConvId: targetConvId,
                     createNewChat: createNewChat,
-                    verifyAfterSwitch: false
+                    verifyAfterSwitch: false,
+                    silentBackground: silentBackground && NSWorkspace.shared.frontmostApplication?.bundleIdentifier != "com.google.GeminiMacOS"
                 ) { outcome in
                     self.sidebarCacheLock.lock(); self.activeUserActionCount = max(0, self.activeUserActionCount - 1); self.sidebarCacheLock.unlock()
                     self.sendNativeBridgeResult(callbackName: "__onNativeSwitchResult", reqId: reqId, payload: outcome)
@@ -348,6 +350,11 @@ extension AppDelegate {
         let leadingMention = (body["leadingMention"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let createNewChat = body["createNewChat"] as? Bool ?? false
         let checkBusyAfterSwitch = body["checkBusyAfterSwitch"] as? Bool ?? true
+        // Silent background queue send: never activate Gemini / post global
+        // keys while the user is in another app. If Gemini is already
+        // frontmost there is no focus to steal, so normal paths apply.
+        let silentBackground = (body["silentBackground"] as? Bool ?? false)
+            && NSWorkspace.shared.frontmostApplication?.bundleIdentifier != "com.google.GeminiMacOS"
 
         var decodedImages: [NSImage] = []
         if !imagesBase64Arr.isEmpty {
@@ -404,6 +411,17 @@ extension AppDelegate {
             (!targetSessionTitle.isEmpty && !isGenericSessionTitle(targetSessionTitle))
         )
 
+        if silentBackground && (hasImages || !leadingMention.isEmpty || createNewChat) {
+            // Images/@mention chips/new-chat need clipboard+global keys or
+            // activation; defer quietly until Gemini is frontmost.
+            sendNativePasteResult(reqId: reqId, payload: [
+                "ok": true, "copied": false, "pasted": false, "auto_sent": false,
+                "background_deferred": true,
+                "hint": "后台无感发送暂不支持图片/@提及/新会话，等 Gemini 在前台时自动发送",
+            ])
+            return
+        }
+
         let pasteStartTs = CFAbsoluteTimeGetCurrent()
         sidebarCacheLock.lock()
         if pasteInFlight {
@@ -459,6 +477,19 @@ extension AppDelegate {
 
             let runClipboardFallback: (_ alreadyTypedInComposer: Bool) -> Void = { [weak self] alreadyTypedInComposer in
                 guard let self else { return }
+                if silentBackground {
+                    // Never activate / post Cmd+V+Return into another app.
+                    // Roll back any text we typed via AX and defer.
+                    if alreadyTypedInComposer { self.clearUnsentPastedComposerText(text) }
+                    self.logPaste("reqId=\(reqId) silentBackground deferred instead of clipboard fallback")
+                    finishPaste([
+                        "ok": true, "copied": false, "pasted": false, "auto_sent": false,
+                        "background_deferred": true,
+                        "session_key": actualKey, "session_title": actualTitle,
+                        "hint": "后台无感发送未能完成，已延期等待 Gemini 在前台，不抢焦点",
+                    ])
+                    return
+                }
                 self.activateGeminiApp()
                 self.waitForFrontmost(bundleId: geminiBundleId, attemptsLeft: 45) { [weak self] becameFront in
                     guard let self else { return }
@@ -992,7 +1023,7 @@ extension AppDelegate {
         if shouldCreateNew {
             DispatchQueue.global(qos: .userInteractive).async { [weak self] in
                 guard let self else { return }
-                self.switchToGeminiConversation(targetKey: "", targetTitle: "", targetConvId: "", createNewChat: true) { outcome in
+                self.switchToGeminiConversation(targetKey: "", targetTitle: "", targetConvId: "", createNewChat: true, silentBackground: silentBackground) { outcome in
                     let ok = outcome["switched"] as? Bool ?? false
                     if !ok {
                         finishPaste([
@@ -1023,7 +1054,8 @@ extension AppDelegate {
                     targetTitle: targetSessionTitle,
                     targetConvId: targetConvId,
                     createNewChat: false,
-                    verifyAfterSwitch: true
+                    verifyAfterSwitch: true,
+                    silentBackground: silentBackground
                 ) { outcome in
                     let switched = outcome["switched"] as? Bool ?? false
                     let actualKey = outcome["session_key"] as? String ?? targetSessionKey
@@ -1035,7 +1067,8 @@ extension AppDelegate {
                             "copied": false,
                             "pasted": false,
                             "auto_sent": false,
-                            "session_mismatch": true,
+                            "background_deferred": outcome["background_deferred"] as? Bool ?? false,
+                            "session_mismatch": !(outcome["background_deferred"] as? Bool ?? false),
                             "session_key": actualKey,
                             "session_title": actualTitle,
                             "hint": outcome["hint"] as? String ?? "未能切到目标会话「\(targetSessionTitle)」，已保留在队列中防止跨会话误发",

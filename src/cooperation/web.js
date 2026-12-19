@@ -16,6 +16,7 @@ import {
   deleteConversation,
   deleteFolder,
   deletePrompt,
+  claimQueueItemForDispatch,
   deleteQueueItem,
   exportBundle,
   exportFolderDigest,
@@ -37,6 +38,7 @@ import {
   moveConversationToFolder,
   organizeConversation,
   popNextQueueItem,
+  settleQueueItemClaim,
   readQueueItemImageBase64,
   readQueueItemImagesBase64,
   rebuildSearchIndex,
@@ -962,18 +964,28 @@ export async function handleCooperationRequest(req, res, pathname, url) {
     if (pathname === "/api/cooperation/queue/send-to-gemini" && req.method === "POST") {
       const body = await readJsonBody(req);
       let item = null;
+      let claimToken = "";
       let textToSend = "";
 
       if (body.text && String(body.text).trim()) {
         textToSend = String(body.text).trim();
       } else if (body.id) {
-        item = getQueueItemById(String(body.id));
-        if (!item) {
+        const existing = getQueueItemById(String(body.id));
+        if (!existing) {
           sendJson(res, 404, { ok: false, error: "Queue item not found" });
           return true;
         }
+        // Atomic claim BEFORE handing out the text: a second HUD window /
+        // auto-drain loop racing the same item gets claimed:false and no
+        // text, so the same message can never be pasted twice. The item is
+        // only marked sent after the native side confirms delivery.
+        claimToken = String(body.claim_token || "").trim() || ("c" + Date.now().toString(36) + Math.random().toString(36).slice(2, 10));
+        item = claimQueueItemForDispatch(existing.id, claimToken);
+        if (!item) {
+          sendJson(res, 200, { ok: true, item: existing, claimed: false, already_claimed: true, copied: false, pasted: false, text: "" });
+          return true;
+        }
         textToSend = composeQueueItemSendText(item);
-        item = updateQueueItem(item.id, { status: "sent", updated_by: "User" });
       } else if (body.pop_next) {
         item = popNextQueueItem();
         if (!item) {
@@ -992,6 +1004,8 @@ export async function handleCooperationRequest(req, res, pathname, url) {
         sendJson(res, 200, {
           ok: true,
           item,
+          claimed: true,
+          claim_token: claimToken,
           text: textToSend,
           image_base64: imgB64,
           images_base64: imgs.map((im) => im.base64),
@@ -1003,13 +1017,27 @@ export async function handleCooperationRequest(req, res, pathname, url) {
         autoSend: Boolean(body.auto_send),
         createNewChat: Boolean(body.create_new_chat),
       });
-      if (item && item.id && !pasteRes.pasted) {
-        item = updateQueueItem(item.id, { status: "pending", updated_by: "User" }) || item;
+      if (item && item.id && claimToken) {
+        item = settleQueueItemClaim(item.id, claimToken, pasteRes.pasted ? "sent" : "release") || item;
       }
       if (item && item.id && pasteRes.pasted) {
         cleanupQueueItemAttachments(item.id);
       }
       sendJson(res, 200, { ...pasteRes, item });
+      return true;
+    }
+
+    const dispatchResultMatch = pathname.match(/^\/api\/cooperation\/queue\/([^/]+)\/dispatch-result$/);
+    if (dispatchResultMatch && req.method === "POST") {
+      const body = await readJsonBody(req);
+      const outcome = body.outcome === "sent" ? "sent" : body.outcome === "release" ? "release" : "";
+      if (!outcome) {
+        sendJson(res, 400, { ok: false, error: "outcome must be sent or release" });
+        return true;
+      }
+      const item = settleQueueItemClaim(decodeURIComponent(dispatchResultMatch[1]), String(body.claim_token || ""), outcome);
+      if (item && outcome === "sent") cleanupQueueItemAttachments(item.id);
+      sendJson(res, 200, { ok: true, settled: Boolean(item), item });
       return true;
     }
 

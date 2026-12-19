@@ -870,7 +870,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     });
   }
 
-  function callNativeSwitchConversation({ targetSessionKey = "", targetSessionTitle = "", targetConvId = "", createNewChat = false } = {}) {
+  function callNativeSwitchConversation({ targetSessionKey = "", targetSessionTitle = "", targetConvId = "", createNewChat = false, silentBackground = false } = {}) {
     if (!window.webkit?.messageHandlers?.switchGeminiConversation) {
       return Promise.resolve({ switched: false, reason: "no_native_bridge" });
     }
@@ -890,6 +890,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         targetSessionTitle,
         targetConvId,
         createNewChat: Boolean(createNewChat),
+        silentBackground: Boolean(silentBackground),
       });
     });
   }
@@ -1855,9 +1856,15 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           continue;
         }
 
-        const anySessionBusy = Boolean(busy.geminiBusy || openList.some((s) => s.busy || s.awaiting_approval || s.composer_has_text));
-        if (localRunningForSession || openSess?.busy || openSess?.awaiting_approval || openSess?.composer_has_text || ((isDefaultFallback || isCrossSession) && anySessionBusy)) {
-          if (openSess?.busy || openSess?.awaiting_approval || ((isDefaultFallback || isCrossSession) && busy.geminiBusy)) {
+        // Per-session independence: another session generating must NOT block
+        // an idle target session (that made finished sessions wait for the
+        // whole previous queue). Only the target's own busy/approval/draft
+        // blocks, plus a human approval card in the viewed session (never
+        // switch away from a pending decision). UI ops stay serialized by
+        // autoDrainRunning + native pasteInFlight, one send at a time.
+        const focusedApproval = Boolean(isCrossSession && focusedSess?.awaiting_approval);
+        if (localRunningForSession || openSess?.busy || openSess?.awaiting_approval || openSess?.composer_has_text || focusedApproval) {
+          if (openSess?.busy || openSess?.awaiting_approval || focusedApproval) {
             st.seenBusyAfterSend = true;
             // Turbo-watch at 90ms while waiting for active reply to finish (pause turbo when waiting for manual approval)
             if (!openSess?.awaiting_approval && !openList.some((x) => x.awaiting_approval)) autoDrainTurboMode = true;
@@ -1896,7 +1903,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
             continue;
           }
           if (!st.crossIdleSince) st.crossIdleSince = now;
-          if (now - st.crossIdleSince < 1200) continue;
+          if (now - st.crossIdleSince < 400) continue;
         }
         const res = await sendPayloadToGemini({
           id: target.id,
@@ -1905,6 +1912,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           targetSessionTitle: target.session_title || meta?.title || "",
           targetConvId: target.gemini_conv_id || meta?.gemini_conv_id || "",
           checkBusyAfterSwitch: true,
+          silentBackground: true,
         });
         // After a cross-session attempt, return Gemini.app to the session the
         // user was viewing (A) so they can stay there while B generates.
@@ -1916,6 +1924,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
             targetSessionKey: focusedSess.session_key,
             targetSessionTitle: focusedSess.session_title,
             targetConvId: backMeta?.gemini_conv_id || "",
+            silentBackground: true,
           });
           if (!back?.switched) {
             toast("已发送到「" + (target.session_title || "目标会话") + "」，但未能自动切回「" + focusedSess.session_title + "」");
@@ -1944,6 +1953,22 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           await loadQueueOnly();
           await refreshDispatchStatusIndicator();
           break;
+        } else if (res && res.ambiguous) {
+          // Native side may still deliver: item stays in_progress (待确认),
+          // never auto re-queued, so it cannot be sent twice.
+          st.consecutiveIdle = 0;
+          st.crossIdleSince = 0;
+          toast("发送结果待确认，已保留为处理中防止重复发送，请在 Gemini 会话里核对");
+          await loadQueueOnly();
+          break;
+        } else if (res && res.background_deferred) {
+          // Silent background send not possible right now (images/@mention/
+          // hidden window): wait quietly until Gemini is frontmost instead
+          // of stealing focus from the app the user is in.
+          st.consecutiveIdle = 0;
+          st.crossIdleSince = 0;
+          st.nextCheckAt = now + 5000;
+          await restoreViewedSession();
         } else if (res && res.target_busy) {
           if (!res.composer_has_text) {
             st.seenBusyAfterSend = true;
@@ -2023,7 +2048,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       const timeoutMs = imgs.length > 0 ? Math.max(18000, 12000 + imgs.length * 4500) : 12000;
       const timer = setTimeout(() => {
         nativePasteWaitersGlobal.delete(reqId);
-        resolve({ ok: true, copied: true, pasted: false, hint: "已复制到剪贴板，可直接切到 Gemini 按 ⌘V" });
+resolve({ ok: true, copied: false, pasted: false, ambiguous: true, timeout: true, hint: "原生发送超时，结果待确认" });
       }, timeoutMs);
       nativePasteWaitersGlobal.set(reqId, (res) => {
         clearTimeout(timer);
@@ -2035,6 +2060,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         autoSend: Boolean(opts.autoSend),
         checkBusyAfterSwitch: opts.checkBusyAfterSwitch !== false,
         createNewChat: Boolean(opts.createNewChat),
+        silentBackground: Boolean(opts.silentBackground),
       };
       if (imgs.length) {
         msg.imagesBase64 = imgs;
@@ -2068,12 +2094,15 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       ? payload.imagesBase64.filter(Boolean)
       : (payload.imageBase64 ? [payload.imageBase64] : []);
     let item = null;
+    let claimToken = "";
     if (!textToSend && !imagesToSend.length) {
       const prep = await api("/api/cooperation/queue/send-to-gemini", {
         method: "POST",
         body: JSON.stringify({ ...payload, skip_paste: true }),
       });
       item = prep.item || null;
+      if (prep.already_claimed) return { ok: true, item, already_claimed: true, copied: false, pasted: false };
+      claimToken = prep.claim_token || "";
       textToSend = prep.text || "";
       imagesToSend = Array.isArray(prep.images_base64) && prep.images_base64.length
         ? prep.images_base64
@@ -2089,23 +2118,17 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       targetConvId: payload.targetConvId || "",
       createNewChat: Boolean(payload.createNewChat),
       checkBusyAfterSwitch: payload.checkBusyAfterSwitch !== false,
+      silentBackground: Boolean(payload.silentBackground),
     });
-    // Confirmed delivery: stored file attachments have been inlined into the
-    // sent text, so delete the server-side copies (metadata stays on the item).
-    if (item && item.id && nativeRes.pasted && (item.attachment_count > 0 || (item.attachments || []).length)) {
+    // Settle the atomic claim: confirmed delivery -> sent; explicit
+    // not-pasted (busy/mismatch/deferred) -> release back to pending;
+    // ambiguous timeout -> leave in_progress for human confirmation,
+    // NEVER blindly re-queue (that is how duplicates happened).
+    if (item && item.id && claimToken && !nativeRes.ambiguous) {
       try {
-        await api("/api/cooperation/queue/" + encodeURIComponent(item.id), {
-          method: "PATCH",
-          body: JSON.stringify({ cleanup_attachments: true, updated_by: "User" }),
-        });
-      } catch {}
-    }
-    // If native paste did not paste (e.g. target busy or session mismatch), revert queue item back to pending so nothing is lost
-    if (item && item.id && !nativeRes.pasted) {
-      try {
-        await api("/api/cooperation/queue/" + encodeURIComponent(item.id), {
-          method: "PATCH",
-          body: JSON.stringify({ status: "pending", updated_by: "User" }),
+        await api("/api/cooperation/queue/" + encodeURIComponent(item.id) + "/dispatch-result", {
+          method: "POST",
+          body: JSON.stringify({ claim_token: claimToken, outcome: nativeRes.pasted ? "sent" : "release" }),
         });
       } catch {}
     }

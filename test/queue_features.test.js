@@ -16,6 +16,8 @@ const {
   deleteQueueItem,
   getQueueItemById,
   listQueueItems,
+  claimQueueItemForDispatch,
+  settleQueueItemClaim,
   updateQueueItem,
 } = await import("../src/cooperation/db.js");
 const {
@@ -177,6 +179,34 @@ try {
   assert.match((await badRes.json()).error, /暂不支持附件/);
 } finally {
   server.close();
+}
+
+
+// --- Atomic dispatch claim: no duplicate sends ---
+{
+  const item = addQueueItem({ content: "只发一次", session_key: "sess_claim", session_title: "领取" });
+  const first = claimQueueItemForDispatch(item.id, "tok1");
+  assert.equal(first.status, "in_progress");
+  assert.equal(claimQueueItemForDispatch(item.id, "tok2"), null, "second dispatcher cannot claim same item");
+  assert.equal(settleQueueItemClaim(item.id, "tok2", "release"), null, "wrong token cannot release");
+  assert.equal(getQueueItemById(item.id).status, "in_progress", "ambiguous outcome stays in_progress, not re-queued");
+  const released = settleQueueItemClaim(item.id, "tok1", "release");
+  assert.equal(released.status, "pending");
+  assert.ok(claimQueueItemForDispatch(item.id, "tok3"));
+  assert.equal(settleQueueItemClaim(item.id, "tok3", "sent").status, "sent");
+  assert.equal(claimQueueItemForDispatch(item.id, "tok4"), null, "sent item cannot be claimed again");
+}
+
+// --- Silent background + per-session scheduling guards ---
+{
+  const client = fs.readFileSync(new URL("../src/cooperation/web_client_send.js", import.meta.url), "utf8");
+  assert.ok(!client.includes("anySessionBusy"), "other sessions generating must not block idle target");
+  assert.ok(client.includes("silentBackground: true"), "auto-drain sends silently");
+  assert.ok(client.includes("ambiguous: true"), "native timeout is ambiguous, not blind re-queue");
+  const bridge = fs.readFileSync(new URL("../apps/gemini-cooperation-menubar/bridge.swift", import.meta.url), "utf8");
+  assert.ok(bridge.includes("background_deferred"), "silent mode defers instead of activating Gemini");
+  const ax = fs.readFileSync(new URL("../apps/gemini-cooperation-menubar/gemini_ax.swift", import.meta.url), "utf8");
+  assert.ok(ax.includes("silentBackground: Bool = false"), "switch supports silent background");
 }
 
 console.log("queue_features.test.js passed");

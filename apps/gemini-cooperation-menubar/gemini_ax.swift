@@ -541,6 +541,7 @@ extension AppDelegate {
         targetConvId: String,
         createNewChat: Bool,
         verifyAfterSwitch: Bool = true,
+        silentBackground: Bool = false,
         completion: @escaping ([String: Any]) -> Void
     ) {
         let t0 = CFAbsoluteTimeGetCurrent()
@@ -550,6 +551,10 @@ extension AppDelegate {
         }
 
         if createNewChat {
+            if silentBackground {
+                completion(["switched": false, "background_deferred": true, "hint": "后台无感模式下不新建会话，等 Gemini 在前台时再发送"])
+                return
+            }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.activateGeminiApp()
@@ -576,8 +581,10 @@ extension AppDelegate {
 
         let finishAfterPress: (_ method: String) -> Void = { [weak self] method in
             guard let self else { return }
-            DispatchQueue.main.async {
-                self.activateGeminiApp()
+            if !silentBackground {
+                DispatchQueue.main.async {
+                    self.activateGeminiApp()
+                }
             }
             if !verifyAfterSwitch {
                 let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - t0) * 1000)
@@ -629,8 +636,8 @@ extension AppDelegate {
         }
 
         // Strategy 1 (~5ms): Already open in a Gemini window -> raise it directly
-        if (!targetKey.isEmpty && raiseGeminiWindow(matchingSessionKey: targetKey)) ||
-           (!targetTitle.isEmpty && raiseGeminiWindow(matchingTitle: targetTitle)) {
+        if !silentBackground && ((!targetKey.isEmpty && raiseGeminiWindow(matchingSessionKey: targetKey)) ||
+           (!targetTitle.isEmpty && raiseGeminiWindow(matchingTitle: targetTitle))) {
             finishAfterPress("window_raise")
             return
         }
@@ -641,7 +648,13 @@ extension AppDelegate {
             return
         }
 
-        // Strategy 3: Gemini.app may be hidden/minimized (0 AX windows) -> activate first, then retry AXOutline
+        // Strategy 3: Gemini.app may be hidden/minimized (0 AX windows) -> activate first, then retry AXOutline.
+        // Silent background queue sends must NEVER activate Gemini (focus steal):
+        // defer instead and let the scheduler retry when Gemini is frontmost.
+        if silentBackground {
+            completion(["switched": false, "background_deferred": true, "hint": "Gemini 窗口不可见，后台无感发送已延期，不抢焦点"])
+            return
+        }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.activateGeminiApp()

@@ -1686,12 +1686,45 @@ export function popNextQueueItem() {
     )
     .get();
   if (!next) return null;
-  db.prepare("UPDATE queue_items SET status = 'sent', updated_by = 'User', updated_at = ? WHERE id = ?").run(
+  const info = db.prepare("UPDATE queue_items SET status = 'sent', updated_by = 'User', updated_at = ? WHERE id = ? AND status = 'pending'").run(
     nowIso(),
     next.id,
   );
+  if (!info.changes) return null;
   const updated = formatQueueRow(db.prepare("SELECT * FROM queue_items WHERE id = ?").get(next.id));
   emitChange("queue", "popped", updated.id);
+  return updated;
+}
+
+// Atomic dispatch claim: exactly one dispatcher (HUD window / auto-drain
+// loop) may take a pending item. The claim token is persisted in updated_by
+// so release/confirm only apply to the claim that actually sent it; an
+// ambiguous outcome (native timeout) stays in_progress for human review
+// instead of being blindly re-queued and re-sent.
+export function claimQueueItemForDispatch(id, claimToken) {
+  const db = getDb();
+  const token = "dispatch:" + String(claimToken || "").trim();
+  if (!id || token === "dispatch:") return null;
+  const info = db.prepare(
+    "UPDATE queue_items SET status = 'in_progress', updated_by = ?, updated_at = ? WHERE id = ? AND status = 'pending'",
+  ).run(token, nowIso(), id);
+  if (!info.changes) return null;
+  const updated = formatQueueRow(db.prepare("SELECT * FROM queue_items WHERE id = ?").get(id));
+  emitChange("queue", "claimed", updated.id);
+  return updated;
+}
+
+export function settleQueueItemClaim(id, claimToken, outcome) {
+  const db = getDb();
+  const token = "dispatch:" + String(claimToken || "").trim();
+  const nextStatus = outcome === "sent" ? "sent" : outcome === "release" ? "pending" : null;
+  if (!id || !nextStatus) return null;
+  const info = db.prepare(
+    "UPDATE queue_items SET status = ?, updated_by = ?, updated_at = ? WHERE id = ? AND status = 'in_progress' AND updated_by = ?",
+  ).run(nextStatus, outcome === "sent" ? "User" : "dispatch-release", nowIso(), id, token);
+  if (!info.changes) return null;
+  const updated = formatQueueRow(db.prepare("SELECT * FROM queue_items WHERE id = ?").get(id));
+  emitChange("queue", outcome === "sent" ? "sent" : "released", updated.id);
   return updated;
 }
 
