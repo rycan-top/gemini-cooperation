@@ -144,6 +144,23 @@ REPO_SLUG="${COOPERATION_GITHUB_REPO:-rycan-top/gemini-cooperation}"
 BUNDLE_ID="${COOPERATION_BUNDLE_ID:-local.macmcp.gemini-cooperation-menubar}"
 SPARKLE_FEED_URL="${COOPERATION_SPARKLE_FEED_URL:-https://github.com/${REPO_SLUG}/releases/latest/download/appcast.xml}"
 SPARKLE_PUBLIC_KEY="${SPARKLE_PUBLIC_ED_KEY:-}"
+# Normalize/validate the Sparkle public key before embedding it. A malformed
+# value (label, quotes, the 88-char private key pasted by mistake) would
+# otherwise ship silently and make every Sparkle update fail verification
+# on user machines ("improperly signed"). Fail the build instead.
+# Expected shape: base64 of 32 bytes = 43 chars + "=" padding.
+SPARKLE_PUBLIC_KEY="$(printf '%s' "${SPARKLE_PUBLIC_KEY}" | tr -d '[:space:]')"
+SPARKLE_PUBLIC_KEY="${SPARKLE_PUBLIC_KEY#\"}"; SPARKLE_PUBLIC_KEY="${SPARKLE_PUBLIC_KEY%\"}"
+SPARKLE_PUBLIC_KEY="${SPARKLE_PUBLIC_KEY#\'}"; SPARKLE_PUBLIC_KEY="${SPARKLE_PUBLIC_KEY%\'}"
+if [[ -n "${SPARKLE_PUBLIC_KEY}" ]]; then
+  SPARKLE_PUBLIC_KEY_CORE="${SPARKLE_PUBLIC_KEY%=}"
+  if [[ ! "${SPARKLE_PUBLIC_KEY_CORE}" =~ ^[A-Za-z0-9+/]{43}$ ]]; then
+    echo "❌ SPARKLE_PUBLIC_ED_KEY 形状不对（长度 ${#SPARKLE_PUBLIC_KEY}，期望 44 字符 base64、以 = 结尾）。" >&2
+    echo "   公钥是 generate_keys 打印的 44 字符那行；88 字符以 == 结尾的是私钥，不要填到这里。" >&2
+    exit 1
+  fi
+  SPARKLE_PUBLIC_KEY="${SPARKLE_PUBLIC_KEY_CORE}="
+fi
 # Build stamp in the same YYYYMMDDHHMMSS-<commit> format as hot-update
 # bundles, so the shell can tell whether an applied hot bundle is older
 # than the UI bundled in this .app (same-version stale hot-server guard).

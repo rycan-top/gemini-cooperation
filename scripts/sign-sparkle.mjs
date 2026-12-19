@@ -68,5 +68,28 @@ const signature = crypto.sign(null, data, privateKey);
 const publicKey = crypto.createPublicKey(privateKey);
 if (!crypto.verify(null, data, publicKey, signature)) fail("internal signature self-verification failed");
 const pubB64 = publicKey.export({ type: "spki", format: "der" }).subarray(-32).toString("base64");
-console.error(`Sparkle EdDSA signature generated (derived public key fingerprint length=${pubB64.length}). If SPARKLE_PUBLIC_ED_KEY does not match this keypair, the app will reject updates; re-export both from the same generate_keys run.`);
+// Pair check: when the workflow also passes SPARKLE_PUBLIC_ED_KEY (the key
+// embedded in the app), it must be the public half of this private key.
+// A mismatch (keys swapped, or from different generate_keys runs) would
+// otherwise publish an update every installed app rejects as
+// "improperly signed". Fail the release here instead. Public key material
+// is not secret, but diagnostics still only report shape, never values.
+const expectedPubRaw = process.env.SPARKLE_PUBLIC_ED_KEY || "";
+if (expectedPubRaw.trim()) {
+  let expected = expectedPubRaw.replace(/\s+/g, "");
+  if ((expected.startsWith('"') && expected.endsWith('"')) || (expected.startsWith("'") && expected.endsWith("'"))) {
+    expected = expected.slice(1, -1);
+  }
+  const expectedBytes = /^[A-Za-z0-9+/]+={0,2}$/.test(expected) ? Buffer.from(expected, "base64") : Buffer.alloc(0);
+  if (expectedBytes.length !== 32) {
+    fail(`SPARKLE_PUBLIC_ED_KEY is not a recognizable Sparkle public key (length=${expected.length}). Expected the 44-char base64 line printed by generate_keys, ending in "=". The 88-char value ending in "==" is the private key; do not put it here.`);
+  }
+  if (expectedBytes.toString("base64") !== pubB64) {
+    fail("SPARKLE_PUBLIC_ED_KEY does not match SPARKLE_PRIVATE_ED_KEY (not the same keypair). Re-export both from the same generate_keys run; publishing now would make every installed app reject the update as improperly signed.");
+  }
+  console.error("Sparkle keypair check passed: public key matches private key.");
+} else {
+  console.error("SPARKLE_PUBLIC_ED_KEY not passed to signing step; keypair match not verified. Add it to the signing step env in release.yml to enable the check.");
+}
+console.error(`Sparkle EdDSA signature generated (derived public key length=${pubB64.length}).`);
 console.log(`signature=${signature.toString("base64")}`);
