@@ -27,6 +27,9 @@ const child = spawn(binPath, ["--oauth", "--port", String(port)], {
   stdio: ["ignore", "pipe", "pipe"],
   env: {
     ...process.env,
+    // Pin full: default profile is dev-coding; this test asserts the
+    // complete tool surface (e.g. list_running_apps) over OAuth.
+    MAC_MCP_TOOL_PROFILE: "full",
     MAC_MCP_APPROVAL_PASSWORD: testPassword,
     MAC_MCP_OAUTH_STATE_PATH: path.join(tmpStateDir, "oauth-state.json"),
     MAC_MCP_SECRETS_PATH: path.join(tmpStateDir, "secrets.json"),

@@ -215,6 +215,7 @@ async function testHttp() {
   const port = 13847;
   const child = spawn(binPath, ["--http", "--port", String(port)], {
     stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, MAC_MCP_TOOL_PROFILE: "full" },
   });
   let childLog = "";
   child.stdout.on("data", (d) => { childLog += d; });
