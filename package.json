@@ -1,6 +1,6 @@
 {
   "name": "gemini-cooperation",
-  "version": "1.5.5",
+  "version": "1.5.6",
   "description": "Local macOS Gemini Cooperation (Song & Ink-Wash UI, Quota Monitor, 44-Source AI News, Prompt/Session/Queue Manager) with optional Mac MCP Server",
   "license": "MIT",
   "repository": {
