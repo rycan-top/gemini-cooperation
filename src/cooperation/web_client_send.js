@@ -639,6 +639,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
   let _queueTargetInteracting = false;
   let _queueTargetRenderPending = false;
   let _queueTargetInteractTimer = null;
+  let _queueTargetOptions = [];
+  let _queueTargetMenuOpen = false;
 
   function renderQueueTargetSelect(force = false) {
     const sel = document.getElementById("queueTargetSelect");
@@ -661,24 +663,12 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     const openKeySet = new Set(openArr.map((s) => s.session_key));
     const syncedConvs = (state.conversations || []).filter((c) => c.title && !openKeySet.has(c.session_key));
 
-    let html = '<option value="auto">' + esc(autoLabel) + '</option>';
-    if (openArr.length) {
-      html += '<optgroup label="已打开的 Gemini 窗口">' + openArr.map((s) => {
-        const meta = findConversationMetaForSession(s.session_key, s.session_title);
-        const val = "sess:" + s.session_key;
-        const stTag = s.busy ? " · 回复中" : " · 空闲";
-        return '<option value="' + esc(val) + '" data-title="' + esc(s.session_title) + '" data-conv-id="' + esc(meta?.gemini_conv_id || "") + '">' +
-          esc(s.session_title + stTag) + '</option>';
-      }).join("") + '</optgroup>';
-    }
-    if (syncedConvs.length) {
-      html += '<optgroup label="已同步会话">' + syncedConvs.slice(0, 50).map((c) => {
-        const val = "conv:" + c.id;
-        return '<option value="' + esc(val) + '" data-key="' + esc(c.session_key || "") + '" data-title="' + esc(c.title) + '" data-conv-id="' + esc(c.gemini_conv_id || "") + '"' + (c.gemini_conv_id ? ' data-badge="已同步"' : '') + '>' +
-          esc(c.title) + '</option>';
-      }).join("") + '</optgroup>';
-    }
-    html += '<option value="new">+ 新建独立 Gemini 会话</option>';
+    const options = [{ val: "auto", label: autoLabel, group: "" }];
+    for (const s of openArr) options.push({ val: "sess:" + s.session_key, label: s.session_title + (s.busy ? " · 回复中" : " · 空闲"), group: "已打开的 Gemini 窗口" });
+    for (const c of syncedConvs.slice(0, 50)) options.push({ val: "conv:" + c.id, label: c.title, group: "已同步会话" });
+    options.push({ val: "new", label: "✦ 新建独立会话", group: "" });
+    _queueTargetOptions = options;
+    const html = options.map((o) => o.val + "|" + o.label).join(";;");
 
     let nextVal = "auto";
     if (selectedQueueTarget.mode === "new") {
@@ -700,15 +690,11 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       }
     }
 
-    if (html !== _lastQueueTargetHtml) {
-      sel.innerHTML = html;
-      _lastQueueTargetHtml = html;
-      _lastQueueTargetVal = "";
-    }
-    if (sel.value !== nextVal || nextVal !== _lastQueueTargetVal) {
-      sel.value = nextVal;
-      _lastQueueTargetVal = nextVal;
-    }
+    if (html !== _lastQueueTargetHtml) { _lastQueueTargetHtml = html; _lastQueueTargetVal = ""; }
+    const nextLabel = options.find((o) => o.val === nextVal)?.label || autoLabel;
+    if (document.activeElement !== sel && sel.value !== nextLabel) sel.value = nextLabel;
+    _lastQueueTargetVal = nextVal;
+    if (!_queueTargetMenuOpen) renderQueueTargetMenu("");
     updateSendButtonLabel();
   }
 
@@ -731,6 +717,71 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     } else {
       labelEl.textContent = "发送到 Gemini · ↵";
     }
+  }
+
+
+  function fuzzyMatchQueueTarget(query) {
+    const q = String(query || "").trim().toLowerCase();
+    if (!q) return _queueTargetOptions.slice();
+    const scored = [];
+    for (const o of _queueTargetOptions) {
+      const label = o.label.toLowerCase();
+      let score = -1;
+      if (label === q) score = 0;
+      else if (label.startsWith(q)) score = 1;
+      else if (label.includes(q)) score = 2;
+      else {
+        let i = 0;
+        for (const ch of label) { if (ch === q[i]) i += 1; if (i === q.length) break; }
+        if (i === q.length) score = 3;
+      }
+      if (score >= 0) scored.push({ o, score });
+    }
+    return scored.sort((a, b) => a.score - b.score).map((x) => x.o);
+  }
+
+  function renderQueueTargetMenu(query) {
+    const menu = document.getElementById("queueTargetMenu");
+    if (!menu) return;
+    const matches = fuzzyMatchQueueTarget(query);
+    if (!matches.length) {
+      menu.innerHTML = '<div class="queue-target-empty">没有匹配的会话</div>';
+      return;
+    }
+    let lastGroup = null;
+    menu.innerHTML = matches.map((o, idx) => {
+      const groupHtml = o.group && o.group !== lastGroup ? '<div class="queue-target-group">' + esc(o.group) + '</div>' : "";
+      lastGroup = o.group;
+      return groupHtml + '<button type="button" role="option" class="queue-target-item' + (idx === 0 && query ? " is-first" : "") +
+        '" data-val="' + esc(o.val) + '">' + esc(o.label) + '</button>';
+    }).join("");
+    menu.querySelectorAll(".queue-target-item").forEach((btn) => {
+      btn.addEventListener("mousedown", (e) => { e.preventDefault(); applyQueueTargetValue(btn.dataset.val); });
+    });
+  }
+
+  function applyQueueTargetValue(val) {
+    _lastQueueTargetVal = val;
+    if (val === "auto") {
+      selectedQueueTarget = { mode: "auto", session_key: "", session_title: "", gemini_conv_id: "" };
+    } else if (val === "new") {
+      selectedQueueTarget = { mode: "new", session_key: "", session_title: "新会话", gemini_conv_id: "" };
+    } else if (val.startsWith("sess:")) {
+      const sKey = val.slice(5);
+      const openSess = openGeminiSessions.get(sKey);
+      const meta = findConversationMetaForSession(sKey, openSess?.session_title || "");
+      selectedQueueTarget = { mode: "session", session_key: sKey, session_title: openSess?.session_title || meta?.title || sKey, gemini_conv_id: meta?.gemini_conv_id || "" };
+    } else if (val.startsWith("conv:")) {
+      const c = (state.conversations || []).find((x) => x.id === val.slice(5));
+      if (c) selectedQueueTarget = { mode: "session", session_key: c.session_key || "", session_title: c.title || "", gemini_conv_id: c.gemini_conv_id || "" };
+    }
+    const sel = document.getElementById("queueTargetSelect");
+    const menu = document.getElementById("queueTargetMenu");
+    if (sel) sel.value = _queueTargetOptions.find((o) => o.val === val)?.label || sel.value;
+    if (menu) menu.hidden = true;
+    _queueTargetMenuOpen = false;
+    updateSendButtonLabel();
+    window.__COOPERATION_HUD__?.onQueueTargetChanged?.();
   }
 
   const queueTargetSelectEl = document.getElementById("queueTargetSelect");
@@ -758,44 +809,36 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         }, 60);
       }
     };
-    queueTargetSelectEl.addEventListener("pointerdown", markQueueTargetInteracting);
-    queueTargetSelectEl.addEventListener("mousedown", markQueueTargetInteracting);
-    queueTargetSelectEl.addEventListener("focus", markQueueTargetInteracting);
-    queueTargetSelectEl.addEventListener("blur", releaseQueueTargetInteracting);
-
-    queueTargetSelectEl.onchange = () => {
-      const val = queueTargetSelectEl.value || "auto";
-      _lastQueueTargetVal = val;
-      if (val === "auto") {
-        selectedQueueTarget = { mode: "auto", session_key: "", session_title: "", gemini_conv_id: "" };
-      } else if (val === "new") {
-        selectedQueueTarget = { mode: "new", session_key: "", session_title: "新会话", gemini_conv_id: "" };
-      } else if (val.startsWith("sess:")) {
-        const sKey = val.slice(5);
-        const openSess = openGeminiSessions.get(sKey);
-        const meta = findConversationMetaForSession(sKey, openSess?.session_title || "");
-        selectedQueueTarget = {
-          mode: "session",
-          session_key: sKey,
-          session_title: openSess?.session_title || meta?.title || sKey,
-          gemini_conv_id: meta?.gemini_conv_id || "",
-        };
-      } else if (val.startsWith("conv:")) {
-        const cid = val.slice(5);
-        const c = (state.conversations || []).find((x) => x.id === cid);
-        if (c) {
-          selectedQueueTarget = {
-            mode: "session",
-            session_key: c.session_key || "",
-            session_title: c.title || "",
-            gemini_conv_id: c.gemini_conv_id || "",
-          };
-        }
-      }
-      updateSendButtonLabel();
-      releaseQueueTargetInteracting();
-      window.__COOPERATION_HUD__?.onQueueTargetChanged?.();
+    const openMenu = (query) => {
+      const menu = document.getElementById("queueTargetMenu");
+      renderQueueTargetMenu(query);
+      if (menu) menu.hidden = false;
+      _queueTargetMenuOpen = true;
     };
+    const closeMenuAndRevert = () => {
+      const menu = document.getElementById("queueTargetMenu");
+      if (menu) menu.hidden = true;
+      _queueTargetMenuOpen = false;
+      queueTargetSelectEl.value = _queueTargetOptions.find((o) => o.val === _lastQueueTargetVal)?.label || queueTargetSelectEl.value;
+      releaseQueueTargetInteracting();
+    };
+    queueTargetSelectEl.addEventListener("focus", () => { markQueueTargetInteracting(); queueTargetSelectEl.select(); openMenu(""); });
+    queueTargetSelectEl.addEventListener("input", () => { markQueueTargetInteracting(); openMenu(queueTargetSelectEl.value); });
+    queueTargetSelectEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        const first = fuzzyMatchQueueTarget(queueTargetSelectEl.value)[0];
+        if (first) { applyQueueTargetValue(first.val); queueTargetSelectEl.blur(); }
+      } else if (e.key === "Escape") {
+        closeMenuAndRevert(); queueTargetSelectEl.blur();
+      }
+    });
+    queueTargetSelectEl.addEventListener("blur", () => {
+      const typed = queueTargetSelectEl.value.trim();
+      const exact = _queueTargetOptions.find((o) => o.label === typed);
+      if (exact && exact.val !== _lastQueueTargetVal) applyQueueTargetValue(exact.val);
+      closeMenuAndRevert();
+    });
   }
 
   function resolveQueueTargetSession(busyState = null) {

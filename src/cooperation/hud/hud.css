@@ -1086,6 +1086,24 @@
   font-weight: 500;
 }
 
+.queue-target-left { position: relative; }
+.queue-target-menu {
+  position: absolute; top: calc(100% + 4px); left: 64px; right: 0; z-index: 60;
+  max-height: 260px; overflow-y: auto; padding: 4px;
+  border: 1px solid var(--border); border-radius: 10px;
+  background: var(--panel); color: var(--text);
+  box-shadow: 0 10px 28px rgba(0,0,0,.22);
+}
+.queue-target-menu[hidden] { display: none; }
+.queue-target-item {
+  display: block; width: 100%; text-align: left; padding: 6px 8px;
+  border: none; border-radius: 7px; background: transparent; color: var(--text);
+  font-size: 12.5px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.queue-target-item:hover, .queue-target-item.is-first { background: var(--panel-2); }
+.queue-target-group { padding: 6px 8px 2px; font-size: 11px; color: var(--muted, var(--text)); opacity: .65; }
+.queue-target-empty { padding: 8px; font-size: 12px; opacity: .65; }
+
 .unified-input-box {
   border: 1px solid var(--border);
   border-radius: 12px;

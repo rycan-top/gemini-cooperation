@@ -308,7 +308,7 @@ export async function handleWorkspaceRoutes(req, res, pathname, url, ctx) {
           ok: true,
           available: map.total > 0,
           kind,
-          label: `RepoMap (${path.basename(ws)})`,
+          label: `项目结构图 (${path.basename(ws)})`,
           text: map.total > 0 ? `### RepoMap\n${map.text}` : "",
           reason: map.total > 0 ? "" : "工作区未扫描到源码文件",
         });
@@ -567,7 +567,7 @@ export async function handleWorkspaceRoutes(req, res, pathname, url, ctx) {
             } else {
               chips.push({
                 kind: "repo_map",
-                label: `RepoMap (${path.basename(ws)})`,
+                label: `项目结构图 (${path.basename(ws)})`,
                 text: `### RepoMap\n${map.text}`,
                 auto: true,
                 reason: decision.reasons.repo_map,
@@ -585,7 +585,7 @@ export async function handleWorkspaceRoutes(req, res, pathname, url, ctx) {
             const ageH = handoff.mtimeMs ? Math.max(1, Math.round((Date.now() - handoff.mtimeMs) / 3600000)) : 0;
             chips.push({
               kind: "handoff",
-              label: `HANDOFF 提示 (${path.basename(handoff.foundDir)})`,
+              label: `交接进度提示 (${path.basename(handoff.foundDir)})`,
               text: down.reason === "branch_mismatch"
                 ? `提示：工作区有 HANDOFF.md，但其记录的分支与当前分支（${gitBranch}）不一致，未自动注入摘要；需要时请先确认再手动 +HANDOFF。`
                 : `提示：工作区有 HANDOFF.md，但已 ${ageH} 小时未更新（>72h），未自动注入摘要；需要时可手动 +HANDOFF。`,
@@ -595,7 +595,7 @@ export async function handleWorkspaceRoutes(req, res, pathname, url, ctx) {
           } else {
             chips.push({
               kind: "handoff",
-              label: `HANDOFF.md (${path.basename(handoff.foundDir)})`,
+              label: `交接进度 (${path.basename(handoff.foundDir)})`,
               text: `### HANDOFF.md (${handoff.foundDir})\n${summarizeHandoffMarkdown(handoff.content, 4000)}`,
               auto: true,
               reason: decision.reasons.handoff,

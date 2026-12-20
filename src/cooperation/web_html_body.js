@@ -115,7 +115,8 @@ export function renderCooperationBody() {
       <div class="queue-target-bar">
         <div class="queue-target-left">
           <label for="queueTargetSelect" class="card-meta" style="flex-shrink:0;">目标会话</label>
-          <select id="queueTargetSelect" class="queue-target-select" aria-label="选择目标 Gemini 会话"></select>
+          <input id="queueTargetSelect" class="queue-target-select" autocomplete="off" spellcheck="false" placeholder="选择或输入会话名搜索…" aria-label="选择或输入搜索目标 Gemini 会话" title="可下拉选择，也可直接输入文字模糊匹配会话，回车选中" />
+          <div id="queueTargetMenu" class="queue-target-menu" role="listbox" aria-label="匹配的 Gemini 会话" hidden></div>
         </div>
         <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
           <span id="dispatchModeStatus" class="q-badge done">空闲</span>
@@ -697,11 +698,11 @@ flowchart LR
   <div class="settings-group">
     <div class="settings-row">
       <div class="settings-row-info">
-        <div class="settings-row-label">自动 RepoMap</div>
+        <div class="settings-row-label">自动附带项目结构图</div>
         <div class="settings-row-desc">新会话首条、或切换工作区后的首条消息自动附带源码地图胶囊；同一会话不重复附带，Git HEAD 变化（地图过期）时才重新附带。胶囊在发送前可见、可点 × 移除。</div>
       </div>
       <div class="settings-row-actions">
-        <label class="hig-switch" aria-label="自动 RepoMap">
+        <label class="hig-switch" aria-label="自动附带项目结构图">
           <input id="chkAutoRepoMap" type="checkbox" checked />
           <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
         </label>
@@ -709,11 +710,11 @@ flowchart LR
     </div>
     <div class="settings-row">
       <div class="settings-row-info">
-        <div class="settings-row-label">自动 HANDOFF</div>
+        <div class="settings-row-label">自动附带交接进度</div>
         <div class="settings-row-desc">工作区有 HANDOFF.md 且本会话还没附带过当前内容时，新会话首条自动附带摘要；没有或已附带过则不附带。</div>
       </div>
       <div class="settings-row-actions">
-        <label class="hig-switch" aria-label="自动 HANDOFF">
+        <label class="hig-switch" aria-label="自动附带交接进度">
           <input id="chkAutoHandoff" type="checkbox" checked />
           <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
         </label>
