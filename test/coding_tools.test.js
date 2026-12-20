@@ -50,8 +50,8 @@ await new Promise((resolve) => testHtmlServer.listen(0, "127.0.0.1", resolve));
 const htmlPort = testHtmlServer.address().port;
 
 const transport = new StdioClientTransport({
-  command: binPath,
-  args: [],
+  command: "bash",
+  args: [binPath],
   env: {
     ...process.env,
     MAC_MCP_TOOL_PROFILE: "dev-coding",

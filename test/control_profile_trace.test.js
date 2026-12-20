@@ -93,8 +93,8 @@ try {
     ["dev-coding", "apply_patch", "prompt_upsert"],
   ]) {
     const transport = new StdioClientTransport({
-      command: binPath,
-      args: [],
+      command: "bash",
+      args: [binPath],
       env: { ...process.env, MAC_MCP_TOOL_PROFILE: profile, MAC_MCP_CONTROL_STATE_PATH: ctrlPath },
     });
     const client = new Client({ name: `profile-test-${profile}`, version: "1.0.0" });
@@ -113,8 +113,8 @@ try {
   // 4. Pause gate blocks write tools while allowing read-only tools
   setControlPaused(true, "emergency pause test", ctrlPath);
   const pausedTransport = new StdioClientTransport({
-    command: binPath,
-    args: [],
+    command: "bash",
+    args: [binPath],
     env: { ...process.env, MAC_MCP_TOOL_PROFILE: "coding", MAC_MCP_CONTROL_STATE_PATH: ctrlPath },
   });
   const pausedClient = new Client({ name: "pause-gate-test", version: "1.0.0" });
@@ -143,7 +143,7 @@ try {
   } else {
   const port = await getFreePort();
   const httpTracePath = path.join(tmpDir, "http-trace.jsonl");
-  const child = spawn(binPath, ["--http", "--port", String(port)], {
+  const child = spawn("bash", [binPath, "--http", "--port", String(port)], {
     stdio: ["ignore", "pipe", "pipe"],
     env: {
       ...process.env,
@@ -209,8 +209,8 @@ try {
   const mcpPort = await getFreePort();
   const localUiPort = await getFreePort();
   const isoChild = spawn(
-    binPath,
-    ["--http", "--port", String(mcpPort), "--local-port", String(localUiPort)],
+    "bash",
+    [binPath, "--http", "--port", String(mcpPort), "--local-port", String(localUiPort)],
     {
       stdio: ["ignore", "pipe", "pipe"],
       env: {

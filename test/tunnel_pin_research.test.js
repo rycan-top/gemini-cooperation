@@ -245,8 +245,8 @@ try {
 
   // ===== 4. MCP TOOLS EXPOSURE IN dev-coding PROFILE =====
   const transport = new StdioClientTransport({
-    command: binPath,
-    args: [],
+    command: "bash",
+    args: [binPath],
     env: {
       ...process.env,
       MAC_MCP_TOOL_PROFILE: "dev-coding",

@@ -23,7 +23,7 @@ const port = await new Promise((resolve, reject) => {
 const testPassword = "test-secret-pass-2026";
 const tmpStateDir = await fs.mkdtemp(path.join(os.tmpdir(), "mac-mcp-oauth-test-"));
 
-const child = spawn(binPath, ["--oauth", "--port", String(port)], {
+const child = spawn("bash", [binPath, "--oauth", "--port", String(port)], {
   stdio: ["ignore", "pipe", "pipe"],
   env: {
     ...process.env,

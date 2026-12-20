@@ -18,8 +18,8 @@ const binPath = path.join(projectDir, "bin", "mac-mcp-server");
 
 async function testStdio() {
   const transport = new StdioClientTransport({
-    command: binPath,
-    args: [],
+    command: "bash",
+    args: [binPath],
     // Pin all: default profile is coding (32 tools); smoke asserts the
     // complete 68-tool surface.
     env: { ...process.env, MAC_MCP_TOOL_PROFILE: "all" },
@@ -214,7 +214,7 @@ async function testStdio() {
 
 async function testHttp() {
   const port = 13847;
-  const child = spawn(binPath, ["--http", "--port", String(port)], {
+  const child = spawn("bash", [binPath, "--http", "--port", String(port)], {
     stdio: ["ignore", "pipe", "pipe"],
     env: { ...process.env, MAC_MCP_TOOL_PROFILE: "all" },
   });
