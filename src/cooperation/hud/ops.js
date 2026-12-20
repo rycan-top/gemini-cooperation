@@ -911,7 +911,7 @@
     const countEl = document.getElementById("mcpCatalogCountMeta");
     if (!root) return;
     if (!toolCatalogState) {
-      root.innerHTML = '<div class="card-meta">正在读取已注册 MCP 工具分类…</div>';
+      root.innerHTML = '<div class="card-meta">正在读取工具分类…</div>';
       return;
     }
 
@@ -920,7 +920,7 @@
     const rwCount = Number(toolCatalogState.write_count || 0);
     const categories = Array.isArray(toolCatalogState.categories) ? toolCatalogState.categories : [];
     if (countEl) {
-      countEl.textContent = "共 " + total + " 个工具 · " + categories.length + " 个分类（Profile: " + (toolCatalogState.profile || "coding") + "）";
+      countEl.textContent = categories.length + " 个分类";
     }
 
     const q = catalogSearchQuery.trim().toLowerCase();
@@ -1338,7 +1338,7 @@
     }
   }
 
-  initMcpFoldSorting();
+  // 静态分组布局，不再提供拖拽排序（去掉六点手柄）
   // MCP guide banner: remember collapsed state so it stops taking space once connected.
   const mcpGuideBanner = document.getElementById("mcpGuideBanner");
   if (mcpGuideBanner) {

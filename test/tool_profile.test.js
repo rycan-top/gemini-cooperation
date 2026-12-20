@@ -96,9 +96,9 @@ assert.equal((hudHtml.match(/id="btnToolProfile"/g) || []).length, 1, "exactly o
 assert.equal((hudHtml.match(/id="toolProfileMenu"/g) || []).length, 1, "exactly one profile menu");
 const mcpViewAt = hudHtml.indexOf('id="view-mcp"');
 const profileBtnAt = hudHtml.indexOf('id="btnToolProfile"');
-const catalogAt = hudHtml.indexOf('id="mcpFoldCatalog"');
+const catalogAt = hudHtml.indexOf('id="mcpToolCatalogRoot"');
 assert.ok(mcpViewAt !== -1 && profileBtnAt > mcpViewAt && profileBtnAt < catalogAt,
-  "profile dropdown lives in MCP tab above the tool catalog");
+  "profile dropdown lives in merged 工具与能力 section above the tool catalog");
 assert.ok(hudHtml.includes("document.body.appendChild(toolProfileMenuEl)"),
   "profile menu is portaled to body so backdrop-filter/overflow ancestors cannot clip it");
 assert.ok(hudHtml.includes('closest?.("#toolProfileMenu")'),

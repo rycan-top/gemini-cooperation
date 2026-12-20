@@ -309,9 +309,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
 
   // ---- MCP tool profile dropdown (custom, no native select) ----
   const TOOL_PROFILE_FALLBACK_OPTIONS = [
-    { value: "coding", label: "coding · 写代码（精简）", tool_count: 20, desc: "核心读写/搜索/改代码/Shell/Git，省 Token 提速（默认，模型可自切）" },
-    { value: "desktop", label: "desktop · 操作电脑", tool_count: 21, desc: "操作软件/剪贴板/终端/截图/页面检测，不含写代码工具" },
-    { value: "all", label: "all · 全部", tool_count: 69, desc: "全部工具（含 agy 任务/worktree、后台 shell、调研桥、桌面操作）" },
+    { value: "coding", label: "编程模式（精简）", tool_count: 20, desc: "核心读写/搜索/改代码/Shell/Git，省 Token 提速（默认，模型可自切）" },
+    { value: "desktop", label: "操作电脑", tool_count: 21, desc: "操作软件/剪贴板/终端/截图/页面检测，不含写代码工具" },
+    { value: "all", label: "全部工具", tool_count: 69, desc: "全部工具（含 agy 任务/worktree、后台 shell、调研桥、桌面操作）" },
   ];
   let toolProfileCurrent = "coding";
   let toolProfileOptions = TOOL_PROFILE_FALLBACK_OPTIONS;
@@ -320,9 +320,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     const labelEl = document.getElementById("toolProfileBtnLabel");
     const menu = document.getElementById("toolProfileMenu");
     const cur = toolProfileOptions.find((o) => o.value === toolProfileCurrent) || toolProfileOptions[0];
-    if (labelEl && cur) labelEl.textContent = cur.value + " · " + cur.tool_count + " 个工具";
+    const modeName = { coding: "编程模式", desktop: "操作电脑", all: "全部工具" }[cur?.value] || cur?.value;
+    if (labelEl && cur) labelEl.textContent = modeName + " · " + cur.tool_count + " 个工具";
     const summaryMeta = document.getElementById("toolProfileSummaryMeta");
-    if (summaryMeta && cur) summaryMeta.textContent = cur.value + " · " + cur.tool_count + " 个工具（模型自选，点开可手动覆盖）";
+    if (summaryMeta && cur) summaryMeta.textContent = modeName + " · " + cur.tool_count + " 个工具";
     if (!menu) return;
     menu.innerHTML = toolProfileOptions.map((o) =>
       '<button type="button" role="option" aria-selected="' + (o.value === toolProfileCurrent) + '" class="profile-dropdown-item' +

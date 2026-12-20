@@ -1709,6 +1709,7 @@
           controlPaused = Boolean(res.control?.paused);
           toast("已解除急停，工具恢复正常");
         } else {
+          if (!confirm("确认急停？将冻结所有写入与命令工具，并中断运行中的 shell。")) return;
           const res = await api("/api/cooperation/control/estop", {
             method: "POST",
             body: JSON.stringify({ reason: "浮窗一键急停" }),
