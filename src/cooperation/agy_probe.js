@@ -479,7 +479,7 @@ export function parseUserStatusSnapshot(userStatus, { lsVersion = "", quotaSumma
   if (!geminiMerged && !claudeMerged) return null;
   return {
     email,
-    tier: tierName || planName || "Google AI Pro",
+    tier: tierName || planName || "",
     plan_name: planName,
     ls_version: lsVersion,
     fetched_at: new Date().toISOString(),
@@ -551,7 +551,7 @@ export function parseAgyUsageJsonPayload(payload) {
 
   return {
     email: String(payload.email || "").trim() || readAntigravityStoredEmail(),
-    tier: String(payload.tier || payload.plan || "Google AI Pro").trim(),
+    tier: String(payload.tier || payload.plan || "").trim(),
     plan_name: String(payload.plan || payload.tier || "").trim(),
     ls_version: String(payload.version || "").trim(),
     source_mode: "official_agy_cli_json",
@@ -741,7 +741,8 @@ export function buildQuotaAdvisor(pools) {
 }
 
 function buildRawTelemetryFromSnap(snap, sourceMode) {
-  const tier = snap.tier || snap.plan_name || "Google AI Pro";
+  const tier = String(snap.tier || snap.plan_name || "").trim();
+  const tierSuffix = tier ? ` (${tier})` : "";
   const email = String(snap.email || "").trim();
   const verDisp = snap.ls_version ? ` v${snap.ls_version}` : "";
   const sourceBadge =
@@ -759,7 +760,7 @@ function buildRawTelemetryFromSnap(snap, sourceMode) {
       const tail = [famsTxt, email].filter(Boolean).join(" · ");
       pools.push({
         pool: "agy_gemini_weekly",
-        title: `Antigravity · Gemini 4 双周期池 (${tier})`,
+        title: `Antigravity · Gemini 4 双周期池${tierSuffix}`,
         badge: sourceBadge,
         primary: `5h ${rem5.toFixed(1)}% · 周 ${remW.toFixed(1)}%`,
         detail: `5h: ${gw.window_5h.reset_text} · 周: ${gw.window_weekly.reset_text}${tail ? ` · ${tail}` : ""}`,
@@ -774,7 +775,7 @@ function buildRawTelemetryFromSnap(snap, sourceMode) {
       const tail = [famsTxt, email].filter(Boolean).join(" · ");
       pools.push({
         pool: "agy_gemini_weekly",
-        title: `Antigravity · Gemini 4 双周期池 (${tier})`,
+        title: `Antigravity · Gemini 4 双周期池${tierSuffix}`,
         badge: sourceBadge,
         primary: `剩余 ${rem.toFixed(1)}%`,
         detail: `${gw.reset_text || ""}${tail ? ` · ${tail}` : ""}`,

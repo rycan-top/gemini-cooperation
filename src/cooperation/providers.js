@@ -423,7 +423,7 @@ export async function fetchQuota(provider, account, fetchImpl = fetch, hooks = u
       }
     }
     // Tier 3: native Muse.app AX sync or manual anchor calibration
-    if (!calWins.length) return { ...base, source: "manual", note: "点「从 Muse.app 同步」可直接读取 Muse 设置里的真实用量，或在下方手动校准" };
+    if (!calWins.length) return { ...base, source: "manual", note: "需先下载安装 Muse.app 并登录；打开 Muse 设置自动无感同步，或点「手动同步 Muse」/ 手动校准周限额" };
     if (account.calibration?.source === "muse_app_ax") {
       const syncedHm = account.calibration.syncedAt ? account.calibration.syncedAt.slice(0, 16).replace("T", " ") : "";
       return { ...base, source: "muse_app_ax", windows: calWins, note: syncedHm ? `已从 Muse.app 设置同步（${syncedHm}）` : "已从 Muse.app 设置同步" };

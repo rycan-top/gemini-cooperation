@@ -24,6 +24,7 @@ const {
 } = await import("../src/cooperation/entitlement_telemetry.js");
 
 const {
+  formatQuotaSnapshot,
   getCooperationQuota,
   resetQuotaCache,
   updateFleetQuotaConfig,
@@ -188,7 +189,8 @@ test("entitlement cards honestly distinguish real/estimated/manual vs static ref
     ["ai_studio_daily", "flow_credits", "colab_cu", "google_one_storage"],
     "only the 4 official balance-visible items should render as standalone balance cards",
   );
-  assert.ok(otherBenefits.length >= 5, "other non-balance benefits should be listed together");
+  assert.ok(otherBenefits.length >= 6, "other non-balance benefits should include YouTube Premium");
+  assert.ok(otherBenefits.some((e) => e.key === "youtube_premium"), "YouTube Premium must be in other benefits");
   assert.equal(q1.benefits_more_url, "https://one.google.com/benefits?g1_landing_page=2");
   assert.equal(colab1.cap, 200);
   assert.equal(storage1.cap, 5120);
@@ -216,6 +218,24 @@ test("entitlement cards honestly distinguish real/estimated/manual vs static ref
   const flow3 = q3.entitlements.find((e) => e.key === "flow_credits");
   assert.equal(flow3.data_mode, "reference");
   assert.equal(flow3.pct, null);
+
+  // Verify dynamic tier detection without hardcoding Pro when telemetry has no tier
+  const emptySnap = formatQuotaSnapshot({ account: { email: "unlinked-test@example.com", tier: "" }, pools: [] }, "none");
+  assert.equal(emptySnap.account.tier_code, "unknown");
+  assert.equal(emptySnap.account.tier, "未识别方案");
+  assert.equal(emptySnap.account.tier_detected, false);
+
+  const freeSnap = formatQuotaSnapshot({ account: { email: "free-user@example.com", tier: "Google AI Free" }, pools: [] }, "native");
+  assert.equal(freeSnap.account.tier_code, "free");
+  assert.equal(freeSnap.account.tier, "Google AI Free");
+  assert.equal(freeSnap.account.tier_detected, true);
+  assert.equal(freeSnap.entitlements.find((e) => e.key === "google_one_storage").cap, 15);
+
+  const ultraSnap = formatQuotaSnapshot({ account: { email: "ultra-user@example.com", tier: "Google AI Ultra" }, pools: [] }, "native");
+  assert.equal(ultraSnap.account.tier_code, "ultra");
+  assert.equal(ultraSnap.account.tier, "Google AI Ultra");
+  assert.equal(ultraSnap.entitlements.find((e) => e.key === "flow_credits").cap, 25000);
+  assert.equal(ultraSnap.entitlements.find((e) => e.key === "colab_cu").cap, 400);
 
   try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch {}
 });

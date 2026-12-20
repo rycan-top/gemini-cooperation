@@ -209,7 +209,7 @@ export const CLIENT_SCRIPT_PART = `
             html += '<div style="height:8px;background:color-mix(in srgb, var(--border-strong,var(--border)) 55%, transparent);border-radius:4px;margin:10px 0;overflow:hidden;"><div style="height:100%;border-radius:4px;width:' + remPct + '%;background:' + provBarColor(remPct) + ';"></div></div>' +
               '<div class="card-meta" style="font-variant-numeric:tabular-nums;">' + resetText + "</div>";
           }
-          if (w2) {
+          if (w2 && !isMuse) {
             const used2 = Math.min(100, Math.max(0, Number(w2.usedPercent) || 0));
             const rem2 = Math.max(0, Math.round((100 - used2) * 10) / 10);
             html += '<details open style="margin-top:10px;padding-top:8px;border-top:0.5px solid var(--border);"><summary class="card-meta" style="cursor:pointer;">第二周期 · ' + esc(w2.label || "5h 窗口") + '（剩余 ' + rem2 + '%）</summary>' +
@@ -219,26 +219,41 @@ export const CLIENT_SCRIPT_PART = `
           if (snap && snap.balance && snap.balance.amount !== null && snap.balance.amount !== undefined) {
             html += '<div style="margin-top:8px;font-variant-numeric:tabular-nums;">余额：<b>' + esc(snap.balance.amount) + " " + esc(snap.balance.currency || "") + "</b></div>";
           }
+          if (isMuse) {
+            html += '<div class="card-meta" style="margin-top:6px;">前提：需先在本机下载并安装 Muse 桌面端（Muse.app）且登录账号。Muse 仅按周限额计费（无 5 小时额度），平时打开 Muse 设置时自动无感同步，绝不弹窗。</div>';
+          }
           if (snap && snap.note) html += '<div class="card-meta" style="margin-top:6px;">' + esc(snap.note) + "</div>";
           if (p.adapter === "balance_api" && !acct.hasKey) {
             html += '<div style="display:flex;gap:6px;margin-top:10px;align-items:center;"><input id="provKeyInput" type="password" placeholder="填入该账号 API Key（可选）" style="flex:1;">' +
               '<button type="button" class="btn xs primary" id="provKeyBtn">保存 Key</button></div>';
           }
-          // Calibration fold for subscription providers (GPT / Claude / Grok / GLM / Muse / custom)
-          html += '<details style="margin-top:10px;"><summary class="card-meta" style="cursor:pointer;">' + (isMuse ? "手动校准（Muse 未运行时备用）" : "校准订阅额度（支持主周期 + 可选第二周期双池）") + "</summary>" +
-            '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;align-items:center;">' +
-            '<input id="provCalLabel" type="text" placeholder="主周期名（如 周限额）" value="' + esc(cal.label || "周限额") + '" style="width:110px;">' +
-            '<input id="provCalPct" type="number" min="0" max="100" placeholder="已用 %" value="' + (cal.usedPercent !== undefined ? esc(String(cal.usedPercent)) : "") + '" style="width:82px;">' +
-            '<input id="provCalReset" type="datetime-local" value="' + esc(provToLocalInputValue(cal.resetAt)) + '">' +
-            '<input id="provCalPlan" type="text" placeholder="档位（免费版/订阅版）" value="' + esc(acct.plan || "") + '" style="width:128px;">' +
-            "</div>" +
-            '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;align-items:center;">' +
-            '<input id="provCal2Label" type="text" placeholder="第二周期（可选，如 5h 窗口）" value="' + esc(secCal.label || "5h 窗口") + '" style="width:140px;">' +
-            '<input id="provCal2Pct" type="number" min="0" max="100" placeholder="已用 %（留空不启用）" value="' + (secCal.usedPercent !== undefined ? esc(String(secCal.usedPercent)) : "") + '" style="width:130px;">' +
-            '<input id="provCal2Reset" type="datetime-local" value="' + esc(provToLocalInputValue(secCal.resetAt)) + '">' +
-            '<button type="button" class="btn xs primary" id="provCalBtn">保存校准</button>' +
-            (acct.calibration ? '<button type="button" class="btn xs danger" id="provCalClearBtn">清除校准</button>' : "") +
-            "</div></details>";
+          // Calibration fold: Muse only has weekly quota (no 5h window); other subscription providers support dual-pool
+          if (isMuse) {
+            html += '<details style="margin-top:10px;"><summary class="card-meta" style="cursor:pointer;">手动校准周限额（未安装或未运行 Muse.app 时备用）</summary>' +
+              '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;align-items:center;">' +
+              '<input id="provCalLabel" type="text" placeholder="周期名（周限额）" value="' + esc(cal.label || "周限额") + '" style="width:96px;">' +
+              '<input id="provCalPct" type="number" min="0" max="100" placeholder="已用 %" value="' + (cal.usedPercent !== undefined ? esc(String(cal.usedPercent)) : "") + '" style="width:82px;">' +
+              '<input id="provCalReset" type="datetime-local" value="' + esc(provToLocalInputValue(cal.resetAt)) + '">' +
+              '<input id="provCalPlan" type="text" placeholder="档位（免费版/订阅版）" value="' + esc(acct.plan || "") + '" style="width:120px;">' +
+              '<button type="button" class="btn xs primary" id="provCalBtn">保存校准</button>' +
+              (acct.calibration ? '<button type="button" class="btn xs danger" id="provCalClearBtn">清除校准</button>' : "") +
+              "</div></details>";
+          } else {
+            html += '<details style="margin-top:10px;"><summary class="card-meta" style="cursor:pointer;">校准订阅额度（支持主周期 + 可选第二周期双池）</summary>' +
+              '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;align-items:center;">' +
+              '<input id="provCalLabel" type="text" placeholder="主周期名（如 周限额）" value="' + esc(cal.label || "周限额") + '" style="width:110px;">' +
+              '<input id="provCalPct" type="number" min="0" max="100" placeholder="已用 %" value="' + (cal.usedPercent !== undefined ? esc(String(cal.usedPercent)) : "") + '" style="width:82px;">' +
+              '<input id="provCalReset" type="datetime-local" value="' + esc(provToLocalInputValue(cal.resetAt)) + '">' +
+              '<input id="provCalPlan" type="text" placeholder="档位（免费版/订阅版）" value="' + esc(acct.plan || "") + '" style="width:128px;">' +
+              "</div>" +
+              '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;align-items:center;">' +
+              '<input id="provCal2Label" type="text" placeholder="第二周期（可选，如 5h 窗口）" value="' + esc(secCal.label || "5h 窗口") + '" style="width:140px;">' +
+              '<input id="provCal2Pct" type="number" min="0" max="100" placeholder="已用 %（留空不启用）" value="' + (secCal.usedPercent !== undefined ? esc(String(secCal.usedPercent)) : "") + '" style="width:130px;">' +
+              '<input id="provCal2Reset" type="datetime-local" value="' + esc(provToLocalInputValue(secCal.resetAt)) + '">' +
+              '<button type="button" class="btn xs primary" id="provCalBtn">保存校准</button>' +
+              (acct.calibration ? '<button type="button" class="btn xs danger" id="provCalClearBtn">清除校准</button>' : "") +
+              "</div></details>";
+          }
         }
         html += "</div>";
       }

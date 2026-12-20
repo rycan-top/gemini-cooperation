@@ -865,7 +865,7 @@ function ensureAccountRecord(store, id, defaults = {}) {
       id: cleanId,
       email: String(defaults.email || (cleanId.includes("@") ? cleanId : "")).trim(),
       label: String(defaults.label || "").trim(),
-      detected_tier: String(defaults.detected_tier || "Google AI Pro"),
+      detected_tier: String(defaults.detected_tier || ""),
       tier_override: ["free", "pro", "ultra"].includes(String(defaults.tier_override || "").toLowerCase())
         ? String(defaults.tier_override).toLowerCase()
         : "auto",
@@ -1241,16 +1241,20 @@ export function setQuotaTierOverride(tier = "auto", account_id = "") {
 
 function resolveTierCode(detectedTierName, overrideCode) {
   if (overrideCode && overrideCode !== "auto") return overrideCode;
-  const s = String(detectedTierName || "").toLowerCase();
+  const s = String(detectedTierName || "").trim().toLowerCase();
+  if (!s) return "unknown";
   if (s.includes("ultra")) return "ultra";
-  if (s.includes("free") || s.includes("standard")) return "free";
-  return "pro";
+  if (s.includes("pro") || s.includes("advanced") || s.includes("one ai")) return "pro";
+  if (s.includes("free") || s.includes("standard") || s.includes("basic") || s.includes("starter") || s.includes("individual")) return "free";
+  return "unknown";
 }
 
-function tierDisplayName(code) {
+function tierDisplayName(code, rawDetectedName = "") {
   if (code === "ultra") return "Google AI Ultra";
+  if (code === "pro") return "Google AI Pro";
   if (code === "free") return "Google AI Free";
-  return "Google AI Pro";
+  const cleanRaw = String(rawDetectedName || "").trim();
+  return cleanRaw || "未识别方案";
 }
 
 function extractLiveAccountInfo(rawData) {
@@ -1259,7 +1263,7 @@ function extractLiveAccountInfo(rawData) {
   const titleStr = String(agyGem?.title || "");
   const detailStr = String(agyGem?.detail || "");
   const tierMatch = titleStr.match(/\((Google AI [^)]+)\)/i);
-  const detectedTierName = String(rawData?.account?.tier || (tierMatch ? tierMatch[1] : "") || "Google AI Pro").trim();
+  const detectedTierName = String(rawData?.account?.tier || agyGem?.meta?.tier || (tierMatch ? tierMatch[1] : "") || "").trim();
   const directEmail = String(rawData?.account?.email || agyGem?.meta?.email || "").trim().toLowerCase();
   const emailMatch = detailStr.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
   const liveEmail = directEmail || (emailMatch ? emailMatch[0].toLowerCase() : "");
@@ -1353,8 +1357,8 @@ function syncLiveTelemetryToAccountsStore(rawData, structuredPools, routingAdvic
 
 function buildAccountsSummaryList(store, liveId, activeId) {
   const entries = Object.values(store.accounts).map((rec) => {
-    const tierCode = resolveTierCode(rec.detected_tier || "Google AI Pro", rec.tier_override || "auto");
-    const tier = tierDisplayName(tierCode);
+    const tierCode = resolveTierCode(rec.detected_tier || "", rec.tier_override || "auto");
+    const tier = tierDisplayName(tierCode, rec.detected_tier || "");
     const snap = rec.agy_snapshot || null;
     const snapPools = Array.isArray(snap?.agy_pools) ? snap.agy_pools : [];
     const gemPool = snapPools.find((p) => p.pool === "agy_gemini_weekly");
@@ -1434,12 +1438,13 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
   const manualMap = activeRec?.manual_usage && typeof activeRec.manual_usage === "object" ? activeRec.manual_usage : {};
   const geminiStats = readGeminiAppUsageStats();
 
-  const detectedTierName = activeRec?.detected_tier || "Google AI Pro";
+  const detectedTierName = String(activeRec?.detected_tier || "").trim();
   const accountEmail = activeRec?.email || "";
   const accountLabel = activeRec?.label || "";
   const tierOverride = activeRec?.tier_override || "auto";
   const tierCode = resolveTierCode(detectedTierName, tierOverride);
-  const accountTier = tierDisplayName(tierCode);
+  const tierDetected = tierCode !== "unknown";
+  const accountTier = tierDisplayName(tierCode, detectedTierName);
   const isUltra = tierCode === "ultra";
   const isFree = tierCode === "free";
 
@@ -1938,6 +1943,28 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
       trackable: false,
       url: "https://store.google.com/",
     },
+    {
+      key: "youtube_premium",
+      card_kind: "benefit_item",
+      has_visible_balance: false,
+      data_mode: "reference",
+      title: "YouTube Premium",
+      category: "会员福利",
+      unit: "",
+      period: "static",
+      cap: null,
+      used: null,
+      remaining: null,
+      pct: null,
+      primary: isUltra
+        ? "完整版个人会员（免广告 & 后台播放）"
+        : (isFree ? "仅会员包含" : "Premium Lite（去广告观看）"),
+      badge: "⚪ 会员福利",
+      reset: "",
+      detail: isUltra ? "随 Google AI Ultra 附赠完整版个人会员" : "Google AI Pro 含 YouTube Premium Lite 去广告观看",
+      trackable: false,
+      url: "https://www.youtube.com/premium",
+    },
   ];
 
   // Ultra-exclusive entitlements separated clearly from common entitlements
@@ -1964,12 +1991,12 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
     },
     {
       key: "ultra_youtube_premium",
-      title: "YouTube Premium 个人会员",
+      title: "YouTube Premium 完整版（Ultra 升级）",
       required_tier: "Google AI Ultra",
       included: isUltra,
-      primary: isUltra ? "已包含 · 免广告 & 后台播放" : "仅 Ultra 包含",
-      badge: isUltra ? "🟢 Ultra 已激活" : "🔒 Ultra 专属",
-      detail: "随 Google AI Ultra 订阅附赠的个人版 YouTube Premium",
+      primary: isUltra ? "已激活 · 完整版（含后台播放 & Music）" : "Ultra 升级完整版（Pro 含 Lite）",
+      badge: isUltra ? "🟢 Ultra 已激活" : "🔒 Ultra 升级",
+      detail: "Google AI Pro 已含 Premium Lite，升级 Ultra 解锁完整版免广告、后台播放与 YouTube Music",
       url: "https://www.youtube.com/premium",
     },
   ];
@@ -2125,6 +2152,7 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
       label: accountLabel,
       tier: accountTier,
       tier_code: tierCode,
+      tier_detected: tierDetected,
       detected_tier: detectedTierName,
       tier_override: tierOverride,
       email: accountEmail,

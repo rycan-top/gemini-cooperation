@@ -1339,7 +1339,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       return;
     }
 
-    const acct = data.account || { id: "default", label: "", tier: "Google AI Pro", tier_code: "pro", detected_tier: "Google AI Pro", tier_override: "auto", email: "", is_live: true };
+    const acct = data.account || { id: "default", label: "", tier: "未识别方案", tier_code: "unknown", tier_detected: false, detected_tier: "", tier_override: "auto", email: "", is_live: true };
     const accountsSummary = Array.isArray(data.accounts_summary) ? data.accounts_summary : [];
     const recommendedAccountId = data.recommended_account_id || "";
     const advice = data.routing_advice || null;
@@ -1413,11 +1413,20 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       ? '<select id="quotaAccountSelect" class="quota-account-select" aria-label="切换查看账号">' + accountOptionsHtml + '</select>'
       : '<span class="card-meta" style="font-weight:500;color:var(--text);">' + esc(acctDisplay) + '</span>';
 
+    const tierChipHtml = acct.tier_detected
+      ? '<span class="quota-tier-badge" title="根据当前登录账号自动识别">' + esc(acct.tier) + '</span>'
+      : '<select id="quotaTierSelect" class="quota-tier-select" aria-label="选择当前账号套餐">' +
+          '<option value="auto"' + (curOverride === "auto" ? ' selected' : '') + '>未识别方案（自动）</option>' +
+          '<option value="free"' + (curOverride === "free" ? ' selected' : '') + '>Google AI Free</option>' +
+          '<option value="pro"' + (curOverride === "pro" ? ' selected' : '') + '>Google AI Pro</option>' +
+          '<option value="ultra"' + (curOverride === "ultra" ? ' selected' : '') + '>Google AI Ultra</option>' +
+        '</select>';
+
     const heroHtml =
       '<div class="quota-hero">' +
         '<div class="quota-hero-left">' +
           '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
-            '<span class="quota-tier-badge">' + esc(acct.tier || "Google AI Pro") + '</span>' +
+            tierChipHtml +
             accountChipHtml +
             liveStatusBadge +
             '<button id="btnAddMoreAccountInline" class="btn xs" type="button" title="添加或管理多个 Google 账号">+ 添加账号</button>' +
@@ -1937,10 +1946,11 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
 
     const commonOpenAttr = getQuotaFoldOpen("common", false) ? " open" : "";
     const commonSummaryMeta = balanceCards.length + ' 项可查余额' + (realBackedCount > 0 ? ('（已接 ' + realBackedCount + ' 项）') : '') + ' · ' + otherBenefits.length + ' 项其他福利';
+    const tierSuffixTitle = acct.tier ? ('（当前：' + esc(acct.tier) + '）') : '';
     const commonSectionHtml =
       '<details class="quota-section-fold" data-quota-fold="common"' + commonOpenAttr + '>' +
         '<summary class="quota-section-head">' +
-          '<span class="quota-section-fold-title"><span class="fold-caret" aria-hidden="true">▸</span><span>Google 生态余额与福利（当前：' + esc(acct.tier || "Google AI Pro") + '）</span></span>' +
+          '<span class="quota-section-fold-title"><span class="fold-caret" aria-hidden="true">▸</span><span>Google 生态余额与福利' + tierSuffixTitle + '</span></span>' +
           '<span class="card-meta">' + esc(commonSummaryMeta) + '</span>' +
         '</summary>' +
         '<div class="quota-section-fold-body">' +
@@ -1948,37 +1958,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
           otherBenefitsHtml +
         '</div>' +
       '</details>';
-
-    // 5. Section 4: Ultra-Exclusive Entitlements (collapsible, state persisted)
-    let exclusiveHtml = "";
-    if (exclusiveList.length) {
-      const exCards = exclusiveList.map((item) => (
-        '<div class="quota-card quota-ent-card ' + (item.included ? '' : 'locked') + '">' +
-          '<div class="quota-card-head">' +
-            '<span class="quota-card-title">' + esc(item.title) + '</span>' +
-            '<span class="tag-quiet">' + fmtInkBadge(item.badge || "") + '</span>' +
-          '</div>' +
-          '<div class="quota-ent-primary">' + esc(item.primary || "") + '</div>' +
-          '<div class="quota-ent-meta">' +
-            '<span>' + esc(item.detail || "") + '</span>' +
-            (item.url ? '<a class="btn xs" href="' + esc(item.url) + '" target="_blank" rel="noopener">了解 ↗</a>' : '') +
-          '</div>' +
-        '</div>'
-      )).join("");
-      const exOpenAttr = getQuotaFoldOpen("exclusive", false) ? " open" : "";
-      const exTitle = acct.is_ultra
-        ? 'Google AI Ultra 独享权益（当前已激活）'
-        : ('Google AI Ultra 独享权益（当前 ' + esc(acct.tier || "Pro") + ' 方案未包含）');
-      const exMeta = acct.is_ultra ? (exclusiveList.length + ' 项专属') : (exclusiveList.length + ' 项差异');
-      exclusiveHtml =
-        '<details class="quota-section-fold quota-exclusive-fold" data-quota-fold="exclusive"' + exOpenAttr + '>' +
-          '<summary class="quota-section-head">' +
-            '<span class="quota-section-fold-title"><span class="fold-caret" aria-hidden="true">▸</span><span>' + exTitle + '</span></span>' +
-            '<span class="card-meta">' + exMeta + '</span>' +
-          '</summary>' +
-          '<div class="quota-section-fold-body"><div class="quota-ent-grid">' + exCards + '</div></div>' +
-        '</details>';
-    }
 
     const agyOpenAttr = getQuotaFoldOpen("agy", true) ? " open" : "";
     const agySectionHtml =
@@ -1996,8 +1975,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       agySectionHtml +
       gemAppHtml +
       externalApiHtml +
-      commonSectionHtml +
-      exclusiveHtml;
+      commonSectionHtml;
 
     const alertSettingsRoot = document.getElementById("quotaAlertsSettingsRoot");
     if (alertSettingsRoot) {
