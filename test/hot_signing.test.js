@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import test from "node:test";
-import { checkForHotUpdate, getCurrentAppVersion } from "../src/cooperation/updater.js";
+import { checkForHotUpdate, checkForUpdates, getCurrentAppVersion } from "../src/cooperation/updater.js";
 
 test("hot-bundle manifest Ed25519 signing and verification (valid & tampered)", () => {
   const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
@@ -110,6 +110,59 @@ test("hot-update skips older/equal remote build when GCBundledBuild is newer (no
     const updaterSwift = fs.readFileSync(path.join(repoRoot, "apps/gemini-cooperation-menubar/updater_shell.swift"), "utf8");
     assert.ok(engineSwift.includes("GEMINI_COOPERATION_BUNDLED_BUILD"), "engine passes bundled build to Node");
     assert.ok(updaterSwift.includes("build <= bundledBuild"), "shell refuses applying stale hot bundle");
+  } finally {
+    server.close();
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
+test("checkForUpdates distinguishes hot-synced latest vs older shell (no duplicate 1.5.6 update confusion)", async () => {
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "application/xml" });
+    res.end(`<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel><item>
+    <title>v1.5.6</title>
+    <sparkle:shortVersionString>1.5.6</sparkle:shortVersionString>
+    <sparkle:version>1.5.6</sparkle:version>
+    <enclosure url="https://example.com/app-1.5.6.dmg" length="1000" type="application/octet-stream" />
+  </item></channel>
+</rss>`);
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+  const appcastUrl = `http://127.0.0.1:${port}/appcast.xml`;
+
+  const prevEnv = {
+    GEMINI_COOPERATION_APP_VERSION: process.env.GEMINI_COOPERATION_APP_VERSION,
+    GEMINI_COOPERATION_SHELL_VERSION: process.env.GEMINI_COOPERATION_SHELL_VERSION,
+    GEMINI_COOPERATION_HOT_ACTIVE: process.env.GEMINI_COOPERATION_HOT_ACTIVE,
+    GEMINI_COOPERATION_HOT_BUILD: process.env.GEMINI_COOPERATION_HOT_BUILD,
+  };
+  try {
+    // Shell is 1.5.5, hot-update already upgraded running code to 1.5.6
+    process.env.GEMINI_COOPERATION_APP_VERSION = "1.5.6";
+    process.env.GEMINI_COOPERATION_SHELL_VERSION = "1.5.5";
+    process.env.GEMINI_COOPERATION_HOT_ACTIVE = "1";
+    process.env.GEMINI_COOPERATION_HOT_BUILD = "20261220120000-abc";
+
+    const res = await checkForUpdates({ appcastUrl, currentVersion: "1.5.6" });
+    assert.equal(res.has_update, false);
+    assert.equal(res.hot_already_at_latest, true);
+    assert.equal(res.shell_behind, true);
+    assert.equal(res.status, "hot_synced_shell_behind");
+    assert.ok(res.message.includes("1.5.6") && res.message.includes("1.5.5"));
+
+    // Both shell and running are 1.5.6 -> clean up_to_date without misleading "热更新已是最新" copy
+    process.env.GEMINI_COOPERATION_SHELL_VERSION = "1.5.6";
+    process.env.GEMINI_COOPERATION_HOT_ACTIVE = "0";
+    const upToDate = await checkForUpdates({ appcastUrl, currentVersion: "1.5.6" });
+    assert.equal(upToDate.has_update, false);
+    assert.equal(upToDate.status, "up_to_date");
+    assert.ok(upToDate.message.includes("当前已是最新版本"));
   } finally {
     server.close();
     for (const [k, v] of Object.entries(prevEnv)) {

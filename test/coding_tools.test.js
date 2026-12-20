@@ -226,6 +226,56 @@ try {
   assert.ok(!rbRes.isError, rbRes.content[0].text);
   assert.ok(fs.readFileSync(path.join(repoDir, "src", "greet.js"), "utf8").includes("Hi "));
 
+  // 5b. run_pipeline: chain search -> edit -> read in one round-trip, reject disabled & recursive tools
+  const pipeOk = await client.callTool({
+    name: "run_pipeline",
+    arguments: {
+      steps: [
+        { tool: "search_files", args: { directory: repoDir, content_query: "Hi " } },
+        {
+          tool: "edit_file",
+          args: {
+            path: path.join(repoDir, "src", "greet.js"),
+            old_text: "Hi ",
+            new_text: "Hey ",
+          },
+        },
+        { tool: "read_file", args: { path: path.join(repoDir, "src", "greet.js") } },
+      ],
+    },
+  });
+  assert.ok(!pipeOk.isError, pipeOk.content[0].text);
+  const pipeJson = JSON.parse(pipeOk.content[0].text);
+  assert.equal(pipeJson.ok, true);
+  assert.equal(pipeJson.executed_steps, 3);
+  assert.equal(pipeJson.failed_steps, 0);
+  assert.ok(pipeJson.results[2].output.includes("Hey "));
+
+  // Reject disabled tool in current coding group + stop_on_error
+  const pipeDisabled = await client.callTool({
+    name: "run_pipeline",
+    arguments: {
+      steps: [
+        { tool: "take_screenshot", args: {} },
+        { tool: "mac_mcp_doctor", args: {} },
+      ],
+    },
+  });
+  assert.equal(pipeDisabled.isError, true);
+  const pipeDisJson = JSON.parse(pipeDisabled.content[0].text);
+  assert.equal(pipeDisJson.executed_steps, 1);
+  assert.equal(pipeDisJson.stopped_early, true);
+
+  // Reject recursive run_pipeline
+  const pipeRecur = await client.callTool({
+    name: "run_pipeline",
+    arguments: {
+      steps: [{ tool: "run_pipeline", args: { steps: [{ tool: "mac_mcp_doctor" }] } }],
+    },
+  });
+  assert.equal(pipeRecur.isError, true);
+  assert.ok(pipeRecur.content[0].text.includes("Recursive"));
+
   // 6. Switch mid-session to `all` tier to exercise background shell jobs & inspect_web_page
   const swAll = await client.callTool({ name: "switch_tool_profile", arguments: { profile: "all" } });
   assert.ok(!swAll.isError, swAll.content[0].text);

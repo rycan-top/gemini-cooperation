@@ -10,11 +10,11 @@ import path from "node:path";
 import { homeDir } from "./platform.js";
 
 /**
- * Tool-level allowlists for the three profiles. All tools are registered
- * once; the active profile toggles each tool's `enabled` flag (the SDK
+ * Tool-level allowlists for scenario-based groups. All tools are registered
+ * once; the active group toggles each tool's `enabled` flag (the SDK
  * filters disabled tools out of tools/list and rejects calls to them), so
- * the model can switch tiers mid-session via `switch_tool_profile`.
- * The switch tool itself is in every tier.
+ * the model can switch groups mid-session via `switch_tool_profile`.
+ * The switch tool and doctor tool are in every group.
  */
 export const DEV_CODING_TOOLS = new Set([
   "get_active_workspace",
@@ -34,6 +34,7 @@ export const DEV_CODING_TOOLS = new Set([
   "apply_patch",
   "rollback_file",
   "run_shell",
+  "run_pipeline",
   "diagnose_changes",
   "mac_mcp_doctor",
   "switch_tool_profile",
@@ -41,7 +42,7 @@ export const DEV_CODING_TOOLS = new Set([
 
 export const CODING_TOOLS = DEV_CODING_TOOLS;
 
-/** desktop tier: operate computer software, no coding tools. */
+/** desktop group: macOS GUI apps, clipboard, screenshot, browser check (no coding tools). */
 export const DESKTOP_TOOLS = new Set([
   "get_clipboard",
   "set_clipboard",
@@ -53,18 +54,81 @@ export const DESKTOP_TOOLS = new Set([
   "get_system_info",
   "start_desktop_task",
   "get_desktop_task_status",
-  "list_terminal_sessions",
-  "open_terminal_session",
-  "send_terminal_command",
-  "send_terminal_key",
-  "read_terminal_output",
-  "close_terminal_session",
   "inspect_web_page",
   "voyager_probe",
   "voyager_probe_report",
   "mac_mcp_doctor",
   "switch_tool_profile",
 ]);
+
+/** terminal group: interactive terminal sessions + foreground/background shell jobs. */
+export const TERMINAL_TOOLS = new Set([
+  "list_terminal_sessions",
+  "open_terminal_session",
+  "send_terminal_command",
+  "send_terminal_key",
+  "read_terminal_output",
+  "close_terminal_session",
+  "run_shell",
+  "run_background_shell",
+  "read_shell_job",
+  "list_shell_jobs",
+  "stop_shell_job",
+  "mac_mcp_doctor",
+  "switch_tool_profile",
+]);
+
+/** antigravity group: Antigravity Desktop/CLI delegation, worktrees, workspace & handoff. */
+export const ANTIGRAVITY_TOOLS = new Set([
+  "start_desktop_task",
+  "get_desktop_task_status",
+  "start_antigravity_task",
+  "get_antigravity_task_status",
+  "list_antigravity_tasks",
+  "cancel_antigravity_task",
+  "manage_antigravity_worktree",
+  "get_active_workspace",
+  "set_active_workspace",
+  "read_handoff",
+  "write_handoff",
+  "get_git_review_summary",
+  "mac_mcp_doctor",
+  "switch_tool_profile",
+]);
+
+/** cooperation group: prompt library, conversation organization, shared queue & research bridge. */
+export const COOPERATION_TOOLS = new Set([
+  "prompt_upsert",
+  "prompt_list",
+  "prompt_delete",
+  "folder_upsert",
+  "folder_list",
+  "folder_delete",
+  "conv_organize",
+  "conv_list",
+  "conv_delete",
+  "conv_export",
+  "conv_open",
+  "cooperation_sync",
+  "queue_list",
+  "queue_add",
+  "queue_next",
+  "queue_complete",
+  "start_gemini_research",
+  "get_gemini_research_status",
+  "list_gemini_research_jobs",
+  "mac_mcp_doctor",
+  "switch_tool_profile",
+]);
+
+export const PROFILE_TOOL_SETS = {
+  coding: CODING_TOOLS,
+  desktop: DESKTOP_TOOLS,
+  terminal: TERMINAL_TOOLS,
+  antigravity: ANTIGRAVITY_TOOLS,
+  cooperation: COOPERATION_TOOLS,
+  all: null,
+};
 
 export const WRITE_FOOTER_TOOLS = new Set(["edit_file", "write_file", "apply_patch"]);
 

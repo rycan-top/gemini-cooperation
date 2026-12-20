@@ -82,20 +82,25 @@ try {
   assert.ok(!traceRec.error.includes("secret_token_1234567890"));
   assert.ok(traceRec.error.includes("[REDACTED_TOKEN]"));
 
-  // 3. Tool profile filtering via stdio (three tiers + legacy mapping)
-  for (const [profile, expectedInclude, expectedExclude] of [
-    ["coding", "apply_patch", "prompt_upsert"],
-    ["desktop", "take_screenshot", "edit_file"],
-    ["all", "prompt_upsert", "no_such_tool_xyz"],
-    ["minimal", "read_file", "prompt_upsert"],
-    ["cooperation", "prompt_upsert", "no_such_tool_xyz"],
-    ["dev", "open_terminal_session", "no_such_tool_xyz"],
-    ["dev-coding", "apply_patch", "prompt_upsert"],
+  // 3. Tool profile filtering via stdio (scenario groups + legacy mapping + explicit --stdio --profile)
+  for (const [profile, expectedInclude, expectedExclude, cliArgs] of [
+    ["coding", "run_pipeline", "prompt_upsert", []],
+    ["desktop", "take_screenshot", "edit_file", []],
+    ["terminal", "open_terminal_session", "edit_file", ["--stdio", "--profile", "terminal"]],
+    ["antigravity", "manage_antigravity_worktree", "prompt_upsert", ["--stdio", "--profile=antigravity"]],
+    ["cooperation", "prompt_upsert", "edit_file", []],
+    ["all", "prompt_upsert", "no_such_tool_xyz", []],
+    ["minimal", "read_file", "prompt_upsert", []],
+    ["dev", "open_terminal_session", "no_such_tool_xyz", []],
+    ["dev-coding", "apply_patch", "prompt_upsert", []],
   ]) {
+    const env = { ...process.env, MAC_MCP_CONTROL_STATE_PATH: ctrlPath };
+    if (cliArgs.length) delete env.MAC_MCP_TOOL_PROFILE;
+    else env.MAC_MCP_TOOL_PROFILE = profile;
     const transport = new StdioClientTransport({
       command: binPath,
-      args: [],
-      env: { ...process.env, MAC_MCP_TOOL_PROFILE: profile, MAC_MCP_CONTROL_STATE_PATH: ctrlPath },
+      args: cliArgs,
+      env,
     });
     const client = new Client({ name: `profile-test-${profile}`, version: "1.0.0" });
     await client.connect(transport);
@@ -131,6 +136,22 @@ try {
     assert.ok(!docAllowed.isError, "Read-only mac_mcp_doctor must remain allowed when paused");
     const docJson = JSON.parse(docAllowed.content[0].text);
     assert.equal(docJson.sandbox.controlPaused, true);
+
+    // run_pipeline enforces pause gate per step: read-only step allowed, write step blocked
+    const pipeWriteBlocked = await pausedClient.callTool({
+      name: "run_pipeline",
+      arguments: {
+        steps: [
+          { tool: "mac_mcp_doctor", args: {} },
+          { tool: "write_file", args: { path: path.join(tmpDir, "blocked2.txt"), content: "nope" } },
+        ],
+      },
+    });
+    assert.equal(pipeWriteBlocked.isError, true, "write step inside run_pipeline must be pause-blocked");
+    const pipeBlockedJson = JSON.parse(pipeWriteBlocked.content[0].text);
+    assert.equal(pipeBlockedJson.results[0].ok, true);
+    assert.equal(pipeBlockedJson.results[1].ok, false);
+    assert.ok(pipeBlockedJson.results[1].output.includes("control_paused"));
   } finally {
     await pausedClient.close();
     setControlPaused(false, "", ctrlPath);

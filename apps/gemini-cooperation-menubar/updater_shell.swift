@@ -173,125 +173,160 @@ extension AppDelegate {
         }
         hotUpdateInProgress = true
 
-        let task = URLSession.shared.dataTask(with: url) { [weak self] data, response, error in
-            guard let self else { return }
-            let finishFail: (String) -> Void = { msg in
-                DispatchQueue.main.async {
-                    self.hotUpdateInProgress = false
-                    reply(["ok": false, "error": msg])
-                }
-            }
-            if let error {
-                finishFail("下载热更新包失败：\(error.localizedDescription)")
-                return
-            }
-            if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
-                finishFail("下载热更新包返回 HTTP \(http.statusCode)")
-                return
-            }
-            guard let data, !data.isEmpty else {
-                finishFail("下载的热更新包为空")
-                return
-            }
-            // Strict SHA256 verification before extracting anything
-            let digest = SHA256.hash(data: data)
-            let actualSha = digest.map { String(format: "%02x", $0) }.joined()
-            guard actualSha == cleanSha else {
-                finishFail("SHA256 校验不匹配，已中止安装")
-                return
-            }
+        let sessionCfg = URLSessionConfiguration.ephemeral
+        sessionCfg.timeoutIntervalForRequest = 45.0
+        sessionCfg.timeoutIntervalForResource = 75.0
+        sessionCfg.waitsForConnectivity = false
+        let hotSession = URLSession(configuration: sessionCfg)
 
-            // Ed25519 manifest signature over "version\nbuild\nsha256".
-            // Enforced only once a public key is baked into the shell; after
-            // that, unsigned or badly signed bundles are refused even if the
-            // release assets (manifest + bundle) were replaced together.
-            if !HOT_BUNDLE_PUBLIC_KEY_B64.isEmpty {
-                let verified = HotUpdateVerifier.verifyManifestSignature(
-                    version: version,
-                    build: build,
-                    sha256: actualSha,
-                    signatureB64: signatureB64,
-                    publicKeysB64: [HOT_BUNDLE_PUBLIC_KEY_B64] + HotUpdateVerifier.bakedPublicKeysB64
-                )
-                guard verified else {
-                    finishFail("热更新包签名校验失败，已中止安装")
-                    return
-                }
-            }
-
-            let fm = FileManager.default
-            let baseDir = self.userDataDirectoryURL()
-            let tmpTar = baseDir.appendingPathComponent("hot-bundle.tmp.tar.gz")
-            let stagingDir = baseDir.appendingPathComponent("hot-server.staging", isDirectory: true)
-            let liveDir = self.hotServerRootURL()
-            let backupDir = baseDir.appendingPathComponent("hot-server.bak", isDirectory: true)
-
-            do {
-                try fm.createDirectory(at: baseDir, withIntermediateDirectories: true)
-                try? fm.removeItem(at: tmpTar)
-                try? fm.removeItem(at: stagingDir)
-                try data.write(to: tmpTar, options: .atomic)
-                try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
-
-                let tarProc = Process()
-                tarProc.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
-                tarProc.arguments = ["-xzf", tmpTar.path, "-C", stagingDir.path]
-                try tarProc.run()
-                tarProc.waitUntilExit()
-                try? fm.removeItem(at: tmpTar)
-
-                guard tarProc.terminationStatus == 0 else {
-                    try? fm.removeItem(at: stagingDir)
-                    finishFail("解压热更新包失败 (tar exit \(tarProc.terminationStatus))")
-                    return
-                }
-                let entryCheck = stagingDir.appendingPathComponent("src/index.js")
-                guard fm.fileExists(atPath: entryCheck.path) else {
-                    try? fm.removeItem(at: stagingDir)
-                    finishFail("热更新包缺少核心入口 src/index.js")
-                    return
-                }
-
-                self.ensureHotNodeModulesSymlink(at: stagingDir)
-                let metaObj: [String: Any] = [
-                    "version": version,
-                    "build": build,
-                    "sha256": actualSha,
-                    "applied_at": ISO8601DateFormatter().string(from: Date()),
-                ]
-                let metaData = try JSONSerialization.data(withJSONObject: metaObj, options: [.prettyPrinted])
-                try metaData.write(to: stagingDir.appendingPathComponent(".hot-meta.json"), options: .atomic)
-
-                // Atomic swap: live -> bak, staging -> live
-                try? fm.removeItem(at: backupDir)
-                if fm.fileExists(atPath: liveDir.path) {
-                    try fm.moveItem(at: liveDir, to: backupDir)
-                }
-                try fm.moveItem(at: stagingDir, to: liveDir)
-                try? fm.removeItem(at: backupDir)
-            } catch {
-                try? fm.removeItem(at: tmpTar)
-                try? fm.removeItem(at: stagingDir)
-                finishFail("写入热更新目录失败：\(error.localizedDescription)")
-                return
-            }
-
+        let finishFail: (String) -> Void = { [weak self] msg in
+            hotSession.finishTasksAndInvalidate()
             DispatchQueue.main.async {
-                self.serverRestartAttempts = 0
-                self.stopEmbeddedServer()
-                self.startEmbeddedServer()
-                self.pollUntilServerReady(attemptsRemaining: 50)
-                self.hotUpdateInProgress = false
-                reply([
-                    "ok": true,
-                    "applied": true,
-                    "version": version,
-                    "build": build,
-                    "message": "热更新已完成（v\(version) · \(build)），正在无感重载界面…",
-                ])
+                self?.hotUpdateInProgress = false
+                reply(["ok": false, "error": msg])
             }
         }
-        task.resume()
+
+        func startDownload(attempt: Int) {
+            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 45.0)
+            req.setValue("Gemini-Cooperation-Updater", forHTTPHeaderField: "User-Agent")
+            let task = hotSession.dataTask(with: req) { [weak self] data, response, error in
+                guard let self else {
+                    hotSession.finishTasksAndInvalidate()
+                    return
+                }
+                if let error {
+                    if attempt == 0 {
+                        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.8) {
+                            startDownload(attempt: 1)
+                        }
+                        return
+                    }
+                    let nsErr = error as NSError
+                    let hint = nsErr.code == NSURLErrorTimedOut
+                        ? "下载热更新包超时（当前网络直连 GitHub 较慢，可切换网络/代理后重试）"
+                        : "下载热更新包失败：\(error.localizedDescription)"
+                    finishFail(hint)
+                    return
+                }
+                if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
+                    if attempt == 0 && (http.statusCode >= 500 || http.statusCode == 408 || http.statusCode == 429) {
+                        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.8) {
+                            startDownload(attempt: 1)
+                        }
+                        return
+                    }
+                    finishFail("下载热更新包返回 HTTP \(http.statusCode)")
+                    return
+                }
+                guard let data, !data.isEmpty else {
+                    finishFail("下载的热更新包为空")
+                    return
+                }
+                hotSession.finishTasksAndInvalidate()
+
+                // Strict SHA256 verification before extracting anything
+                let digest = SHA256.hash(data: data)
+                let actualSha = digest.map { String(format: "%02x", $0) }.joined()
+                guard actualSha == cleanSha else {
+                    finishFail("SHA256 校验不匹配，已中止安装")
+                    return
+                }
+
+                // Ed25519 manifest signature over "version\nbuild\nsha256".
+                if !HOT_BUNDLE_PUBLIC_KEY_B64.isEmpty {
+                    let verified = HotUpdateVerifier.verifyManifestSignature(
+                        version: version,
+                        build: build,
+                        sha256: actualSha,
+                        signatureB64: signatureB64,
+                        publicKeysB64: [HOT_BUNDLE_PUBLIC_KEY_B64] + HotUpdateVerifier.bakedPublicKeysB64
+                    )
+                    guard verified else {
+                        finishFail("热更新包签名校验失败，已中止安装")
+                        return
+                    }
+                }
+
+                let fm = FileManager.default
+                let baseDir = self.userDataDirectoryURL()
+                let tmpTar = baseDir.appendingPathComponent("hot-bundle.tmp.tar.gz")
+                let stagingDir = baseDir.appendingPathComponent("hot-server.staging", isDirectory: true)
+                let liveDir = self.hotServerRootURL()
+                let backupDir = baseDir.appendingPathComponent("hot-server.bak", isDirectory: true)
+
+                do {
+                    try fm.createDirectory(at: baseDir, withIntermediateDirectories: true)
+                    try? fm.removeItem(at: tmpTar)
+                    try? fm.removeItem(at: stagingDir)
+                    try data.write(to: tmpTar, options: .atomic)
+                    try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+
+                    let tarProc = Process()
+                    tarProc.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+                    tarProc.arguments = ["-xzf", tmpTar.path, "-C", stagingDir.path]
+                    try tarProc.run()
+                    tarProc.waitUntilExit()
+                    try? fm.removeItem(at: tmpTar)
+
+                    guard tarProc.terminationStatus == 0 else {
+                        try? fm.removeItem(at: stagingDir)
+                        finishFail("解压热更新包失败 (tar exit \(tarProc.terminationStatus))")
+                        return
+                    }
+                    let entryCheck = stagingDir.appendingPathComponent("src/index.js")
+                    guard fm.fileExists(atPath: entryCheck.path) else {
+                        try? fm.removeItem(at: stagingDir)
+                        finishFail("热更新包缺少核心入口 src/index.js")
+                        return
+                    }
+
+                    self.ensureHotNodeModulesSymlink(at: stagingDir)
+                    let metaObj: [String: Any] = [
+                        "version": version,
+                        "build": build,
+                        "sha256": actualSha,
+                        "applied_at": ISO8601DateFormatter().string(from: Date()),
+                    ]
+                    let metaData = try JSONSerialization.data(withJSONObject: metaObj, options: [.prettyPrinted])
+                    try metaData.write(to: stagingDir.appendingPathComponent(".hot-meta.json"), options: .atomic)
+
+                    // Atomic swap: live -> bak, staging -> live
+                    try? fm.removeItem(at: backupDir)
+                    if fm.fileExists(atPath: liveDir.path) {
+                        try fm.moveItem(at: liveDir, to: backupDir)
+                    }
+                    try fm.moveItem(at: stagingDir, to: liveDir)
+                    try? fm.removeItem(at: backupDir)
+                } catch {
+                    try? fm.removeItem(at: tmpTar)
+                    try? fm.removeItem(at: stagingDir)
+                    finishFail("写入热更新目录失败：\(error.localizedDescription)")
+                    return
+                }
+
+                DispatchQueue.main.async {
+                    self.hotUpdateInProgress = false
+                    // Reply first so the centered result modal updates cleanly before restarting the server.
+                    reply([
+                        "ok": true,
+                        "applied": true,
+                        "version": version,
+                        "build": build,
+                        "message": "热更新已完成（v\(version) · \(build)），正在无感重载界面…",
+                    ])
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                        guard let self, !self.isTerminatingApp else { return }
+                        self.serverRestartAttempts = 0
+                        self.stopEmbeddedServer()
+                        self.startEmbeddedServer()
+                        self.pollUntilServerReady(attemptsRemaining: 50)
+                    }
+                }
+            }
+            task.resume()
+        }
+        startDownload(attempt: 0)
     }
 
     func appShortVersion() -> String {
@@ -319,6 +354,14 @@ extension AppDelegate {
             case .notDetermined: notifStatus = "notDetermined"
             @unknown default: notifStatus = "unknown"
             }
+            let activeHot = self.resolveActiveServerRoot()
+            var hotVersion = ""
+            if activeHot.isHot,
+               let metaData = try? Data(contentsOf: self.hotServerRootURL().appendingPathComponent(".hot-meta.json")),
+               let metaObj = try? JSONSerialization.jsonObject(with: metaData) as? [String: Any],
+               let hv = metaObj["version"] as? String {
+                hotVersion = hv
+            }
             let payload: [String: Any] = [
                 "ok": true,
                 "isNativeApp": true,
@@ -327,6 +370,8 @@ extension AppDelegate {
                 "launchAtLogin": self.isLaunchAtLoginEnabled(),
                 "serverMode": self.serverMode,
                 "appVersion": self.appShortVersion(),
+                "hotActive": activeHot.isHot,
+                "hotVersion": hotVersion,
                 "sparkleEnabled": self.isSparkleAvailable(),
                 "autoCheckUpdates": self.autoCheckUpdatesEnabled,
             ]
@@ -372,7 +417,7 @@ extension AppDelegate {
         comps?.query = nil
         guard let url = comps?.url else { return }
 
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 10.0)
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 25.0)
         req.httpMethod = "GET"
         URLSession.shared.dataTask(with: req) { [weak self] data, _, error in
             guard let self else { return }
@@ -389,6 +434,7 @@ extension AppDelegate {
             }
             if !reqId.isEmpty {
                 self.sendNativeBridgeResult(callbackName: "__onNativeUpdateCheckResult", reqId: reqId, payload: result)
+                return
             }
             let hasUpdate = (result["has_update"] as? Bool) ?? false
             let msg = (result["message"] as? String) ?? "检查更新完成"

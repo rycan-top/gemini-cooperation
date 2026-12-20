@@ -1010,7 +1010,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     const trusted = nativeRes?.trusted !== false;
     const axBanner = document.getElementById("axWarningBanner");
     if (axBanner) {
-      axBanner.style.display = (window.webkit?.messageHandlers?.checkGeminiBusy && !trusted) ? "flex" : "none";
+      const showWarn = Boolean(window.webkit?.messageHandlers?.checkGeminiBusy && !trusted);
+      axBanner.style.display = showWarn ? "flex" : "none";
+      if (showWarn) window.__startAxPermissionWatch?.();
     }
 
     const sessionKey = String(nativeRes?.session_key || "").trim();

@@ -17,13 +17,13 @@ import {
 } from "../src/harness.js";
 
 // dev-coding allowlist: core coding loop present, heavy modules absent
-for (const name of ["edit_file", "write_file", "read_file", "batch_read_files", "search_files", "find_symbol_refs", "apply_patch", "run_shell", "get_active_workspace", "project_tree", "file_outline", "get_git_review_summary", "read_handoff", "write_handoff", "diagnose_changes"]) {
+for (const name of ["edit_file", "write_file", "read_file", "batch_read_files", "search_files", "find_symbol_refs", "apply_patch", "run_shell", "run_pipeline", "get_active_workspace", "project_tree", "file_outline", "get_git_review_summary", "read_handoff", "write_handoff", "diagnose_changes"]) {
   assert.ok(DEV_CODING_TOOLS.has(name), `dev-coding should include ${name}`);
 }
 for (const name of ["take_screenshot", "queue_add", "open_terminal_session", "set_clipboard"]) {
   assert.ok(!DEV_CODING_TOOLS.has(name), `dev-coding should exclude ${name}`);
 }
-assert.equal(DEV_CODING_TOOLS.size, 20, "lean coding tier is 20 core tools");
+assert.equal(DEV_CODING_TOOLS.size, 21, "lean coding tier is 21 core tools");
 
 // guardrails: sensitive files blocked, .env.example allowed
 assert.ok(checkGuardrails("read_file", { path: "/proj/.env" }));

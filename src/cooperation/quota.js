@@ -2371,27 +2371,26 @@ async function fetchRawFromEmbeddedFleetCli() {
 
 async function probeFreshRawTelemetry() {
   const secretsRaw = readFleetSecretsRawMap();
-  const dsRefreshPromise = readDeepSeekCredentials().apiKey
-    ? refreshDeepSeekBalanceLive().catch(() => null)
-    : Promise.resolve(null);
-  const aiStudioPromise = resolveAiStudioApiKey(secretsRaw).apiKey
-    ? probeAiStudioLive({ secretsMap: secretsRaw, force: false }).catch(() => null)
-    : Promise.resolve(null);
-  const auxPromises = Promise.all([dsRefreshPromise, aiStudioPromise]);
+  // Fire external network probes (DeepSeek / AI Studio) in the background so local quota first-paint is never blocked by WAN latency.
+  if (readDeepSeekCredentials().apiKey) {
+    void refreshDeepSeekBalanceLive().catch(() => null);
+  }
+  if (resolveAiStudioApiKey(secretsRaw).apiKey) {
+    void probeAiStudioLive({ secretsMap: secretsRaw, force: false }).catch(() => null);
+  }
 
   const customUrl = String(process.env.MAC_MCP_QUOTA_URL || "").trim();
   if (customUrl) {
-    const [fromUrl] = await Promise.all([fetchRawFromCustomQuotaUrl(customUrl), auxPromises]);
+    const fromUrl = await fetchRawFromCustomQuotaUrl(customUrl);
     if (fromUrl) return fromUrl;
   }
 
-  const [fromCli] = await Promise.all([fetchRawFromEmbeddedFleetCli(), auxPromises]);
+  const fromCli = await fetchRawFromEmbeddedFleetCli();
   if (fromCli) return fromCli;
 
-  const [fromNativeAgy] = await Promise.all([probeAntigravityNativeTelemetry().catch(() => null), auxPromises]);
+  const fromNativeAgy = await probeAntigravityNativeTelemetry().catch(() => null);
   if (fromNativeAgy) return fromNativeAgy;
 
-  await auxPromises;
   return { rawData: {}, source: "none", fetchedAt: new Date().toISOString() };
 }
 

@@ -1,5 +1,5 @@
 // Cooperation Panel body markup (extracted from web_html.js, P1-2).
-import { getCurrentAppVersion } from "./updater.js";
+import { getCurrentAppVersion, getHotUpdateRuntimeInfo } from "./updater.js";
 
 export function renderCooperationBody() {
   return `<body>
@@ -45,12 +45,12 @@ export function renderCooperationBody() {
 <div id="pinApprovalBanner" class="pin-approval-banner" style="display:none;" role="alert"></div>
 
 <main>
-  <!-- TAB 0 (DEFAULT): QUOTA & GOOGLE AI PRO ENTITLEMENTS -->
+  <!-- TAB 0 (DEFAULT): QUOTA & GOOGLE ECOSYSTEM ENTITLEMENTS -->
   <section id="view-quota" class="view active">
     <div id="quotaDashboardRoot" class="quota-dashboard">
-      <div class="empty">正在读取本机实时额度与 Pro 权益…</div>
+      <div class="empty">正在加载额度总览…</div>
     </div>
-    <div id="providersRoot" style="margin-top:12px;"></div>
+    <div id="providersRoot" style="margin-top:12px;display:none;"></div>
   </section>
 
   <!-- TAB 0.5: AI HOT NEWS, OFFICIAL GOOGLE RELEASES & HOT METRICS -->
@@ -315,25 +315,13 @@ flowchart LR
       <div class="settings-advanced-body" style="padding:8px 10px 10px;">
         <div class="mcp-group">
           <details class="settings-advanced-details mcp-fold" id="mcpFoldToolsAbility">
-            <summary class="settings-advanced-summary"><span class="mcp-row-title">工具与能力</span><span id="toolProfileSummaryMeta" class="card-meta mcp-row-meta">编程模式 · 工具数加载中</span><span id="mcpCatalogCountMeta" class="card-meta mcp-row-meta"></span></summary>
-            <div class="settings-advanced-body" style="padding:4px 14px 12px;">
-              <div class="settings-row">
-                <div class="settings-row-info">
-                  <div class="settings-row-label">工具档位</div>
-                  <div class="settings-row-desc">什么时候用：模型能看到多少工具，平时不用管，模型自己选；想临时限制或放开时才手动覆盖。三档：编程模式（默认精简省额度）/ 操作电脑 / 全部工具。切换后 Gemini 若未刷新工具列表，开新会话或重连 MCP 即可。</div>
-                </div>
-                <div class="settings-row-actions">
-                  <div class="profile-dropdown" id="toolProfileDropdown">
-                    <button id="btnToolProfile" class="btn profile-dropdown-btn" type="button" aria-haspopup="listbox" aria-expanded="false">
-                      <span id="toolProfileBtnLabel">编程模式 · 20 个工具</span>
-                      <span class="profile-dropdown-caret" aria-hidden="true">▾</span>
-                    </button>
-                    <div id="toolProfileMenu" class="profile-dropdown-menu" role="listbox" aria-label="工具档位" hidden></div>
-                  </div>
-                </div>
+            <summary class="settings-advanced-summary"><span class="mcp-row-title">工具与能力</span><span id="toolProfileSummaryMeta" class="card-meta mcp-row-meta">模型按需选组 · 工具加载中</span><span id="mcpCatalogCountMeta" class="card-meta mcp-row-meta"></span></summary>
+            <div class="settings-advanced-body" style="padding:8px 14px 12px;">
+              <div class="mcp-groups-overview">
+                <div class="card-meta" style="margin-bottom:8px;">内置场景分组由模型在调用时通过 <code>switch_tool_profile</code> 按任务自动按需选择，无需手动切换；下方展示全部已注册工具。</div>
+                <div id="mcpScenarioGroupsRoot" class="mcp-scenario-groups"></div>
               </div>
-              <div class="mcp-subsection-title">工具分类目录</div>
-              <div class="card-meta" style="margin-bottom:8px;">什么时候用：想确认 AI 工具到底能调用哪些能力时翻一翻，日常不用打开。</div>
+              <div class="mcp-subsection-title">全部工具目录</div>
               <div id="mcpToolCatalogRoot"><div class="card-meta">正在读取已注册 MCP 工具分类…</div></div>
             </div>
           </details>
@@ -837,7 +825,12 @@ flowchart LR
   <div class="settings-section-title">高级与更新</div>
   <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;padding-right:4px;">
     <span>应用更新与引导</span>
-    <span id="appVersionBadge" class="tag-quiet">已安装 v${getCurrentAppVersion()}</span>
+    <span id="appVersionBadge" class="tag-quiet">${(() => {
+      const rt = getHotUpdateRuntimeInfo();
+      return rt.hot_active && rt.current_version && rt.shell_version && rt.current_version !== rt.shell_version
+        ? `壳 v${rt.shell_version} · 热更 v${rt.current_version}`
+        : `已安装 v${getCurrentAppVersion()}`;
+    })()}</span>
   </div>
   <div class="settings-group">
     <div class="settings-row">
@@ -1236,6 +1229,25 @@ flowchart LR
   <svg class="refresh-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
   <span class="btn-label">立即刷新</span>
 </button>
+
+<!-- CENTERED UPDATE / HOT-UPDATE RESULT MODAL (TOP LAYER, ABOVE SETTINGS DRAWER) -->
+<dialog id="updateResultDialog" class="update-result-dialog" aria-labelledby="updateResultTitle">
+  <div class="update-result-head">
+    <span id="updateResultBadge" class="news-badge ok">检查更新</span>
+    <h3 id="updateResultTitle" class="update-result-title">更新结果</h3>
+    <button type="button" id="btnCloseUpdateResultTop" class="btn xs" aria-label="关闭弹窗">✕</button>
+  </div>
+  <div class="update-result-body">
+    <div id="updateResultMsg" class="update-result-msg">正在检查更新…</div>
+    <div id="updateResultMeta" class="update-result-meta" style="display:none;"></div>
+    <pre id="updateResultNotes" class="update-result-notes" style="display:none;"></pre>
+  </div>
+  <div class="update-result-foot">
+    <button type="button" id="btnUpdateResultRetry" class="btn xs" style="display:none;">重试</button>
+    <button type="button" id="btnUpdateResultAction" class="btn xs primary" style="display:none;">前往下载 ↗</button>
+    <button type="button" id="btnCloseUpdateResult" class="btn xs primary">知道了</button>
+  </div>
+</dialog>
 
 <div id="toast"></div>
 `;

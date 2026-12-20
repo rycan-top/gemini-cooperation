@@ -937,6 +937,8 @@
   function renderToolCatalog() {
     const root = document.getElementById("mcpToolCatalogRoot");
     const countEl = document.getElementById("mcpCatalogCountMeta");
+    const summaryEl = document.getElementById("toolProfileSummaryMeta");
+    const groupsRoot = document.getElementById("mcpScenarioGroupsRoot");
     if (!root) return;
     if (!toolCatalogState) {
       root.innerHTML = '<div class="card-meta">正在读取工具分类…</div>';
@@ -947,8 +949,26 @@
     const roCount = Number(toolCatalogState.read_only_count || 0);
     const rwCount = Number(toolCatalogState.write_count || 0);
     const categories = Array.isArray(toolCatalogState.categories) ? toolCatalogState.categories : [];
+    const profiles = Array.isArray(toolCatalogState.profiles) ? toolCatalogState.profiles : [];
+    if (summaryEl) {
+      summaryEl.textContent = "共 " + total + " 个工具 · " + (profiles.length || 6) + " 个场景分组（模型按需选）";
+    }
     if (countEl) {
       countEl.textContent = categories.length + " 个分类";
+    }
+    if (groupsRoot && profiles.length) {
+      groupsRoot.innerHTML = profiles
+        .map((p) => (
+          '<div class="mcp-scenario-chip">' +
+            '<div class="mcp-scenario-chip-head">' +
+              '<span class="mcp-scenario-chip-name">' + esc(p.label) + '</span>' +
+              '<code class="mcp-scenario-chip-id">' + esc(p.value) + '</code>' +
+              '<span class="mcp-cat-count">' + Number(p.tool_count || 0) + '</span>' +
+            '</div>' +
+            '<div class="mcp-scenario-chip-desc">' + esc(p.desc || "") + '</div>' +
+          '</div>'
+        ))
+        .join("");
     }
 
     const q = catalogSearchQuery.trim().toLowerCase();
@@ -1028,17 +1048,12 @@
     });
   }
 
-  async function refreshToolCatalog(profileOverride = "") {
+  async function refreshToolCatalog() {
     try {
-      const qs = profileOverride ? ("?profile=" + encodeURIComponent(profileOverride)) : "";
-      toolCatalogState = await api("/api/cooperation/tools/catalog" + qs);
+      toolCatalogState = await api("/api/cooperation/tools/catalog");
       renderToolCatalog();
     } catch {}
   }
-
-  window.addEventListener("cooperation:tool-profile-changed", (e) => {
-    refreshToolCatalog(e?.detail?.profile || "");
-  });
 
   // ===== 6. IN-APP AUDIT MODAL (NO EXTERNAL LINK JUMP) =====
   function renderAuditModalControl() {

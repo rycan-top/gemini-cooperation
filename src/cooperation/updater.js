@@ -104,7 +104,7 @@ export function parseAppcastXml(xml) {
   };
 }
 
-async function fetchWithTimeout(url, opts = {}, timeoutMs = 6000) {
+async function fetchWithTimeout(url, opts = {}, timeoutMs = 15000) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -119,6 +119,24 @@ async function fetchWithTimeout(url, opts = {}, timeoutMs = 6000) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function fetchWithRetry(url, opts = {}, timeoutMs = 15000, retries = 1) {
+  let lastErr = null;
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    try {
+      const res = await fetchWithTimeout(url, opts, timeoutMs);
+      if (res.ok || (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429)) {
+        return res;
+      }
+      if (attempt === retries) return res;
+    } catch (err) {
+      lastErr = err;
+      if (attempt === retries) throw err;
+    }
+    await new Promise((r) => setTimeout(r, 600));
+  }
+  throw lastErr || new Error("网络请求失败");
 }
 
 /** @param {{ repo?: string, appcastUrl?: string, currentVersion?: string }} [options] @returns {Promise<Record<string, any>>} */
@@ -138,9 +156,9 @@ export async function checkForUpdates({
   let notPublishedYet = false;
 
   try {
-    const res = await fetchWithTimeout(effectiveAppcastUrl, {
+    const res = await fetchWithRetry(effectiveAppcastUrl, {
       headers: { Accept: "application/rss+xml, application/xml, text/xml, */*" },
-    });
+    }, 12000, 1);
     if (res.ok) {
       const xml = await res.text();
       latest = parseAppcastXml(xml);
@@ -156,9 +174,9 @@ export async function checkForUpdates({
   // 2. Fallback to GitHub Releases REST API
   if (!latest) {
     try {
-      const apiRes = await fetchWithTimeout(`https://api.github.com/repos/${repo}/releases/latest`, {
+      const apiRes = await fetchWithRetry(`https://api.github.com/repos/${repo}/releases/latest`, {
         headers: { Accept: "application/vnd.github+json" },
-      });
+      }, 12000, 1);
       if (apiRes.ok) {
         const data = await apiRes.json();
         const tagVer = String(data?.tag_name || data?.name || "").replace(/^v/i, "").trim();
@@ -206,7 +224,16 @@ export async function checkForUpdates({
     };
   }
 
-  const hasUpdate = compareSemver(latest.version, currentVersion) > 0;
+  const runtime = getHotUpdateRuntimeInfo();
+  const shellVersion = runtime.shell_version || currentVersion;
+  const hotActive = runtime.hot_active;
+  const runningNewerMissing = compareSemver(latest.version, currentVersion) > 0;
+  const shellBehind = compareSemver(latest.version, shellVersion) > 0;
+  // If hot-update already brought running JS/UI to latest.version while the native .app shell
+  // is still on an older minor/patch version, do not pretend the user hasn't updated yet:
+  // mark as `hot_synced_shell_behind` so UI clearly explains it instead of confusingly re-updating.
+  const hotAlreadyAtLatest = hotActive && !runningNewerMissing && shellBehind;
+  const hasUpdate = runningNewerMissing;
   // Release assets are macOS .dmg installers; on Windows/Linux the update
   // route is `git pull` + restart, so never hand out a .dmg download URL.
   const dmgOnly = process.platform !== "darwin";
@@ -214,14 +241,25 @@ export async function checkForUpdates({
     ok: true,
     platform: process.platform,
     current_version: currentVersion,
+    shell_version: shellVersion,
+    hot_active: hotActive,
+    hot_build: runtime.hot_build,
     latest_version: latest.version,
     has_update: hasUpdate,
-    status: hasUpdate ? "update_available" : "up_to_date",
+    shell_behind: shellBehind,
+    hot_already_at_latest: hotAlreadyAtLatest,
+    status: hasUpdate
+      ? "update_available"
+      : hotAlreadyAtLatest
+        ? "hot_synced_shell_behind"
+        : "up_to_date",
     message: hasUpdate
       ? dmgOnly
         ? `发现新版本 v${latest.version}（当前 v${currentVersion}）；Windows/Linux 请 git pull 后重启（.dmg 仅适用于 macOS）`
-        : `发现新版本 v${latest.version}（当前 v${currentVersion}）`
-      : `热更新已是最新（v${currentVersion}）`,
+        : `发现新版本 v${latest.version}（当前安装包 v${shellVersion}${hotActive && currentVersion !== shellVersion ? `，已热更至 v${currentVersion}` : ""}）`
+      : hotAlreadyAtLatest
+        ? `核心功能已通过热更新升级至最新 v${currentVersion}（原生壳为 v${shellVersion}，无需重复更新；如需同步升级原生壳可按需下载 v${latest.version} 安装包）`
+        : `当前已是最新版本（v${currentVersion}）`,
     ...(dmgOnly && hasUpdate
       ? { unsupported: true, code: "UNSUPPORTED_PLATFORM", feature: "dmg-update" }
       : {}),
@@ -272,7 +310,7 @@ export async function checkForHotUpdate({ manifestUrl, repo } = {}) {
   const checkedAt = new Date().toISOString();
 
   try {
-    const res = await fetchWithTimeout(effectiveManifestUrl, {}, 6000);
+    const res = await fetchWithRetry(effectiveManifestUrl, {}, 15000, 1);
     if (!res.ok) {
       return {
         ok: true,

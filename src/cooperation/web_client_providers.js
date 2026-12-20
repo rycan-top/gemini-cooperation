@@ -5,6 +5,9 @@ export const CLIENT_SCRIPT_PART = `
   let provCfg = null, provSnap = null, provManageOpen = false, provAddAcctOpen = false, provKeyEditOpen = false;
   let provNewAdapterVal = "manual";
   let provMuseAutoSynced = false;
+  let provAutoRefreshing = false;
+  let provLastRefreshAt = 0;
+  const PROV_AUTO_REFRESH_MS = 60000;
   const provSnapCache = Object.create(null);
   const provMuseWaiters = new Map();
   window.__onNativeMuseQuotaResult = (reqId, payload) => {
@@ -51,13 +54,56 @@ export const CLIENT_SCRIPT_PART = `
     if (remPct <= 35) return "var(--warn,#b56700)";
     return "var(--ok,#1f7a53)";
   }
+  function provFormatLocalHm(iso) {
+    const t = Date.parse(iso);
+    if (!Number.isFinite(t)) return "";
+    try {
+      return new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+    } catch {
+      return String(iso || "").slice(11, 16);
+    }
+  }
+  function provSaveLocalCache() {
+    try {
+      localStorage.setItem("gc_providers_cache_v1", JSON.stringify({ cfg: provCfg, snapCache: provSnapCache }));
+    } catch {}
+  }
+  function provHydrateLocalCache() {
+    try {
+      const raw = localStorage.getItem("gc_providers_cache_v1");
+      if (!raw) return false;
+      const parsed = JSON.parse(raw);
+      if (parsed?.cfg && Array.isArray(parsed.cfg.providers)) {
+        provCfg = parsed.cfg;
+        if (parsed.snapCache && typeof parsed.snapCache === "object") {
+          Object.assign(provSnapCache, parsed.snapCache);
+        }
+        const p = provActive();
+        const acct = p && (p.accounts.find(a => a.id === p.activeAccountId) || p.accounts[0]);
+        provSnap = provSnapCache[provCacheKey(p, acct)] || null;
+        return true;
+      }
+    } catch {}
+    return false;
+  }
   async function provLoad(attempt = 0) {
     const root = provRoot(); if (!root) return;
-    root.innerHTML = '<div class="card" style="display:block;padding:10px 12px;margin-bottom:10px;"><b>其他模型额度</b> <span class="card-meta">正在加载…</span></div>';
-    try { const r = await api("/api/cooperation/providers"); provCfg = r.config; }
+    const hadWarmCache = attempt === 0 && provHydrateLocalCache();
+    if (hadWarmCache) {
+      provRender();
+    } else if (attempt === 0) {
+      root.innerHTML = '<div class="card" style="display:block;padding:10px 12px;margin-bottom:10px;"><b>其他模型额度</b> <span class="card-meta">正在加载…</span></div>';
+    }
+    try {
+      const r = await api("/api/cooperation/providers");
+      provCfg = r.config;
+      provSaveLocalCache();
+    }
     catch (err) {
       if (attempt < 5) { setTimeout(() => provLoad(attempt + 1), 1000 * (attempt + 1)); return; }
-      root.innerHTML = '<div class="card" style="display:block;padding:10px 12px;margin-bottom:10px;"><b>其他模型额度</b> <span class="card-meta">加载失败' + (err?.message ? "（" + esc(err.message) + "）" : "") + '</span> <button type="button" class="btn xs" onclick="location.reload()">重新加载</button></div>';
+      if (!hadWarmCache) {
+        root.innerHTML = '<div class="card" style="display:block;padding:10px 12px;margin-bottom:10px;"><b>其他模型额度</b> <span class="card-meta">加载失败' + (err?.message ? "（" + esc(err.message) + "）" : "") + '</span> <button type="button" class="btn xs" onclick="location.reload()">重新加载</button></div>';
+      }
       return;
     }
     provRender(); provFetch();
@@ -88,7 +134,7 @@ export const CLIENT_SCRIPT_PART = `
   async function provSave() {
     const payload = { version: provCfg.version || 1, activeProviderId: provCfg.activeProviderId, providers: provCfg.providers };
     const r = await api("/api/cooperation/providers/config", { method: "POST", body: JSON.stringify({ config: payload }) });
-    provCfg = r.config; provRender();
+    provCfg = r.config; provSaveLocalCache(); provRender();
   }
   async function provFetch() {
     const p = provActive(); if (!p) return;
@@ -101,10 +147,66 @@ export const CLIENT_SCRIPT_PART = `
       const curP = provActive();
       const curA = curP && (curP.accounts.find(a => a.id === curP.activeAccountId) || curP.accounts[0]);
       if (provCacheKey(curP, curA) === key) provSnap = r.snapshot;
+      provLastRefreshAt = Date.now();
+      provSaveLocalCache();
     } catch {
       if (!provSnapCache[key]) provSnap = null;
     }
     provRender();
+  }
+  function provIsUserEditing() {
+    if (provManageOpen || provAddAcctOpen || provKeyEditOpen) return true;
+    const root = provRoot();
+    const el = document.activeElement;
+    return Boolean(root && el && root.contains(el) && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+  }
+  async function provAutoRefreshAll() {
+    if (!provCfg || provAutoRefreshing) return;
+    const enabled = provExternalProviders().filter(x => x.enabled);
+    if (!enabled.length) return;
+    provAutoRefreshing = true;
+    try {
+      const museProv = enabled.find(x => x.id === "muse" || x.adapter === "muse_app");
+      if (museProv && window.webkit?.messageHandlers?.syncMuseAppQuota) {
+        const museAcct = museProv.accounts.find(a => a.id === museProv.activeAccountId) || museProv.accounts[0];
+        if (museAcct) {
+          await callNativeSyncMuseQuota(museAcct.id, true).catch(() => {});
+        }
+      }
+      // Pull latest providers config so passive Muse AX syncs or external calibrations reflect immediately
+      try {
+        const fresh = await api("/api/cooperation/providers");
+        if (fresh?.config) {
+          const curActiveId = provCfg.activeProviderId;
+          provCfg = fresh.config;
+          if (curActiveId && provCfg.providers?.some(x => x.id === curActiveId)) {
+            provCfg.activeProviderId = curActiveId;
+          }
+        }
+      } catch {}
+      const targets = provExternalProviders().filter(x => x.enabled);
+      await Promise.all(targets.map(async (tp) => {
+        const ta = tp.accounts.find(a => a.id === tp.activeAccountId) || tp.accounts[0];
+        if (!ta) return;
+        const k = provCacheKey(tp, ta);
+        try {
+          const r = await api("/api/cooperation/providers/quota", {
+            method: "POST",
+            body: JSON.stringify({ providerId: tp.id, accountId: ta.id }),
+          });
+          if (k && r?.snapshot) provSnapCache[k] = r.snapshot;
+        } catch {}
+      }));
+      const curP = provActive();
+      const curA = curP && (curP.accounts.find(a => a.id === curP.activeAccountId) || curP.accounts[0]);
+      const curKey = provCacheKey(curP, curA);
+      if (curKey && provSnapCache[curKey]) provSnap = provSnapCache[curKey];
+      provLastRefreshAt = Date.now();
+      provSaveLocalCache();
+      if (!provIsUserEditing()) provRender();
+    } finally {
+      provAutoRefreshing = false;
+    }
   }
   function provRender() {
     const root = provRoot(); if (!root || !provCfg) return;
@@ -166,7 +268,7 @@ export const CLIENT_SCRIPT_PART = `
           '<span class="tag-quiet" title="每账号独立存放，不与 Gemini 共用凭证">' + esc(vaultLabel) + "</span>" +
           (p.adapter === "balance_api" && acct.hasKey ? '<button type="button" class="btn xs" id="provToggleKeyEditBtn">' + (provKeyEditOpen ? "收起 Key" : "更换 Key") + "</button>" : "") +
           (isMuse && hasNativeMuseBridge ? '<button type="button" class="btn xs primary" id="provMuseSyncBtn" style="margin-left:auto;" title="手动读取一次 Muse 设置里的最新用量（平时后台仅无感静默监听，绝不弹出 Muse）">手动同步 Muse</button>' : '<button type="button" class="btn xs" id="provRefreshBtn" style="margin-left:auto;">刷新</button>') +
-          (snap ? '<span class="card-meta" style="font-variant-numeric:tabular-nums;">更新 ' + esc(String(snap.updatedAt || "").slice(11, 16)) + "</span>" : "") + "</div>";
+          (snap ? '<span class="card-meta" style="font-variant-numeric:tabular-nums;">更新 ' + esc(provFormatLocalHm(snap.updatedAt)) + "</span>" : "") + "</div>";
         if (provAddAcctOpen) {
           html += '<div class="card" style="padding:8px 10px;margin-bottom:8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">' +
             '<input id="provNewAcctLabel" type="text" placeholder="账号名称（如 订阅号 / 工作号）" style="flex:1;min-width:130px;">' +
@@ -466,4 +568,20 @@ export const CLIENT_SCRIPT_PART = `
     };
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", provLoad); else provLoad();
+  // Auto-refresh all enabled external providers every 60s while Quota tab is visible (silent, never steals focus)
+  setInterval(() => {
+    if (!document.hidden && document.getElementById("view-quota")?.classList.contains("active")) {
+      provAutoRefreshAll();
+    }
+  }, PROV_AUTO_REFRESH_MS);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && document.getElementById("view-quota")?.classList.contains("active") && (Date.now() - provLastRefreshAt) >= PROV_AUTO_REFRESH_MS) {
+      provAutoRefreshAll();
+    }
+  });
+  document.querySelector('.tab-btn[data-tab="quota"]')?.addEventListener("click", () => {
+    if ((Date.now() - provLastRefreshAt) >= PROV_AUTO_REFRESH_MS) {
+      provAutoRefreshAll();
+    }
+  });
 `;

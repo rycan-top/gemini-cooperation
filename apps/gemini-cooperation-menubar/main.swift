@@ -37,6 +37,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     var launchAtLoginMenuItem: NSMenuItem!
     var autoCheckUpdatesEnabled = true
     var appDidBecomeActiveObserver: NSObjectProtocol?
+    var panelDidBecomeKeyObserver: NSObjectProtocol?
+    var axApiDistributedObserver: NSObjectProtocol?
+    var axGrantPollTimer: Timer?
+    var axGrantPollRemaining: Int = 0
+    var lastKnownAxTrusted: Bool = AXIsProcessTrusted()
     #if SPARKLE_ENABLED
     var sparkleUpdaterController: SPUStandardUpdaterController?
     #endif
@@ -190,6 +195,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         ) { [weak self] _ in
             self?.pushPermissionsStatusToWeb(reqId: "")
         }
+        panelDidBecomeKeyObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification,
+            object: panel,
+            queue: .main
+        ) { [weak self] _ in
+            self?.pushPermissionsStatusToWeb(reqId: "")
+        }
+        axApiDistributedObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("com.apple.accessibility.api"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            // macOS updates TCC state slightly asynchronously after the notification fires.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                guard let self else { return }
+                self.lastKnownAxTrusted = AXIsProcessTrusted()
+                if self.lastKnownAxTrusted {
+                    self.stopAxGrantWatchTimer()
+                }
+                self.pushPermissionsStatusToWeb(reqId: "")
+            }
+        }
+        if !AXIsProcessTrusted() {
+            startAxGrantWatchTimer(durationSeconds: 120)
+        }
         bootstrapServerAndLoadUI()
         if !CommandLine.arguments.contains("--background") {
             showPanel()
@@ -205,6 +235,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             NotificationCenter.default.removeObserver(obs)
             appDidBecomeActiveObserver = nil
         }
+        if let obs = panelDidBecomeKeyObserver {
+            NotificationCenter.default.removeObserver(obs)
+            panelDidBecomeKeyObserver = nil
+        }
+        if let obs = axApiDistributedObserver {
+            DistributedNotificationCenter.default().removeObserver(obs)
+            axApiDistributedObserver = nil
+        }
+        stopAxGrantWatchTimer()
         retryLoadTimer?.invalidate()
         monitorTimer?.invalidate()
         quotaPassiveTimer?.invalidate()

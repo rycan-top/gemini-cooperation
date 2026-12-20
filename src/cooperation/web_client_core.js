@@ -78,6 +78,8 @@ export const CLIENT_SCRIPT_PART = `(() => {
     btnOpenAx.onclick = () => {
       if (window.webkit?.messageHandlers?.openAccessibilitySettings) {
         window.webkit.messageHandlers.openAccessibilitySettings.postMessage({});
+        window.__startAxPermissionWatch?.();
+        toast("已打开系统设置 → 辅助功能，开启后将自动关闭提醒");
       } else {
         toast("请在系统设置 → 隐私与安全性 → 辅助功能中勾选 Gemini Cooperation");
       }

@@ -12,23 +12,26 @@ import {
   writeToolProfileToEnvFile,
 } from "../src/tool_profile.js";
 
-// three tiers; default + fallback: unset/invalid -> coding, never silently all
+// six scenario groups; default + fallback: unset/invalid -> coding, never silently all
 assert.equal(DEFAULT_TOOL_PROFILE, "coding");
 assert.equal(resolveToolProfile(undefined), "coding");
 assert.equal(resolveToolProfile(""), "coding");
 assert.equal(resolveToolProfile("bogus"), "coding");
 assert.equal(resolveToolProfile("ALL"), "all");
 assert.equal(resolveToolProfile(" desktop "), "desktop");
-for (const p of ["coding", "desktop", "all"]) {
+for (const p of ["coding", "desktop", "terminal", "antigravity", "cooperation", "all"]) {
   assert.equal(resolveToolProfile(p), p);
 }
-// legacy five-tier values map onto the three tiers (existing .env keeps working)
+// legacy values map onto scenario groups (existing .env keeps working)
 assert.equal(resolveToolProfile("dev-coding"), "coding");
 assert.equal(resolveToolProfile("minimal"), "coding");
 assert.equal(resolveToolProfile("full"), "all");
 assert.equal(resolveToolProfile("dev"), "all");
-assert.equal(resolveToolProfile("cooperation"), "all");
-assert.deepEqual(TOOL_PROFILE_OPTIONS.map((o) => o.value), ["coding", "desktop", "all"]);
+assert.equal(resolveToolProfile("cooperation"), "cooperation");
+assert.deepEqual(
+  TOOL_PROFILE_OPTIONS.map((o) => o.value),
+  ["coding", "desktop", "terminal", "antigravity", "cooperation", "all"],
+);
 
 // .env update: existing active line replaced in place, others preserved
 let out = updateEnvContentProfile("A=1\nMAC_MCP_TOOL_PROFILE=full\nB=2\n", "coding");
@@ -78,33 +81,25 @@ for (const opt of TOOL_PROFILE_OPTIONS) {
   assert.equal(catalog.total, opt.tool_count, `${opt.value} tool_count drift: catalog=${catalog.total} option=${opt.tool_count}`);
   assert.equal(catalog.profile, opt.value);
 }
-// unset env -> coding catalog (20)
+// unset env -> coding catalog (21)
 delete process.env.MAC_MCP_TOOL_PROFILE;
 assert.equal(getMcpToolCatalog().profile, "coding");
-assert.equal(getMcpToolCatalog().total, 20);
+assert.equal(getMcpToolCatalog().total, 21);
 if (prev === undefined) delete process.env.MAC_MCP_TOOL_PROFILE;
 else process.env.MAC_MCP_TOOL_PROFILE = prev;
 
 
-// HUD dropdown regression guard: the menu must be portaled to <body>.
-// .mcp-fold has backdrop-filter (containing block for fixed descendants) +
-// overflow:hidden, so a fixed menu left inside the fold opens invisibly
-// (user-reported "click does nothing" after the move to the MCP tab).
+// HUD 工具与能力 regression guard: no manual profile switcher dropdown;
+// displays scenario group overview + full tool catalog read-only.
 const { renderCooperationHtml } = await import("../src/cooperation/web_html.js");
 const hudHtml = renderCooperationHtml("test-token");
-assert.equal((hudHtml.match(/id="btnToolProfile"/g) || []).length, 1, "exactly one profile button");
-assert.equal((hudHtml.match(/id="toolProfileMenu"/g) || []).length, 1, "exactly one profile menu");
+assert.equal((hudHtml.match(/id="btnToolProfile"/g) || []).length, 0, "manual profile dropdown button must be removed");
+assert.equal((hudHtml.match(/id="toolProfileMenu"/g) || []).length, 0, "manual profile dropdown menu must be removed");
 const mcpViewAt = hudHtml.indexOf('id="view-mcp"');
-const profileBtnAt = hudHtml.indexOf('id="btnToolProfile"');
+const groupsAt = hudHtml.indexOf('id="mcpScenarioGroupsRoot"');
 const catalogAt = hudHtml.indexOf('id="mcpToolCatalogRoot"');
-assert.ok(mcpViewAt !== -1 && profileBtnAt > mcpViewAt && profileBtnAt < catalogAt,
-  "profile dropdown lives in merged 工具与能力 section above the tool catalog");
-assert.ok(hudHtml.includes("document.body.appendChild(toolProfileMenuEl)"),
-  "profile menu is portaled to body so backdrop-filter/overflow ancestors cannot clip it");
-assert.ok(hudHtml.includes('closest?.("#toolProfileMenu")'),
-  "outside-click close check accounts for the portaled menu");
-assert.ok(hudHtml.includes('getElementById("btnToolProfile")?.addEventListener("click"'),
-  "profile button click handler is bound");
+assert.ok(mcpViewAt !== -1 && groupsAt > mcpViewAt && groupsAt < catalogAt,
+  "scenario group overview lives in 工具与能力 section above the full tool catalog");
 assert.ok(!hudHtml.includes('id="btnToggleAllMcpFolds"'),
   "MCP tab must not include the removed toggle-all folds button");
 assert.ok(!/<details[^>]*class="[^"]*mcp-fold[^"]*"[^>]*\bopen\b/.test(hudHtml),
@@ -124,8 +119,9 @@ assert.ok(!/<details[^>]*class="[^"]*mcp-fold[^"]*"[^>]*\bopen\b/.test(hudHtml),
     const server = createMacMcpServer();
     const reg = server._registeredTools;
     const enabledNames = () => Object.entries(reg).filter(([, t]) => t.enabled).map(([n]) => n);
-    assert.equal(enabledNames().length, 20);
+    assert.equal(enabledNames().length, 21);
     assert.ok(enabledNames().includes("switch_tool_profile"));
+    assert.ok(enabledNames().includes("run_pipeline"));
     assert.ok(!enabledNames().includes("take_screenshot"));
 
     const handler = reg.switch_tool_profile.handler;
@@ -136,11 +132,29 @@ assert.ok(!/<details[^>]*class="[^"]*mcp-fold[^"]*"[^>]*\bopen\b/.test(hudHtml),
     assert.equal(payload.previous, "coding");
     assert.equal(payload.changed, true);
     assert.equal(payload.persisted, false, "model self-switch defaults to session-only (does not overwrite .env)");
-    assert.equal(enabledNames().length, 21);
+    assert.equal(enabledNames().length, 15);
     assert.ok(enabledNames().includes("take_screenshot"));
-    assert.ok(!enabledNames().includes("edit_file"), "desktop tier has no coding tools");
+    assert.ok(!enabledNames().includes("edit_file"), "desktop group has no coding tools");
     assert.equal(process.env.MAC_MCP_TOOL_PROFILE, "coding", "session-only switch does not mutate process default");
     assert.equal(readCurrentToolProfile(swEnv), "coding", "session-only switch does not pollute .env");
+
+    // Switch through new scenario groups
+    const toTerminal = JSON.parse((await handler({ profile: "terminal" }, {})).content[0].text);
+    assert.equal(toTerminal.changed, true);
+    assert.equal(enabledNames().length, 13);
+    assert.ok(enabledNames().includes("open_terminal_session"));
+    assert.ok(enabledNames().includes("run_background_shell"));
+
+    const toAgy = JSON.parse((await handler({ profile: "antigravity" }, {})).content[0].text);
+    assert.equal(toAgy.changed, true);
+    assert.equal(enabledNames().length, 14);
+    assert.ok(enabledNames().includes("manage_antigravity_worktree"));
+
+    const toCoop = JSON.parse((await handler({ profile: "cooperation" }, {})).content[0].text);
+    assert.equal(toCoop.changed, true);
+    assert.equal(enabledNames().length, 21);
+    assert.ok(enabledNames().includes("prompt_upsert"));
+    assert.ok(enabledNames().includes("start_gemini_research"));
 
     // Explicit persist: true writes to .env when requested
     const persistedRes = JSON.parse((await handler({ profile: "desktop", persist: true }, {})).content[0].text);
@@ -153,7 +167,7 @@ assert.ok(!/<details[^>]*class="[^"]*mcp-fold[^"]*"[^>]*\bopen\b/.test(hudHtml),
     const toAll = JSON.parse((await handler({ profile: "all" }, {})).content[0].text);
     assert.equal(toAll.changed, true);
     assert.equal(toAll.persisted, false, "escalating to all stays session-only by default");
-    assert.equal(enabledNames().length, 69);
+    assert.equal(enabledNames().length, 70);
   } finally {
     if (prevEnvFile === undefined) delete process.env.GEMINI_COOPERATION_ENV_FILE;
     else process.env.GEMINI_COOPERATION_ENV_FILE = prevEnvFile;

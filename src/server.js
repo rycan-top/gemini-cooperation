@@ -9,7 +9,7 @@ import { registerMacOSTools } from "./tools/macos.js";
 import { registerWorkspaceTools, readWorkspaceStateSync } from "./tools/workspace.js";
 import {
   CODING_TOOLS,
-  DESKTOP_TOOLS,
+  PROFILE_TOOL_SETS,
   WRITE_FOOTER_TOOLS,
   buildWriteFooter,
   checkGuardrails,
@@ -23,8 +23,9 @@ import { registerCooperationTools } from "./tools/cooperation.js";
 import { registerDoctorTools } from "./tools/doctor.js";
 import { registerBrowserCheckTools } from "./tools/browser_check.js";
 import { registerResearchBridgeTools } from "./tools/research_bridge.js";
+import { registerPipelineTools } from "./tools/pipeline.js";
 import { registerPrompts } from "./prompts.js";
-import { resolveToolProfile, writeToolProfileToEnvFile } from "./tool_profile.js";
+import { TOOL_PROFILES, TOOL_PROFILE_OPTIONS, resolveToolProfile, writeToolProfileToEnvFile } from "./tool_profile.js";
 
 /**
  * Resolve active tool exposure profile from MAC_MCP_TOOL_PROFILE.
@@ -80,8 +81,8 @@ export function createMacMcpServer(profileOverride) {
       instructions: [
         `Efficiency rules for ${serverName} (minimize round-trips & token burn):`,
         "1. Targeted reads only: for files >300 lines, call `file_outline` or `search_files` first, then `read_file` / `batch_read_files` with tight `start_line`/`end_line` ranges instead of dumping whole files.",
-        "2. Batch edits: bundle all changes across one or more files into a SINGLE `edit_file({ edits: [...] })` or `apply_patch` call. Every write auto-snapshots for 1-click rollback.",
-        `3. Tool tiers (current: "${profile}"): call \`switch_tool_profile\` only for the current session when needed -- "coding" (20 core tools), "desktop" (21 GUI/terminal/browser tools), "all" (69 tools). Stay in "coding" whenever possible.`,
+        "2. Batch edits & pipelines: bundle file edits into a SINGLE `edit_file({ edits: [...] })` or `apply_patch`, or chain search -> edit -> verify in one `run_pipeline` call. Every write auto-snapshots for 1-click rollback.",
+        `3. Scenario tool groups (current: "${profile}"): call \`switch_tool_profile\` autonomously for this session when the task shifts -- "coding" (21 core coding/pipeline), "desktop" (15 macOS GUI/browser), "terminal" (13 terminal/background shell), "antigravity" (14 agy/worktree/handoff), "cooperation" (21 prompts/queue/research), "all" (70 everything). Stay in the narrowest group that fits.`,
         "4. Context & verification: decide autonomously when to call `get_repo_map`, `read_handoff`, `diagnose_changes`, or pass `verify_cmd` to write/shell tools; never ask the user to fill them manually.",
       ].join("\n"),
       capabilities: {
@@ -98,9 +99,10 @@ export function createMacMcpServer(profileOverride) {
   // effect mid-session on clients that honor the notification.
   let currentProfile = profile;
   const toolHandles = new Map();
+  const toolHandlers = new Map();
   const applyToolProfile = (next) => {
     currentProfile = next;
-    const allow = next === "all" ? null : next === "desktop" ? DESKTOP_TOOLS : CODING_TOOLS;
+    const allow = Object.hasOwn(PROFILE_TOOL_SETS, next) ? PROFILE_TOOL_SETS[next] : CODING_TOOLS;
     for (const [toolName, handle] of toolHandles) {
       if (handle) handle.enabled = !allow || allow.has(toolName);
     }
@@ -189,7 +191,9 @@ export function createMacMcpServer(profileOverride) {
         }
         return result;
       };
-      args[args.length - 1] = withAudit(name, guarded);
+      const wrapped = withAudit(name, guarded);
+      args[args.length - 1] = wrapped;
+      toolHandlers.set(name, wrapped);
     }
     const handle = register(...args);
     toolHandles.set(name, handle);
@@ -210,23 +214,37 @@ export function createMacMcpServer(profileOverride) {
   registerCooperationTools(server);
   registerResearchBridgeTools(server);
   registerDoctorTools(server);
+  registerPipelineTools(server, {
+    isToolEnabled: (toolName) => {
+      const handle = toolHandles.get(toolName);
+      return Boolean(handle && handle.enabled !== false && toolHandlers.has(toolName));
+    },
+    invokeTool: async (toolName, toolArgs, extra) => {
+      const fn = toolHandlers.get(toolName);
+      if (!fn) throw new Error(`Unknown tool: ${toolName}`);
+      return fn(toolArgs, extra);
+    },
+  });
 
-  // Meta tool, visible in every tier: the model picks its own tier by task
-  // type instead of the user toggling the HUD dropdown. readOnlyHint keeps
+  // Meta tool, visible in every group: the model picks its own scenario group
+  // autonomously instead of requiring manual user switching. readOnlyHint keeps
   // it out of the PIN/pause gate -- widening exposure is safe on its own
   // because every write/execution tool behind it stays PIN-gated, and the
   // switch itself is audit-logged via withAudit like any other tool.
   server.tool(
     "switch_tool_profile",
     [
-      "Switch visible MCP tools for the current session (do not ask user):",
-      '- "coding" (20 tools, default): lean file/search/edit/shell/git/handoff loop.',
-      '- "desktop" (21 tools): apps/clipboard/screenshot/AppleScript/terminal/browser check.',
-      '- "all" (69 tools): everything (adds agy tasks/worktree, background shell, research bridge, desktop).',
+      "Switch visible MCP tools by scenario group for the current session (do not ask user):",
+      '- "coding" (21 tools, default): lean file/search/edit/shell/git/handoff/run_pipeline loop.',
+      '- "desktop" (15 tools): macOS apps, clipboard, screenshot, AppleScript, browser check.',
+      '- "terminal" (13 tools): iTerm2/Terminal/tmux/WezTerm/Kitty sessions + background shell jobs.',
+      '- "antigravity" (14 tools): Antigravity Desktop/CLI tasks, worktrees, workspace & git handoff.',
+      '- "cooperation" (21 tools): prompts, folders, conversations, task queue & reverse research bridge.',
+      '- "all" (70 tools): everything across all scenarios.',
       "Defaults to session-only (does not overwrite user .env) so future sessions stay lean in coding.",
     ].join("\n"),
     {
-      profile: z.enum(["coding", "desktop", "all"]).describe("Target tier: coding | desktop | all"),
+      profile: z.enum(TOOL_PROFILES).describe("Target scenario group: coding | desktop | terminal | antigravity | cooperation | all"),
       persist: z.boolean().optional().default(false).describe("Persist to user .env for future sessions (default false: session-only)"),
     },
     {
@@ -331,8 +349,8 @@ const TOOL_CATEGORY_RULES = [
   },
   {
     id: "diagnostics",
-    label: "诊断与扩展面板",
-    tools: ["mac_mcp_doctor", "diagnose_changes", "switch_tool_profile", "voyager_probe", "voyager_probe_report"],
+    label: "诊断、批处理与扩展",
+    tools: ["run_pipeline", "mac_mcp_doctor", "diagnose_changes", "switch_tool_profile", "voyager_probe", "voyager_probe_report"],
   },
 ];
 
@@ -404,6 +422,7 @@ export function getMcpToolCatalog(requestedProfile) {
     read_only_count: readOnlyCount,
     write_count: total - readOnlyCount,
     categories,
+    profiles: TOOL_PROFILE_OPTIONS,
   };
   toolCatalogCache.set(profile, catalog);
   return catalog;

@@ -3,23 +3,22 @@ import path from "node:path";
 import { homeDir } from "./platform.js";
 
 /**
- * MCP tool exposure profiles -- three tiers, model-switchable.
+ * MCP tool exposure groups -- scenario-based, model-switchable.
  *
- *   coding   (default, 20 tools) lean core coding loop: files/search/edit/shell/git/handoff/doctor
- *   desktop  (21 tools) operating computer software, not coding:
- *            macOS apps/clipboard/screenshot, terminal sessions, browser check
- *   all      (69 tools) everything (adds agy tasks/worktree, background shells, research bridge, desktop)
+ *   coding       (default, 21 tools) core coding loop: files/search/edit/shell/git/handoff/pipeline/doctor
+ *   desktop      (15 tools) macOS GUI apps, clipboard, screenshot, AppleScript, browser check
+ *   terminal     (13 tools) interactive terminal sessions (iTerm2/Terminal/tmux/WezTerm/Kitty) + background shells
+ *   antigravity  (14 tools) Antigravity Desktop/CLI orchestration, worktrees, workspace & git handoff
+ *   cooperation  (21 tools) prompts, folders, conversations, task queue & reverse research bridge
+ *   all          (70 tools) full toolset across all scenarios
  *
- * The model switches tiers itself via the always-visible
- * `switch_tool_profile` meta tool; the HUD dropdown is only a manual
- * override. Unset AND invalid values fall back to "coding" -- a typo must
- * never silently widen exposure to "all".
- *
- * Legacy five-tier values in existing .env files keep working via
- * LEGACY_TOOL_PROFILE_MAP (capability-preserving: dev/cooperation users
- * keep the tools they had, which only "all" still contains).
+ * The model switches groups autonomously via the always-visible
+ * `switch_tool_profile` meta tool; the HUD displays all registered tools
+ * and documents these scenario groups without manual switching. Unset AND
+ * invalid values fall back to "coding" -- a typo must never silently widen
+ * exposure to "all".
  */
-export const TOOL_PROFILES = ["coding", "desktop", "all"];
+export const TOOL_PROFILES = ["coding", "desktop", "terminal", "antigravity", "cooperation", "all"];
 export const DEFAULT_TOOL_PROFILE = "coding";
 export const SWITCH_TOOL_NAME = "switch_tool_profile";
 
@@ -28,13 +27,15 @@ export const LEGACY_TOOL_PROFILE_MAP = {
   minimal: "coding",
   full: "all",
   dev: "all",
-  cooperation: "all",
 };
 
 export const TOOL_PROFILE_OPTIONS = [
-  { value: "coding", label: "编程模式（精简）", tool_count: 20, desc: "核心读写/搜索/改代码/Shell/Git，省 Token 提速（默认，模型可自切）" },
-  { value: "desktop", label: "操作电脑", tool_count: 21, desc: "操作软件/剪贴板/终端/截图/页面检测，不含写代码工具" },
-  { value: "all", label: "全部工具", tool_count: 69, desc: "全部工具（含 agy 任务/worktree、后台 shell、调研桥、桌面操作）" },
+  { value: "coding", label: "编程研发", tool_count: 21, desc: "核心读写/检索/批量编辑/补丁/Shell/Git 交接/批处理流水线（默认）" },
+  { value: "desktop", label: "桌面与浏览器", tool_count: 15, desc: "macOS 应用/剪贴板/截图/AppleScript/页面检视/桌面任务" },
+  { value: "terminal", label: "终端与后台进程", tool_count: 13, desc: "iTerm2/Terminal/tmux/WezTerm/Kitty 会话控制与后台 Shell" },
+  { value: "antigravity", label: "Antigravity 编排", tool_count: 14, desc: "Antigravity 桌面/CLI 委派、Worktree 隔离与 Git 交接" },
+  { value: "cooperation", label: "协作、队列与调研", tool_count: 21, desc: "提示词库、会话整理、任务队列与反向调研桥" },
+  { value: "all", label: "全部工具", tool_count: 70, desc: "跨场景复合任务时一次性启用全部工具" },
 ];
 
 export function isRecognizedToolProfile(raw) {

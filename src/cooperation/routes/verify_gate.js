@@ -126,7 +126,7 @@ export async function handleVerifyGateRoutes(req, res, pathname, url, ctx) {
   }
 
   if (pathname === "/api/cooperation/tools/catalog" && req.method === "GET") {
-    const reqProfile = url?.searchParams?.get("profile") || readCurrentToolProfile();
+    const reqProfile = url?.searchParams?.get("profile") || "all";
     sendJson(res, 200, {
       ok: true,
       ...getMcpToolCatalog(reqProfile),

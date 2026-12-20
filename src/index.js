@@ -6,6 +6,7 @@ import os from "node:os";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createMacMcpServer, getToolProfile, getMcpServerName } from "./server.js";
+import { resolveToolProfile } from "./tool_profile.js";
 import { OAuth21Provider, getPublicOrigin } from "./oauth.js";
 import { handleDashboardRequest } from "./dashboard.js";
 import { handleCooperationRequest } from "./cooperation/web.js";
@@ -17,10 +18,12 @@ import { restoreSavedTunnelIfNeeded } from "./tunnel.js";
 function parseArgs(argv) {
   const envLocalPort = process.env.MAC_MCP_LOCAL_PORT ? Number(process.env.MAC_MCP_LOCAL_PORT) : null;
   const args = {
+    stdio: false,
     http: false,
     oauth: false,
     cooperationOnly: false,
     doctor: false,
+    profile: "",
     host: process.env.MAC_MCP_HOST || "127.0.0.1",
     port: Number(process.env.MAC_MCP_PORT || 3847),
     localPort: Number.isFinite(envLocalPort) && envLocalPort > 0 ? envLocalPort : null,
@@ -30,15 +33,27 @@ function parseArgs(argv) {
 
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i];
-    if (flag === "--http") {
+    if (flag === "--stdio") {
+      args.stdio = true;
+      args.http = false;
+      args.oauth = false;
+      args.cooperationOnly = false;
+    } else if (flag === "--http") {
       args.http = true;
+      args.stdio = false;
     } else if (flag === "--oauth") {
       args.http = true;
       args.oauth = true;
+      args.stdio = false;
     } else if (flag === "--cooperation-only") {
       args.cooperationOnly = true;
+      args.stdio = false;
     } else if (flag === "--doctor") {
       args.doctor = true;
+    } else if (flag === "--profile" && argv[i + 1]) {
+      args.profile = resolveToolProfile(argv[++i]);
+    } else if (flag.startsWith("--profile=")) {
+      args.profile = resolveToolProfile(flag.slice("--profile=".length));
     } else if (flag === "--port" && argv[i + 1]) {
       args.port = Number(argv[++i]);
     } else if (flag === "--local-port" && argv[i + 1]) {
@@ -50,6 +65,9 @@ function parseArgs(argv) {
     } else if (flag === "--shell-timeout-ms" && argv[i + 1]) {
       args.shellTimeoutMs = Number(argv[++i]);
     }
+  }
+  if (args.profile) {
+    process.env.MAC_MCP_TOOL_PROFILE = args.profile;
   }
   if (args.serverName) {
     process.env.MAC_MCP_SERVER_NAME = args.serverName;
