@@ -14,10 +14,24 @@ export const CLIENT_SCRIPT_PART = `
     const d = Math.floor(ms / 864e5), h = Math.floor(ms % 864e5 / 36e5), m = Math.floor(ms % 36e5 / 6e4);
     return "还剩 " + (d ? d + " 天 " : "") + h + " 小时" + (d ? "" : " " + m + " 分钟");
   }
-  async function provLoad() {
-    if (!provRoot()) return;
-    try { const r = await api("/api/cooperation/providers"); provCfg = r.config; } catch { return; }
+  async function provLoad(attempt = 0) {
+    const root = provRoot(); if (!root) return;
+    root.innerHTML = '<div class="card" style="padding:10px 12px;margin-bottom:10px;"><b>厂商额度</b> <span class="card-meta">正在加载 Gemini / Muse…</span></div>';
+    try { const r = await api("/api/cooperation/providers"); provCfg = r.config; }
+    catch {
+      if (attempt < 5) { setTimeout(() => provLoad(attempt + 1), 1000 * (attempt + 1)); return; }
+      root.innerHTML = '<div class="card" style="padding:10px 12px;margin-bottom:10px;"><b>厂商额度</b> <span class="card-meta">加载失败</span> <button type="button" class="btn xs" onclick="location.reload()">重新加载</button></div>';
+      return;
+    }
     provRender(); provFetch();
+  }
+  function provHideLegacy() {
+    document.querySelectorAll('.quota-section-fold-title').forEach(el => {
+      if (el.textContent.includes('DeepSeek 额度与余额')) {
+        const sec = el.closest('details') || el.parentElement;
+        if (sec) sec.style.display = 'none';
+      }
+    });
   }
   async function provSave() {
     const r = await api("/api/cooperation/providers/config", { method: "POST", body: JSON.stringify({ config: provCfg }) });
@@ -36,8 +50,8 @@ export const CLIENT_SCRIPT_PART = `
     const enabled = provCfg.providers.filter(p => p.enabled);
     const p = provActive();
     const tabs = enabled.map(x =>
-      '<button type="button" class="btn xs' + (p && x.id === p.id ? " primary" : "") + '" data-prov-tab="' + esc(x.id) + '">' + esc(x.name) + "</button>").join("");
-    let html = '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">' + tabs +
+      '<button type="button" class="btn' + (p && x.id === p.id ? " primary" : "") + '" data-prov-tab="' + esc(x.id) + '">' + esc(x.name) + "</button>").join("");
+    let html = '<div style="position:sticky;top:0;z-index:20;display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;padding:10px 12px;border:1px solid var(--border,rgba(0,0,0,.12));border-radius:12px;background:var(--card,rgba(255,255,255,.92));"><b style="margin-right:2px;">厂商额度</b>' + tabs +
       '<button type="button" class="btn xs" id="provManageBtn" style="margin-left:auto;">+ 管理厂商</button></div>';
     if (provManageOpen) {
       html += '<div class="card" style="padding:10px;margin-bottom:8px;"><div class="card-meta">勾选显示的厂商（没订阅的可隐藏或删除），顺序即 Tab 顺序：</div>' +
@@ -91,7 +105,7 @@ export const CLIENT_SCRIPT_PART = `
         html += "</div>";
       }
     }
-    root.innerHTML = html;
+    root.innerHTML = html; provHideLegacy(); setTimeout(provHideLegacy, 800);
     const dash = document.getElementById("quotaDashboardRoot");
     if (dash) dash.style.display = (!p || p.id === "gemini") ? "" : "none";
     root.querySelectorAll("[data-prov-tab]").forEach(b => b.onclick = () => { provCfg.activeProviderId = b.dataset.provTab; provSnap = null; provSave().then(provFetch); });
