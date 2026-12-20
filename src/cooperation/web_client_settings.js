@@ -1162,13 +1162,29 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       (cd ? ' <span class="quota-reset-countdown" data-reset-label="' + esc(resetLabel) + '" style="font-variant-numeric:tabular-nums;">· ' + cd + '</span>' : '') + '</div>';
   }
 
-  // Minute tick keeps countdowns fresh between quota refreshes.
-  setInterval(() => {
+  // Minute tick keeps countdowns fresh; also backfills any reset line
+  // rendered without a countdown span (stale DOM / alternate render path).
+  function refreshResetCountdowns() {
     document.querySelectorAll(".quota-reset-countdown[data-reset-label]").forEach((el) => {
       const cd = resetCountdownText(el.getAttribute("data-reset-label"));
       if (cd) el.textContent = "· " + cd;
     });
-  }, 60000);
+    document.querySelectorAll(".card-meta").forEach((el) => {
+      if (el.querySelector(".quota-reset-countdown")) return;
+      const m = String(el.textContent || "").match(/重置时间：\s*(\d{1,2}月\d{1,2}日\s*\d{1,2}:\d{2})/);
+      if (!m) return;
+      const cd = resetCountdownText(m[1]);
+      if (!cd) return;
+      const span = document.createElement("span");
+      span.className = "quota-reset-countdown";
+      span.setAttribute("data-reset-label", m[1]);
+      span.style.fontVariantNumeric = "tabular-nums";
+      span.textContent = " · " + cd;
+      el.appendChild(span);
+    });
+  }
+  setInterval(refreshResetCountdowns, 60000);
+  setTimeout(refreshResetCountdowns, 1500);
 
   function renderQuotaPopover(data) {
     const pop = document.getElementById("quotaPopover");

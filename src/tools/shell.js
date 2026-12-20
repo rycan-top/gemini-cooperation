@@ -7,6 +7,7 @@ import path from "node:path";
 import { z } from "zod";
 import { assertPathAllowed, resolvePath, textResult, truncateText } from "../utils.js";
 import { distillAndPersistLog } from "../harness.js";
+import { currentCaller } from "../caller_context.js";
 import { readWorkspaceStateSync } from "./workspace.js";
 import { homeDir, resolveShell, shellCommand } from "../platform.js";
 
@@ -110,6 +111,7 @@ export function runShellCommand({ command, cwd, timeout_ms } = {}) {
         env: {
           ...process.env,
           TERM: "dumb",
+          MAC_MCP_CALLER_NAME: String(currentCaller()?.clientName || "").split(" · ")[0],
         },
       },
       (err, stdout, stderr) => {
@@ -303,6 +305,7 @@ export function registerShellTools(server) {
           env: {
             ...process.env,
             TERM: "dumb",
+            MAC_MCP_CALLER_NAME: String(currentCaller()?.clientName || "").split(" · ")[0],
           },
         });
         fs.closeSync(outFd);

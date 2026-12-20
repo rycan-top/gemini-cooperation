@@ -9,8 +9,9 @@ const storage = new AsyncLocalStorage();
 function defaultCaller() {
   const entry = String(process.argv[1] || "");
   const isTest = /[/\\]test[/\\][^/\\]+\.test\.js$/.test(entry) || process.env.NODE_ENV === "test";
+  const initiator = String(process.env.MAC_MCP_CALLER_NAME || "").trim();
   return isTest
-    ? { clientId: "local-test", clientName: "本地测试", detail: entry.split("/").pop() || null }
+    ? { clientId: "local-test", clientName: initiator ? `${initiator} · 本地测试` : "本地测试（发起方未记录）", detail: entry.split("/").pop() || null }
     : { clientId: "local", clientName: "本机界面", detail: null };
 }
 
@@ -25,6 +26,7 @@ export function currentCaller() {
 export function callerLabel(caller) {
   let name = String(caller?.clientName || "").trim();
   if (name === "本地") name = "本机界面";
+  if (name === "本地测试") name = "本地测试（发起方未记录）";
   if (!name) {
     const id = String(caller?.clientId || "").trim();
     name = !id || id === "static" || id === "local" ? "本机界面" : id;
