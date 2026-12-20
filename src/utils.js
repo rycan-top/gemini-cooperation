@@ -224,6 +224,7 @@ export function withAudit(toolName, handler) {
         ok,
         durationMs,
         caller: callerName,
+        caller_detail: caller.detail || null,
         client_id: caller.clientId || null,
       });
       emitToolEvent({
@@ -231,6 +232,7 @@ export function withAudit(toolName, handler) {
         tool: toolName,
         args,
         caller: callerName,
+        caller_detail: caller.detail || null,
         client_id: caller.clientId || null,
         status: ok ? "ok" : "error",
         elapsed_ms: durationMs,
@@ -248,6 +250,7 @@ export function withAudit(toolName, handler) {
         ok: false,
         durationMs,
         caller: callerName,
+        caller_detail: caller.detail || null,
         client_id: caller.clientId || null,
         error: err?.message || String(err),
       });
@@ -256,6 +259,7 @@ export function withAudit(toolName, handler) {
         tool: toolName,
         args,
         caller: callerName,
+        caller_detail: caller.detail || null,
         client_id: caller.clientId || null,
         status: "error",
         elapsed_ms: durationMs,

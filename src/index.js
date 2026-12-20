@@ -365,9 +365,14 @@ async function startHttp({ host, port, oauth, localPort = null }) {
       res.on("finish", writeTraceOnce);
 
       await server.connect(transport);
+      const ua = String(req.headers["user-agent"] || "").slice(0, 80) || null;
+      const remote = req.socket?.remoteAddress || null;
+      const viaTunnel = Boolean(req.headers["x-forwarded-for"] || req.headers["cf-connecting-ip"]);
       const caller = oauthRecord
-        ? { clientId: oauthRecord.clientId || "oauth", clientName: oauthRecord.client_name || (oauthRecord.clientId === "static" ? "本地" : oauthRecord.clientId) }
-        : { clientId: "local", clientName: "本地" };
+        ? oauthRecord.clientId === "static"
+          ? { clientId: "static", clientName: "静态令牌客户端", detail: ua || remote }
+          : { clientId: oauthRecord.clientId || "oauth", clientName: oauthRecord.client_name || oauthRecord.clientId, detail: viaTunnel ? null : ua }
+        : { clientId: "local-direct", clientName: "本机直连", detail: ua || remote };
       await runWithCaller(caller, () => transport.handleRequest(req, res, body));
     } catch (err) {
       traceError = err?.message || String(err);
