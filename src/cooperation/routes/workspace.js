@@ -8,14 +8,34 @@ import { promisify } from "node:util";
 const execFileAsync = promisify(execFile);
 import {
   addPromptHistory,
+  getAllSettings,
   getFolderById,
   getSessionDraft,
+  getSetting,
   listFolders,
   listPromptHistory,
+  listQueueItems,
   saveSessionDraft,
+  setSetting,
   upsertFolder,
   upsertQueueRun,
 } from "../db.js";
+import {
+  AUTO_CONTEXT_STATE_KEY,
+  VERIFY_BY_PROJECT_KEY,
+  computeGitSnapshot,
+  contextEligible,
+  decideAutoChips,
+  handoffDowngrade,
+  hashText,
+  inferVerifyCommand,
+  isCodingTask,
+  parseAutoContextState,
+  parseHandoffBranch,
+  repoMapStructure,
+  shouldResendRepoMap,
+  verifyNeedsConfirm,
+} from "../queue_automation.js";
 import {
   getActiveWorkspaceInfo,
   getEffectiveWorkspaceDir,
@@ -147,6 +167,38 @@ async function pickMacFolderViaDialog({ prompt = "选择项目工作区文件夹
     }
     throw new Error(msg.trim() || "无法打开系统文件夹选择器");
   }
+}
+
+async function findWorkspaceDoc(ws, fname) {
+  let foundDir = ws;
+  let content = await readFileIfExists(path.join(ws, fname));
+  if (!content.trim()) {
+    let cur = ws;
+    for (let depth = 0; depth < 3; depth += 1) {
+      const parent = path.dirname(cur);
+      if (!parent || parent === cur) break;
+      cur = parent;
+      const candidate = path.join(cur, fname);
+      try {
+        assertPathAllowed(candidate);
+        const raw = await readFileIfExists(candidate);
+        if (raw.trim()) {
+          content = raw;
+          foundDir = cur;
+          break;
+        }
+      } catch {
+        break;
+      }
+    }
+  }
+  let mtimeMs = 0;
+  if (content.trim()) {
+    try {
+      mtimeMs = fs.statSync(path.join(foundDir, fname)).mtimeMs;
+    } catch {}
+  }
+  return { content, foundDir, mtimeMs };
 }
 
 export async function handleWorkspaceRoutes(req, res, pathname, url, ctx) {
@@ -307,29 +359,7 @@ export async function handleWorkspaceRoutes(req, res, pathname, url, ctx) {
 
       if (kind === "handoff" || kind === "plan" || kind === "research_note") {
         const fname = kind === "plan" ? "PLAN.md" : kind === "research_note" ? "RESEARCH_NOTE.md" : "HANDOFF.md";
-        let foundDir = ws;
-        let content = await readFileIfExists(path.join(ws, fname));
-        // If user selected a nested subfolder (e.g. src/cooperation), walk up to 3 parent dirs for project docs
-        if (!content.trim()) {
-          let cur = ws;
-          for (let depth = 0; depth < 3; depth += 1) {
-            const parent = path.dirname(cur);
-            if (!parent || parent === cur) break;
-            cur = parent;
-            const candidate = path.join(cur, fname);
-            try {
-              assertPathAllowed(candidate);
-              const raw = await readFileIfExists(candidate);
-              if (raw.trim()) {
-                content = raw;
-                foundDir = cur;
-                break;
-              }
-            } catch {
-              break;
-            }
-          }
-        }
+        const { content, foundDir } = await findWorkspaceDoc(ws, fname);
         if (!content.trim()) {
           sendJson(res, 200, { ok: true, available: false, kind, label: fname, text: "", reason: `工作区未找到 ${fname}` });
           return true;
@@ -417,6 +447,8 @@ export async function handleWorkspaceRoutes(req, res, pathname, url, ctx) {
     pathname === "/api/cooperation/workspace/activate" ||
     pathname === "/api/cooperation/workspace/pick-folder" ||
     pathname === "/api/cooperation/workspace/init-git" ||
+    pathname === "/api/cooperation/queue/automation/prepare" ||
+    pathname === "/api/cooperation/queue/automation/verify-command" ||
     pathname === "/api/cooperation/history" ||
     /^\/api\/cooperation\/drafts\/[^/]+$/.test(pathname) ||
     /^\/api\/cooperation\/folders\/[^/]+(\/activate)?$/.test(pathname)
@@ -425,6 +457,204 @@ export async function handleWorkspaceRoutes(req, res, pathname, url, ctx) {
     if (!ctx.verifyMutationAuth(req, res)) return true;
 
     try {
+      if (pathname === "/api/cooperation/queue/automation/verify-command" && req.method === "POST") {
+        // Persist a user-confirmed / user-edited Verify command per project.
+        const body = await readJsonBody(req);
+        let ws = "";
+        try { ws = getEffectiveWorkspaceDir(body.workspace_dir || ""); } catch { ws = ""; }
+        const cmd = String(body.cmd || "").trim().slice(0, 240);
+        if (!ws) { sendJson(res, 400, { ok: false, error: "no workspace" }); return true; }
+        let byProject = {};
+        try { byProject = JSON.parse(getSetting(VERIFY_BY_PROJECT_KEY, "{}")) || {}; } catch { byProject = {}; }
+        if (cmd) byProject[ws] = { cmd, confirmed: true, updated_at: new Date().toISOString() };
+        else delete byProject[ws];
+        setSetting(VERIFY_BY_PROJECT_KEY, JSON.stringify(byProject));
+        sendJson(res, 200, { ok: true, workspace: ws, cmd });
+        return true;
+      }
+
+      if (pathname === "/api/cooperation/queue/automation/prepare" && req.method === "POST") {
+        // Phase 4 queue automation: decide auto RepoMap/HANDOFF chips for
+        // this session+workspace and (when task text is given) infer a
+        // Verify Gate command for coding tasks. Chips are returned to the
+        // composer UI where they stay visible and removable before send;
+        // nothing is sent or enqueued here.
+        const body = await readJsonBody(req);
+        const allSettings = getAllSettings();
+        const settings = { ...allSettings, auto_enabled: allSettings.queue_automation_enabled };
+        const sessionKey = String(body.session_key || "sess_default").trim() || "sess_default";
+        const taskText = String(body.text || "").slice(0, 20000);
+        let ws = "";
+        try {
+          ws = getEffectiveWorkspaceDir(body.workspace_dir || "");
+        } catch {
+          ws = "";
+        }
+        if (body.snapshot_only) {
+          sendJson(res, 200, {
+            ok: true, workspace: ws || null,
+            git_snapshot: ws ? await computeGitSnapshot(ws) : "",
+          });
+          return true;
+        }
+        const eligible = contextEligible(taskText);
+        const state = parseAutoContextState(getSetting(AUTO_CONTEXT_STATE_KEY, "{}"));
+        const record = state[sessionKey] || null;
+
+        // Short confirmations / chat: never inject; withdraw unsent auto
+        // chips and un-consume their one-shot state so a later coding
+        // message in this session can still receive context.
+        if (!eligible) {
+          const attached = Array.isArray(body.auto_chips_attached) ? body.auto_chips_attached : [];
+          if (record && attached.length) {
+            const reset = { ...record };
+            if (attached.includes("repo_map")) { reset.repo_head = ""; reset.repo_map_hash = ""; reset.repo_map_files = []; }
+            if (attached.includes("handoff")) { reset.handoff_hash = ""; reset.handoff_workspace = ""; }
+            state[sessionKey] = reset;
+            setSetting(AUTO_CONTEXT_STATE_KEY, JSON.stringify(parseAutoContextState(JSON.stringify(state))));
+          }
+          sendJson(res, 200, {
+            ok: true, workspace: ws || null, session_key: sessionKey,
+            chips: [], withdraw_auto_chips: true, coding_task: false, verify: null,
+            reasons: { repo_map: "chat_or_short", handoff: "chat_or_short" },
+          });
+          return true;
+        }
+
+        let gitHead = "";
+        let gitBranch = "";
+        if (ws) {
+          try {
+            const { stdout } = await runGit(ws, ["rev-parse", "HEAD"], 4000);
+            gitHead = stdout.trim();
+          } catch { gitHead = ""; }
+          try {
+            const { stdout } = await runGit(ws, ["rev-parse", "--abbrev-ref", "HEAD"], 4000);
+            gitBranch = stdout.trim();
+          } catch { gitBranch = ""; }
+        }
+        const handoff = ws ? await findWorkspaceDoc(ws, "HANDOFF.md") : { content: "", foundDir: ws, mtimeMs: 0 };
+        const handoffHash = handoff.content.trim() ? hashText(handoff.content) : "";
+        const sessionHasHistory = !record && !body.is_new_session && !body.workspace_changed && !body.force_handoff && (
+          listPromptHistory({ session_key: sessionKey, limit: 5 }).some((h) => h.session_key === sessionKey)
+          || listQueueItems().some((q) => (q.session_key || "sess_default") === sessionKey)
+        );
+        const decision = decideAutoChips({
+          settings,
+          record,
+          workspace: ws,
+          gitHead,
+          handoffHash,
+          isNewSession: Boolean(body.is_new_session),
+          workspaceChanged: Boolean(body.workspace_changed),
+          sessionHasHistory,
+          forceHandoff: Boolean(body.force_handoff),
+        });
+        const nextRecord = { ...decision.nextRecord, repo_map_hash: record?.repo_map_hash || "", repo_map_files: record?.repo_map_files || [] };
+        const chips = [];
+        if (decision.attachRepoMap && ws) {
+          const map = await generateRepoMap(ws, { maxChars: 5000 });
+          if (map.total > 0) {
+            const files = repoMapStructure(map.text);
+            const mapHash = hashText(map.text);
+            // HEAD moved but structure barely changed: do not resend.
+            const structureGate = decision.reasons.repo_map === "head_changed"
+              && record?.repo_map_hash && !shouldResendRepoMap(record.repo_map_files || [], files);
+            nextRecord.repo_map_hash = mapHash;
+            nextRecord.repo_map_files = files.slice(0, 200);
+            if (structureGate) {
+              decision.reasons.repo_map = "structure_unchanged";
+            } else {
+              chips.push({
+                kind: "repo_map",
+                label: `RepoMap (${path.basename(ws)})`,
+                text: `### RepoMap\n${map.text}`,
+                auto: true,
+                reason: decision.reasons.repo_map,
+              });
+            }
+          }
+        }
+        if (decision.attachHandoff && handoff.content.trim()) {
+          const down = handoffDowngrade({
+            mtimeMs: handoff.mtimeMs,
+            handoffBranch: parseHandoffBranch(handoff.content),
+            currentBranch: gitBranch,
+          });
+          if (down.downgrade) {
+            const ageH = handoff.mtimeMs ? Math.max(1, Math.round((Date.now() - handoff.mtimeMs) / 3600000)) : 0;
+            chips.push({
+              kind: "handoff",
+              label: `HANDOFF 提示 (${path.basename(handoff.foundDir)})`,
+              text: down.reason === "branch_mismatch"
+                ? `提示：工作区有 HANDOFF.md，但其记录的分支与当前分支（${gitBranch}）不一致，未自动注入摘要；需要时请先确认再手动 +HANDOFF。`
+                : `提示：工作区有 HANDOFF.md，但已 ${ageH} 小时未更新（>72h），未自动注入摘要；需要时可手动 +HANDOFF。`,
+              auto: true,
+              reason: down.reason,
+            });
+          } else {
+            chips.push({
+              kind: "handoff",
+              label: `HANDOFF.md (${path.basename(handoff.foundDir)})`,
+              text: `### HANDOFF.md (${handoff.foundDir})\n${summarizeHandoffMarkdown(handoff.content, 4000)}`,
+              auto: true,
+              reason: decision.reasons.handoff,
+            });
+          }
+        }
+        const material = (r) => r ? [r.workspace, r.repo_head, r.repo_map_hash, r.handoff_hash, r.handoff_workspace].join("|") : "";
+        if (material(record) !== material(nextRecord)) {
+          state[sessionKey] = nextRecord;
+          setSetting(AUTO_CONTEXT_STATE_KEY, JSON.stringify(parseAutoContextState(JSON.stringify(state))));
+        }
+
+        let verify = null;
+        const coding = taskText ? isCodingTask(taskText) : false;
+        if (settings.auto_enabled && settings.auto_verify_gate && coding && ws) {
+          const plan = await findWorkspaceDoc(ws, "PLAN.md");
+          const folder = listFolders().find((f) => f.workspace_path && path.resolve(f.workspace_path) === path.resolve(ws));
+          let byProject = {};
+          try { byProject = JSON.parse(getSetting(VERIFY_BY_PROJECT_KEY, "{}")) || {}; } catch { byProject = {}; }
+          const saved = byProject[ws] || null;
+          const inferred = inferVerifyCommand({
+            taskText,
+            planText: plan.content,
+            folderVerifyCmd: folder?.verify_cmd || "",
+            workspaceDir: ws,
+            savedVerifyCmd: saved?.cmd || "",
+          });
+          if (inferred) {
+            verify = {
+              cmd: inferred.cmd,
+              source: inferred.source,
+              max_retries: settings.verify_max_retries,
+              needs_confirm: verifyNeedsConfirm({ cmd: inferred.cmd, source: inferred.source, confirmed: Boolean(saved?.confirmed) }),
+            };
+          }
+        }
+        const gitSnapshot = body.want_snapshot && ws ? await computeGitSnapshot(ws) : "";
+        sendJson(res, 200, {
+          ok: true,
+          settings: {
+            auto_enabled: settings.auto_enabled,
+            auto_repo_map: settings.auto_repo_map,
+            auto_handoff: settings.auto_handoff,
+            auto_verify_gate: settings.auto_verify_gate,
+            verify_max_retries: settings.verify_max_retries,
+          },
+          workspace: ws || null,
+          git_head: gitHead || null,
+          git_snapshot: gitSnapshot,
+          session_key: sessionKey,
+          chips,
+          withdraw_auto_chips: false,
+          reasons: decision.reasons,
+          coding_task: coding,
+          verify,
+        });
+        return true;
+      }
+
       if (pathname === "/api/cooperation/workspace/pick-folder" && req.method === "POST") {
         const body = await readJsonBody(req);
         const picked = await pickMacFolderViaDialog({

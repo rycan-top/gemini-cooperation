@@ -18,6 +18,7 @@ import { listTerminalSessions, readTerminalOutput, sendTerminalCommand } from ".
 import { getEffectiveWorkspaceDir } from "../../tools/workspace.js";
 import { assertPathAllowed, resolvePath } from "../../utils.js";
 import { readFileIfExists, readJsonBody, runGit, sendJson, sendMacNotification } from "./helpers.js";
+import { computeGitSnapshot, errorFingerprint } from "../queue_automation.js";
 
 function parsePlanCheckboxes(markdown) {
   const lines = String(markdown || "").split("\n");
@@ -214,6 +215,40 @@ export async function handleVerifyGateRoutes(req, res, pathname, url, ctx) {
         )));
         const timeoutMs = Math.max(2000, Math.min(120_000, Number(body.timeout_ms || 120_000)));
 
+        // Change-aware trigger: snapshot taken before send vs now.
+        // No code change on the original task -> skip the gate entirely.
+        // No code change after a self-heal attempt -> early circuit-break.
+        const currentSnapshot = itemScoped && queueItem.verify_snapshot
+          ? await computeGitSnapshot(verifyCwd)
+          : "";
+        if (itemScoped && queueItem.verify_snapshot && currentSnapshot
+          && currentSnapshot === queueItem.verify_snapshot) {
+          const isRetry = (queueItem.retry_count || 0) > 0;
+          if (isRetry) {
+            updateQueueItem(queueItem.id, {
+              status: "failed",
+              verify_status: "blocked",
+              result_summary: "Verify Gate 提前熔断：自修后零文件改动，队列已暂停",
+              updated_by: "VerifyGate",
+            });
+            const run = upsertQueueRun(sKey, { gate_status: "blocked", last_output: "自修后零文件改动，提前熔断" });
+            ctx.broadcastSse("verify_gate", run);
+            sendMacNotification("Gemini 协作 · Verify Gate 已暂停", "自修后零文件改动，已提前熔断，请人工介入。", "Basso");
+            sendJson(res, 200, { ok: true, passed: false, action: "blocked", early_break: "zero_change", run });
+            return true;
+          }
+          updateQueueItem(queueItem.id, {
+            status: "done",
+            verify_status: "skipped",
+            result_summary: "Verify Gate 跳过：回答后无代码变更",
+            updated_by: "VerifyGate",
+          });
+          const run = upsertQueueRun(sKey, { retry_count: 0, gate_status: "passed", last_output: "无代码变更，跳过 Verify Gate" });
+          ctx.broadcastSse("verify_gate", run);
+          sendJson(res, 200, { ok: true, passed: true, skipped: true, action: "advance", run });
+          return true;
+        }
+
         upsertQueueRun(sKey, {
           verify_cmd: verifyCmd,
           verify_cwd: verifyCwd,
@@ -298,7 +333,11 @@ export async function handleVerifyGateRoutes(req, res, pathname, url, ctx) {
         }
 
         const currentRetries = itemScoped ? (queueItem.retry_count || 0) : (curRun.retry_count || 0);
-        if (currentRetries < maxRetries) {
+        const fingerprint = errorFingerprint(combinedOut || execRes.error || "");
+        const sameFingerprint = itemScoped && fingerprint
+          && queueItem.verify_fingerprint && queueItem.verify_fingerprint === fingerprint
+          && currentRetries > 0;
+        if (currentRetries < maxRetries && !sameFingerprint) {
           const nextRetry = currentRetries + 1;
           const retryPrompt = [
             `[Verify Gate 自动验证失败 · 第 ${nextRetry}/${maxRetries} 次自动修复]`,
@@ -336,6 +375,8 @@ export async function handleVerifyGateRoutes(req, res, pathname, url, ctx) {
               verify_cwd: verifyCwd,
               max_retries: maxRetries,
               retry_count: nextRetry,
+              verify_snapshot: await computeGitSnapshot(verifyCwd),
+              verify_fingerprint: fingerprint,
               updated_by: "VerifyGate",
               ...(headOrder !== undefined ? { sort_order: headOrder } : {}),
             });
@@ -369,7 +410,9 @@ export async function handleVerifyGateRoutes(req, res, pathname, url, ctx) {
           updateQueueItem(queueItem.id, {
             status: "failed",
             verify_status: "blocked",
-            result_summary: `Verify Gate 熔断：已达最大自动修复次数 (${maxRetries})，队列已暂停`,
+            result_summary: sameFingerprint
+              ? "Verify Gate 提前熔断：连续两次报错指纹相同，队列已暂停"
+              : `Verify Gate 熔断：已达最大自动修复次数 (${maxRetries})，队列已暂停`,
             updated_by: "VerifyGate",
           });
         }
@@ -391,6 +434,7 @@ export async function handleVerifyGateRoutes(req, res, pathname, url, ctx) {
           elapsed_ms: elapsedMs,
           retry_count: currentRetries,
           max_retries: maxRetries,
+          ...(sameFingerprint ? { early_break: "same_fingerprint" } : {}),
           output_tail: tail80,
           run,
         });

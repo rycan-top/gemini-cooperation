@@ -799,6 +799,12 @@ export async function handleCooperationRequest(req, res, pathname, url) {
       if (body.auto_hot_update !== undefined) {
         setSetting("auto_hot_update", body.auto_hot_update ? "1" : "0");
       }
+      for (const key of ["auto_repo_map", "auto_handoff", "auto_verify_gate", "queue_automation_enabled"]) {
+        if (body[key] !== undefined) setSetting(key, body[key] ? "1" : "0");
+      }
+      if (body.verify_max_retries !== undefined) {
+        setSetting("verify_max_retries", String(Math.max(0, Math.min(10, Math.round(Number(body.verify_max_retries) || 0)))));
+      }
       let toolProfileResult = null;
       if (body.tool_profile !== undefined) {
         const requested = String(body.tool_profile || "").trim().toLowerCase();

@@ -381,6 +381,12 @@ export function getAllSettings() {
     onboarding_completed: map.onboarding_completed === "1",
     auto_check_updates: map.auto_check_updates !== "0",
     auto_hot_update: map.auto_hot_update !== "0",
+    // Queue automation (Phase 4) defaults ON; explicit "0" disables.
+    auto_repo_map: map.auto_repo_map !== "0",
+    auto_handoff: map.auto_handoff !== "0",
+    auto_verify_gate: map.auto_verify_gate !== "0",
+    queue_automation_enabled: map.queue_automation_enabled !== "0",
+    verify_max_retries: Math.max(0, Math.min(10, Number(map.verify_max_retries ?? 3) || 0)),
   };
 }
 

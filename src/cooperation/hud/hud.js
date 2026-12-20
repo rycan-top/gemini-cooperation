@@ -21,6 +21,15 @@
   let latestQuickOutput = "";
   let activeHandoffPoll = null;
   let pendingPlanPreview = null;
+  // Queue automation (Phase 4)
+  let autoPrepareSeq = 0;
+  let autoPrepareTimer = null;
+  let newSessionAutoKey = "";
+  let lastAutoWorkspace = "";
+  let autoVerifyValue = "";
+  let verifyManualOverride = false;
+  let pendingVerifyConfirm = null; // { cmd, source } awaiting first-time confirm
+  let verifyPersistTimer = null;
 
   const H = () => window.__COOPERATION_HOOKS__ || {};
   const api = (...args) => H().api(...args);
@@ -48,6 +57,11 @@
       activeWorkspace = data || activeWorkspace;
       renderWorkspaceBar();
       updateContextChipStates();
+      const wsPath = activeWorkspace.active_workspace || "";
+      if (wsPath && lastAutoWorkspace && wsPath !== lastAutoWorkspace) {
+        scheduleQueueAutomation({ workspaceChanged: true, includeText: Boolean(document.getElementById("queueInput")?.value.trim()) });
+      }
+      if (wsPath) lastAutoWorkspace = wsPath;
     } catch {
       // graceful degradation
     }
@@ -246,10 +260,11 @@
         (c) =>
           '<span class="ctx-attached-pill' +
           (c.kind === "project" ? " project" : "") +
+          (c.auto ? " auto" : "") +
           '" title="' +
-          esc(c.text.slice(0, 260)) +
+          esc((c.auto ? "自动附带（发送前可点 × 移除）\n" : "") + c.text.slice(0, 260)) +
           '"><span>' +
-          esc(c.label) +
+          esc((c.auto ? "自动 · " : "") + c.label) +
           '</span><button type="button" data-rm-chip="' +
           esc(c.id) +
           '" aria-label="移除上下文">×</button></span>',
@@ -262,6 +277,38 @@
         scheduleDraftSave();
       };
     });
+    updateAutoStatusBar();
+  }
+
+  function updateAutoStatusBar() {
+    const mapBtn = document.getElementById("btnChipRepoMap");
+    const handoffBtn = document.getElementById("btnChipHandoff2");
+    const gateBtn = document.getElementById("btnGateBadge");
+    if (mapBtn) mapBtn.classList.toggle("active", attachedChips.some((c) => c.kind === "repo_map"));
+    if (handoffBtn) handoffBtn.classList.toggle("active", attachedChips.some((c) => c.kind === "handoff"));
+    if (gateBtn) {
+      const cmd = (document.getElementById("queueVerifyCmd")?.value || "").trim();
+      gateBtn.classList.toggle("active", Boolean(cmd));
+      gateBtn.classList.toggle("needs-confirm", Boolean(pendingVerifyConfirm && !cmd));
+      gateBtn.textContent = cmd
+        ? "Gate · " + (cmd.length > 26 ? cmd.slice(0, 26) + "…" : cmd)
+        : pendingVerifyConfirm
+          ? "Gate · 待确认"
+          : "Gate · 未绑定";
+      gateBtn.title = pendingVerifyConfirm && !cmd
+        ? "首次推断命令需确认（防恶意脚本）：" + pendingVerifyConfirm.cmd + " · 点击确认并按项目保存"
+        : "Verify Gate：编码任务自动推断命令；点击可改命令";
+    }
+  }
+
+  async function toggleContextChipByKind(kind) {
+    if (attachedChips.some((c) => c.kind === kind)) {
+      attachedChips = attachedChips.filter((c) => c.kind !== kind);
+      renderAttachedChips();
+      toast("本条已关闭 " + (kind === "repo_map" ? "RepoMap" : "HANDOFF"));
+      return;
+    }
+    await attachContextChipByKind(kind);
   }
 
   function addAttachedChip(chip) {
@@ -442,6 +489,191 @@
     } catch (err) {
       toast("获取上下文失败：" + err.message);
     }
+  }
+
+  // ===== QUEUE AUTOMATION (Phase 4): auto RepoMap/HANDOFF chips + Verify =====
+  // Chips attach proactively in the composer (visible, removable) when a
+  // new session is targeted, the session/workspace changes, or the user
+  // starts typing. The server records what each session already received,
+  // so the same session never gets RepoMap twice unless the workspace or
+  // git HEAD changed. Nothing here sends, enqueues, or steals focus.
+  function autoTargetInfo() {
+    const target = H().getQueueTarget?.() || { mode: "auto", session_key: getSessionKey(), is_new_session: false };
+    if (target.is_new_session) {
+      if (!newSessionAutoKey) {
+        newSessionAutoKey = "sess_new_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+      }
+      return { ...target, session_key: newSessionAutoKey };
+    }
+    newSessionAutoKey = "";
+    return target;
+  }
+
+  function dropStaleAutoChips(sessionKey, workspace) {
+    const before = attachedChips.length;
+    attachedChips = attachedChips.filter(
+      (c) => !c.auto || (c.auto_session_key === sessionKey && (!workspace || c.auto_workspace === workspace)),
+    );
+    if (attachedChips.length !== before) renderAttachedChips();
+  }
+
+  async function prepareQueueAutomation({ workspaceChanged = false, includeText = false, forceHandoff = false } = {}) {
+    const target = autoTargetInfo();
+    const sessionKey = String(target.session_key || "").trim();
+    // Unknown current session: wait until the native bridge identifies it
+    // instead of recording against a placeholder and re-attaching later.
+    if (!sessionKey || sessionKey === "sess_default") return;
+    const seq = ++autoPrepareSeq;
+    const text = includeText ? (document.getElementById("queueInput")?.value || "") : "";
+    let data;
+    try {
+      data = await api("/api/cooperation/queue/automation/prepare", {
+        method: "POST",
+        body: JSON.stringify({
+          session_key: sessionKey,
+          is_new_session: Boolean(target.is_new_session),
+          workspace_changed: Boolean(workspaceChanged),
+          force_handoff: Boolean(forceHandoff),
+          auto_chips_attached: attachedChips.filter((c) => c.auto).map((c) => c.kind),
+          text,
+        }),
+      });
+    } catch {
+      return; // automation is best-effort; manual controls still work
+    }
+    if (seq !== autoPrepareSeq) return;
+    // Target may have changed while the request was in flight.
+    if (autoTargetInfo().session_key !== sessionKey) return;
+    if (data.withdraw_auto_chips) {
+      // Short confirmation / chat draft: auto context must not inject.
+      attachedChips = attachedChips.filter((c) => !c.auto);
+      renderAttachedChips();
+      if (includeText) applyAutoVerifySuggestion(data);
+      return;
+    }
+    dropStaleAutoChips(sessionKey, data.workspace || "");
+    for (const chip of data.chips || []) {
+      if (attachedChips.some((c) => c.kind === chip.kind)) continue;
+      addAttachedChip({
+        kind: chip.kind,
+        label: chip.label,
+        text: chip.text,
+        auto: true,
+        auto_session_key: sessionKey,
+        auto_workspace: data.workspace || "",
+      });
+    }
+    if ((data.chips || []).length) {
+      toast("已自动附带 " + data.chips.map((c) => c.label).join("、") + "（发送前可移除）");
+    }
+    // Only text-bearing prepares may fill/withdraw the Verify command;
+    // session/workspace triggers must not clear an existing auto fill.
+    if (includeText) applyAutoVerifySuggestion(data);
+  }
+
+  function scheduleQueueAutomation(opts = {}) {
+    clearTimeout(autoPrepareTimer);
+    autoPrepareTimer = setTimeout(() => prepareQueueAutomation(opts), opts.delay ?? 250);
+  }
+
+  function applyAutoVerifySuggestion(data) {
+    const input = document.getElementById("queueVerifyCmd");
+    if (!input) return;
+    const suggestion = data?.verify?.cmd || "";
+    const current = input.value.trim();
+    if (!suggestion) {
+      // Text no longer looks like a coding task: withdraw our own fill,
+      // never touch a command the user typed themselves.
+      if (autoVerifyValue && current === autoVerifyValue) {
+        input.value = "";
+        autoVerifyValue = "";
+      }
+      pendingVerifyConfirm = null;
+      updateAutoStatusBar();
+      return;
+    }
+    if (verifyManualOverride) return;
+    if (current && current !== autoVerifyValue) return; // manual command wins
+    if (data.verify?.needs_confirm) {
+      // First-time manifest-inferred non-whitelist command: do not bind
+      // until the user confirms via the Gate badge.
+      pendingVerifyConfirm = { cmd: suggestion, source: data.verify.source || "" };
+      updateAutoStatusBar();
+      return;
+    }
+    pendingVerifyConfirm = null;
+    if (current !== suggestion) {
+      input.value = suggestion;
+      toast("已自动推断 Verify Gate 命令：" + suggestion + "（可改可删）");
+    }
+    autoVerifyValue = suggestion;
+    updateAutoStatusBar();
+  }
+
+  function bindQueueAutomation() {
+    const input = document.getElementById("queueInput");
+    const verifyInput = document.getElementById("queueVerifyCmd");
+    if (verifyInput) {
+      verifyInput.addEventListener("input", () => {
+        // Any manual edit/delete of the auto-filled command wins for
+        // this draft; automation will not refill it.
+        verifyManualOverride = verifyInput.value.trim() !== autoVerifyValue;
+        if (!verifyManualOverride) autoVerifyValue = verifyInput.value.trim();
+        updateAutoStatusBar();
+        // Persist user-edited command per project (editable later).
+        clearTimeout(verifyPersistTimer);
+        verifyPersistTimer = setTimeout(() => {
+          api("/api/cooperation/queue/automation/verify-command", {
+            method: "POST",
+            body: JSON.stringify({ cmd: verifyInput.value.trim() }),
+          }).catch(() => {});
+        }, 900);
+      });
+    }
+    document.getElementById("btnGateBadge")?.addEventListener("click", async () => {
+      const row = document.getElementById("queueVerifyRow");
+      const input = document.getElementById("queueVerifyCmd");
+      if (pendingVerifyConfirm && input && !input.value.trim()) {
+        const cmd = pendingVerifyConfirm.cmd;
+        pendingVerifyConfirm = null;
+        input.value = cmd;
+        autoVerifyValue = cmd;
+        verifyManualOverride = false;
+        updateAutoStatusBar();
+        try {
+          await api("/api/cooperation/queue/automation/verify-command", {
+            method: "POST",
+            body: JSON.stringify({ cmd }),
+          });
+          toast("已确认 Verify Gate 命令并按项目保存：" + cmd);
+        } catch (err) {
+          toast("保存 Verify 命令失败：" + err.message);
+        }
+        return;
+      }
+      if (row) {
+        const show = row.style.display === "none";
+        row.style.display = show ? "flex" : "none";
+        if (show) input?.focus();
+      }
+    });
+    if (input) {
+      input.addEventListener("input", () => {
+        if (!input.value.trim()) {
+          verifyManualOverride = false;
+          if (autoVerifyValue && verifyInput && verifyInput.value.trim() === autoVerifyValue) {
+            verifyInput.value = "";
+            autoVerifyValue = "";
+          }
+          return;
+        }
+        scheduleQueueAutomation({ includeText: true, delay: 700 });
+      });
+      input.addEventListener("focus", () => scheduleQueueAutomation({ includeText: Boolean(input.value.trim()) }));
+    }
+    document.querySelector('.tab-btn[data-tab="queue"]')?.addEventListener("click", () => {
+      scheduleQueueAutomation({ includeText: Boolean(document.getElementById("queueInput")?.value.trim()) });
+    });
   }
 
   // Prompt history & draft auto-save
@@ -1270,7 +1502,7 @@
         refreshChangesTab();
       }
     } else if (eventName === "workspace_changed") {
-      refreshWorkspaceBar();
+      refreshWorkspaceBar().then(() => scheduleQueueAutomation({ workspaceChanged: true }));
     } else if (eventName === "verify_gate" && payload) {
       renderVerifyGate(payload);
     } else if (eventName === "external_sync") {
@@ -1297,6 +1529,15 @@
       }
       attachedChips = [];
       renderAttachedChips();
+      const verifyInput = document.getElementById("queueVerifyCmd");
+      if (verifyInput && autoVerifyValue && verifyInput.value.trim() === autoVerifyValue) {
+        verifyInput.value = "";
+      }
+      autoVerifyValue = "";
+      verifyManualOverride = false;
+      pendingVerifyConfirm = null;
+      newSessionAutoKey = "";
+      updateAutoStatusBar();
       // Clear saved draft
       const k = sessionKey || getSessionKey();
       try { localStorage.removeItem(DRAFT_LS_PREFIX + k); } catch {}
@@ -1311,6 +1552,13 @@
       loadHistoryForSession(sessionKey);
       loadDraftForSession(sessionKey);
       refreshVerifyGate(sessionKey);
+      scheduleQueueAutomation({ includeText: Boolean(document.getElementById("queueInput")?.value.trim()) });
+    },
+    onQueueTargetChanged() {
+      scheduleQueueAutomation({ includeText: Boolean(document.getElementById("queueInput")?.value.trim()) });
+    },
+    onQueueAutomationSettingsChanged() {
+      scheduleQueueAutomation({ includeText: Boolean(document.getElementById("queueInput")?.value.trim()) });
     },
     enhancePreview: enhancePreviewDom,
     refreshChangesTab,
@@ -1407,8 +1655,8 @@
     document.getElementById("btnChipTermErr")?.addEventListener("click", () => attachContextChipByKind("terminal_error"));
     document.getElementById("btnChipHandoff")?.addEventListener("click", () => attachContextChipByKind("handoff"));
     document.getElementById("btnChipResearchNote")?.addEventListener("click", () => attachContextChipByKind("research_note"));
-    document.getElementById("btnChipRepoMap")?.addEventListener("click", () => attachContextChipByKind("repo_map"));
-    document.getElementById("btnChipHandoff2")?.addEventListener("click", () => attachContextChipByKind("handoff"));
+    document.getElementById("btnChipRepoMap")?.addEventListener("click", () => toggleContextChipByKind("repo_map"));
+    document.getElementById("btnChipHandoff2")?.addEventListener("click", () => toggleContextChipByKind("handoff"));
 
     // Reverse research note save (Preview tab)
     document.getElementById("btnSaveResearchNote")?.addEventListener("click", () => saveResearchNote({ append: false }));
@@ -1510,6 +1758,7 @@
           targetSel.dispatchEvent(new Event("change", { bubbles: true }));
         }
         document.querySelector('.tab-btn[data-tab="queue"]')?.click();
+        if (!res.context_text) scheduleQueueAutomation({ forceHandoff: true, delay: 400 });
         toast("已回滚（恢复 " + (res.restored_count || 0) + " 文件，安全快照 " + (res.safety_checkpoint?.id || "-") + "），上下文已填入新会话");
         refreshChangesTab();
         refreshWorkspaceBar();
@@ -1624,6 +1873,7 @@
 
     clearAllLocalDrafts();
     bindQueueInputEnhancements();
+    bindQueueAutomation();
     initCustomSelectSystem();
     refreshWorkspaceBar();
     loadInitialControlAndTools();
@@ -1633,6 +1883,7 @@
     }
     loadHistoryForSession(getSessionKey());
     refreshVerifyGate(getSessionKey());
+    scheduleQueueAutomation({ delay: 900 });
     pollExternalSyncStatus();
     setInterval(() => {
       if (!document.hidden) {

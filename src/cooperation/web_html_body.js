@@ -122,20 +122,19 @@ export function renderCooperationBody() {
           <button id="btnClearSentQueue" class="btn xs" type="button">清理已完</button>
         </div>
       </div>
-      <div class="ctx-quick-bar" style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0;">
-        <button id="btnChipRepoMap" class="btn xs" type="button" title="附带 ≤1500 Token 的 RepoMap（按近期活跃度+引用排序的源码地图），适合新会话首条上下文">+ RepoMap</button>
-        <button id="btnChipHandoff2" class="btn xs" type="button" title="附带 HANDOFF.md 摘要">+ HANDOFF</button>
+      <div class="ctx-quick-bar auto-status-bar" style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0;align-items:center;">
+        <label class="hig-switch" aria-label="队列自动化总开关" title="队列自动化总开关（RepoMap / HANDOFF / Verify Gate）">
+          <input id="chkQueueAutoMaster" type="checkbox" checked />
+          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+        </label>
+        <span class="card-meta">Auto</span>
+        <button id="btnChipRepoMap" class="btn xs auto-micro-badge" type="button" title="RepoMap：新会话首条自动附带；点击可单次开关本条">Map</button>
+        <button id="btnChipHandoff2" class="btn xs auto-micro-badge" type="button" title="HANDOFF：新会话首条自动附带摘要；点击可单次开关本条">Handoff</button>
+        <button id="btnGateBadge" class="btn xs auto-micro-badge" type="button" title="Verify Gate：编码任务自动推断命令；点击可改命令">Gate · 未绑定</button>
       </div>
       <div id="composerChipsBar" class="composer-chips-bar"></div>
-      <div style="display:flex;gap:6px;align-items:center;margin:6px 0;flex-wrap:wrap;">
-        <input id="queueVerifyCmd" type="text" placeholder="Verify Gate 命令（可选，如 npm test；填写后本条入队，生成结束自动验证/自修）" style="flex:1;min-width:180px;font-size:12px;" aria-label="Verify Gate 命令" />
-        <label class="card-meta" for="queueVerifyMaxRetries">自修上限</label>
-        <select id="queueVerifyMaxRetries" style="font-size:12px;" aria-label="Verify Gate 最大自修次数">
-          <option value="0">0</option>
-          <option value="1">1</option>
-          <option value="2">2</option>
-          <option value="3" selected>3</option>
-        </select>
+      <div id="queueVerifyRow" style="display:none;gap:6px;align-items:center;margin:6px 0;flex-wrap:wrap;">
+        <input id="queueVerifyCmd" type="text" placeholder="Verify Gate 命令（编码任务自动推断填入，可改可删；填写后本条入队，生成结束自动验证/自修）" style="flex:1;min-width:180px;font-size:12px;" aria-label="Verify Gate 命令" />
       </div>
       <div id="unifiedComposerBox" class="unified-input-box">
         <div id="composerCmdPopover" class="composer-cmd-popover" role="listbox" aria-label="快捷指令与 @ 提及补全"></div>
@@ -690,6 +689,60 @@ flowchart LR
       </div>
       <div class="settings-row-actions">
         <button id="btnOpenMcpGuide" class="btn xs" type="button">查看提示词</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="settings-group-title">队列自动化</div>
+  <div class="settings-group">
+    <div class="settings-row">
+      <div class="settings-row-info">
+        <div class="settings-row-label">自动 RepoMap</div>
+        <div class="settings-row-desc">新会话首条、或切换工作区后的首条消息自动附带源码地图胶囊；同一会话不重复附带，Git HEAD 变化（地图过期）时才重新附带。胶囊在发送前可见、可点 × 移除。</div>
+      </div>
+      <div class="settings-row-actions">
+        <label class="hig-switch" aria-label="自动 RepoMap">
+          <input id="chkAutoRepoMap" type="checkbox" checked />
+          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+        </label>
+      </div>
+    </div>
+    <div class="settings-row">
+      <div class="settings-row-info">
+        <div class="settings-row-label">自动 HANDOFF</div>
+        <div class="settings-row-desc">工作区有 HANDOFF.md 且本会话还没附带过当前内容时，新会话首条自动附带摘要；没有或已附带过则不附带。</div>
+      </div>
+      <div class="settings-row-actions">
+        <label class="hig-switch" aria-label="自动 HANDOFF">
+          <input id="chkAutoHandoff" type="checkbox" checked />
+          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+        </label>
+      </div>
+    </div>
+    <div class="settings-row">
+      <div class="settings-row-info">
+        <div class="settings-row-label">自动 Verify Gate</div>
+        <div class="settings-row-desc">明显是编码任务时自动推断验收命令（任务/PLAN.md 里写的优先，其次 package.json 等项目清单），填入队列上方命令框，自修上限默认 3；闲聊问答不绑定、不强制入队。命令发送前可改可删，队列条目上也可改可删。</div>
+      </div>
+      <div class="settings-row-actions">
+        <label class="hig-switch" aria-label="自动 Verify Gate">
+          <input id="chkAutoVerifyGate" type="checkbox" checked />
+          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+        </label>
+      </div>
+    </div>
+    <div class="settings-row">
+      <div class="settings-row-info">
+        <div class="settings-row-label">Verify Gate 自修上限</div>
+        <div class="settings-row-desc">全局设置（队列区不再显示）。连续两次报错指纹相同、或自修后零文件改动会提前熔断，不必等到上限。</div>
+      </div>
+      <div class="settings-row-actions">
+        <div class="style-seg" role="group" aria-label="Verify Gate 自修上限">
+          <button class="style-seg-btn" type="button" data-verify-retries="0">0</button>
+          <button class="style-seg-btn" type="button" data-verify-retries="1">1</button>
+          <button class="style-seg-btn" type="button" data-verify-retries="2">2</button>
+          <button class="style-seg-btn" type="button" data-verify-retries="3">3</button>
+        </div>
       </div>
     </div>
   </div>

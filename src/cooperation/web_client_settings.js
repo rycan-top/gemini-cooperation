@@ -120,6 +120,83 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       + " · " + (tiers[0] ?? 20) + "% / " + (tiers[1] ?? 10) + "% 两档";
   }
 
+  // Queue automation toggles (Phase 4): default ON, stored server-side.
+  const QUEUE_AUTO_TOGGLES = [
+    ["chkAutoRepoMap", "auto_repo_map", "自动 RepoMap"],
+    ["chkAutoHandoff", "auto_handoff", "自动 HANDOFF"],
+    ["chkAutoVerifyGate", "auto_verify_gate", "自动 Verify Gate"],
+  ];
+  function applyQueueAutomationSettingsUi(settings) {
+    if (!settings) return;
+    for (const [id, key] of QUEUE_AUTO_TOGGLES) {
+      const chk = document.getElementById(id);
+      if (chk) chk.checked = settings[key] !== false;
+    }
+    window.__QUEUE_AUTOMATION_SETTINGS__ = {
+      auto_enabled: settings.queue_automation_enabled !== false,
+      auto_repo_map: settings.auto_repo_map !== false,
+      auto_handoff: settings.auto_handoff !== false,
+      auto_verify_gate: settings.auto_verify_gate !== false,
+      verify_max_retries: Number(settings.verify_max_retries ?? 3),
+    };
+    const master = document.getElementById("chkQueueAutoMaster");
+    if (master) master.checked = settings.queue_automation_enabled !== false;
+    document.querySelectorAll("[data-verify-retries]").forEach((btn) => {
+      btn.classList.toggle("active", Number(btn.dataset.verifyRetries) === Number(settings.verify_max_retries ?? 3));
+    });
+    if (state?.settings) {
+      state.settings.queue_automation_enabled = settings.queue_automation_enabled !== false;
+      state.settings.verify_max_retries = Number(settings.verify_max_retries ?? 3);
+    }
+  }
+  document.getElementById("chkQueueAutoMaster")?.addEventListener("change", async (e) => {
+    const on = Boolean(e.target.checked);
+    try {
+      const res = await api("/api/cooperation/settings", {
+        method: "POST",
+        body: JSON.stringify({ queue_automation_enabled: on }),
+      });
+      applyQueueAutomationSettingsUi(res?.settings);
+      toast(on ? "✓ 已开启队列自动化" : "已关闭队列自动化（手动按钮仍可用）");
+      window.__COOPERATION_HUD__?.onQueueAutomationSettingsChanged?.();
+    } catch (err) {
+      e.target.checked = !on;
+      toast("保存自动化总开关失败：" + (err?.message || err));
+    }
+  });
+  document.querySelectorAll("[data-verify-retries]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const value = Number(btn.dataset.verifyRetries);
+      try {
+        const res = await api("/api/cooperation/settings", {
+          method: "POST",
+          body: JSON.stringify({ verify_max_retries: value }),
+        });
+        applyQueueAutomationSettingsUi(res?.settings);
+        toast("✓ Verify Gate 自修上限已设为 " + value);
+      } catch (err) {
+        toast("保存自修上限失败：" + (err?.message || err));
+      }
+    });
+  });
+  for (const [id, key, label] of QUEUE_AUTO_TOGGLES) {
+    document.getElementById(id)?.addEventListener("change", async (e) => {
+      const on = Boolean(e.target.checked);
+      try {
+        const res = await api("/api/cooperation/settings", {
+          method: "POST",
+          body: JSON.stringify({ [key]: on }),
+        });
+        applyQueueAutomationSettingsUi(res?.settings);
+        toast(on ? ("✓ 已开启" + label) : ("已关闭" + label + "（手动按钮仍可用）"));
+        window.__COOPERATION_HUD__?.onQueueAutomationSettingsChanged?.();
+      } catch (err) {
+        e.target.checked = !on;
+        toast("保存" + label + "开关失败：" + (err?.message || err));
+      }
+    });
+  }
+
   document.getElementById("chkNewsEnabled")?.addEventListener("change", async (e) => {
     const on = Boolean(e.target.checked);
     applyNewsFeatureUi(on);
@@ -919,6 +996,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       applyNewsFeatureUi(settings.news_enabled !== false);
       applyQuotaAlertSettingsUi(null);
       applyAutoUpdateSettingUi(settings.auto_check_updates !== false);
+      applyQueueAutomationSettingsUi(settings);
       const gitUrl = info.git_repo_url || info.github_repo_url || "";
       const isGitMode = info.mode === "github" || info.mode === "gitee";
       const providerLabel = info.mode === "gitee" ? "Gitee" : "GitHub";
@@ -2812,6 +2890,18 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     copyText,
     loadState,
     getCurrentSession: () => currentGeminiSession,
+    getQueueTarget: () => {
+      if (selectedQueueTarget.mode === "new") {
+        return { mode: "new", session_key: "", session_title: "新会话", is_new_session: true };
+      }
+      const resolved = resolveQueueTargetSession();
+      return {
+        mode: selectedQueueTarget.mode,
+        session_key: resolved.session_key,
+        session_title: resolved.session_title,
+        is_new_session: false,
+      };
+    },
     sendPayloadToGemini,
     setQueueImageFromBase64: (b64, name = "screenshot.png") => {
       if (!b64) return;
@@ -2987,6 +3077,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
   loadState().then(() => {
     if (state?.settings) {
       applyNewsFeatureUi(state.settings.news_enabled !== false);
+      applyQueueAutomationSettingsUi(state.settings);
       applyAutoUpdateSettingUi(state.settings.auto_check_updates !== false);
       const hotEnabled = state.settings.auto_hot_update !== false && state.settings.auto_hot_update !== "0";
       applyAutoHotUpdateSettingUi(hotEnabled);

@@ -278,6 +278,12 @@ export function getDb() {
   if (!queueCols.some((col) => col.name === "verify_status")) {
     db.exec("ALTER TABLE queue_items ADD COLUMN verify_status TEXT NOT NULL DEFAULT '';");
   }
+  if (!queueCols.some((col) => col.name === "verify_snapshot")) {
+    db.exec("ALTER TABLE queue_items ADD COLUMN verify_snapshot TEXT NOT NULL DEFAULT '';");
+  }
+  if (!queueCols.some((col) => col.name === "verify_fingerprint")) {
+    db.exec("ALTER TABLE queue_items ADD COLUMN verify_fingerprint TEXT NOT NULL DEFAULT '';");
+  }
 
   // Safe schema migrations for folders (Folder-as-Project)
   const folderCols = db.prepare("PRAGMA table_info(folders)").all();
@@ -1386,6 +1392,8 @@ function formatQueueRow(row) {
     max_retries: Math.max(0, Math.min(10, Number(row.max_retries ?? 3))),
     retry_count: Math.max(0, Number(row.retry_count || 0)),
     verify_status: row.verify_status || "",
+    verify_snapshot: row.verify_snapshot || "",
+    verify_fingerprint: row.verify_fingerprint || "",
     sort_order: Number(row.sort_order || 0),
     created_at: row.created_at,
     updated_at: row.updated_at,
@@ -1443,6 +1451,9 @@ export function addQueueItem({
   max_retries = 3,
   retry_count = 0,
   verify_status = "",
+  verify_snapshot = "",
+  verify_fingerprint = "",
+  status = "pending",
 }) {
   const db = getDb();
   const clean = String(content || "").trim();
@@ -1480,12 +1491,19 @@ export function addQueueItem({
   });
   const savedImagePath = savedImages[0]?.path || "";
   const savedAttachments = incomingAttachments.map((att, idx) => saveQueueAttachmentFile(id, att, idx));
+  // Only pending (normal enqueue) or sent (already delivered directly,
+  // e.g. new-chat send carrying a Verify Gate) may be created directly;
+  // a sent item is never dispatched again, so it cannot duplicate-send.
+  const initialStatus = status === "sent" ? "sent" : "pending";
+  const initialVerifyStatus = String(verify_status || "").trim()
+    || (initialStatus === "sent" && String(verify_cmd || "").trim() ? "pending" : "");
   db.prepare(
-    `INSERT INTO queue_items (id, content, status, result_summary, updated_by, session_key, session_title, gemini_conv_id, image_path, images_json, attachments_json, plan_file, plan_line_text, folder_id, verify_cmd, verify_cwd, max_retries, retry_count, verify_status, sort_order, created_at, updated_at)
-     VALUES (?, ?, 'pending', '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO queue_items (id, content, status, result_summary, updated_by, session_key, session_title, gemini_conv_id, image_path, images_json, attachments_json, plan_file, plan_line_text, folder_id, verify_cmd, verify_cwd, max_retries, retry_count, verify_status, verify_snapshot, verify_fingerprint, sort_order, created_at, updated_at)
+     VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     clean,
+    initialStatus,
     String(updated_by || "User"),
     String(session_key || "").trim(),
     String(session_title || "").trim(),
@@ -1500,7 +1518,9 @@ export function addQueueItem({
     String(verify_cwd || "").trim(),
     Math.max(0, Math.min(10, Math.round(Number(max_retries ?? 3)) || 0)),
     Math.max(0, Math.round(Number(retry_count) || 0)),
-    String(verify_status || "").trim(),
+    initialVerifyStatus,
+    String(verify_snapshot || "").trim(),
+    String(verify_fingerprint || "").trim(),
     order,
     ts,
     ts,
@@ -1563,7 +1583,7 @@ export function reorderQueueItems(orderedIds = []) {
 
 export function updateQueueItem(
   id,
-  { content, status, sort_order, result_summary, updated_by, session_key, session_title, gemini_conv_id, images, keep_image_indices, attachments, keep_attachment_indices, cleanup_attachments, verify_cmd, verify_cwd, max_retries, retry_count, verify_status },
+  { content, status, sort_order, result_summary, updated_by, session_key, session_title, gemini_conv_id, images, keep_image_indices, attachments, keep_attachment_indices, cleanup_attachments, verify_cmd, verify_cwd, max_retries, retry_count, verify_status, verify_snapshot, verify_fingerprint },
 ) {
   const db = getDb();
   const existing = db.prepare("SELECT * FROM queue_items WHERE id = ?").get(id);
@@ -1685,9 +1705,11 @@ export function updateQueueItem(
     ? Math.max(0, Math.round(Number(retry_count)))
     : Math.max(0, Number(existing.retry_count || 0));
   const nextVerifyStatus = verify_status !== undefined ? String(verify_status || "").trim() : existing.verify_status || "";
+  const nextVerifySnapshot = verify_snapshot !== undefined ? String(verify_snapshot || "").trim() : existing.verify_snapshot || "";
+  const nextVerifyFingerprint = verify_fingerprint !== undefined ? String(verify_fingerprint || "").trim() : existing.verify_fingerprint || "";
   db.prepare(
     `UPDATE queue_items
-     SET content = ?, status = ?, result_summary = ?, updated_by = ?, session_key = ?, session_title = ?, gemini_conv_id = ?, image_path = ?, images_json = ?, attachments_json = ?, verify_cmd = ?, verify_cwd = ?, max_retries = ?, retry_count = ?, verify_status = ?, sort_order = ?, updated_at = ?
+     SET content = ?, status = ?, result_summary = ?, updated_by = ?, session_key = ?, session_title = ?, gemini_conv_id = ?, image_path = ?, images_json = ?, attachments_json = ?, verify_cmd = ?, verify_cwd = ?, max_retries = ?, retry_count = ?, verify_status = ?, verify_snapshot = ?, verify_fingerprint = ?, sort_order = ?, updated_at = ?
      WHERE id = ?`,
   ).run(
     nextContent,
@@ -1705,6 +1727,8 @@ export function updateQueueItem(
     nextMaxRetries,
     nextRetryCount,
     nextVerifyStatus,
+    nextVerifySnapshot,
+    nextVerifyFingerprint,
     nextOrder,
     nowIso(),
     id,

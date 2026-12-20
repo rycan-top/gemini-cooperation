@@ -371,6 +371,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       queueInputEl.value = (before + after).trimStart();
       selectedQueueTarget = { mode: "new", session_key: "", session_title: "新会话", gemini_conv_id: "" };
       renderQueueTargetSelect(true);
+      window.__COOPERATION_HUD__?.onQueueTargetChanged?.();
       toast("已切换到：新建独立 Gemini 会话");
       queueInputEl.focus();
       return;
@@ -630,6 +631,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       };
     }
     renderQueueTargetSelect();
+    window.__COOPERATION_HUD__?.onQueueTargetChanged?.();
   }
 
   let _lastQueueTargetHtml = "";
@@ -792,6 +794,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       }
       updateSendButtonLabel();
       releaseQueueTargetInteracting();
+      window.__COOPERATION_HUD__?.onQueueTargetChanged?.();
     };
   }
 
@@ -1063,6 +1066,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     }
     if (/\`\`\`diff\\n/.test(text)) badges.push("diff");
     if (/# Terminal output|\`\`\`text\\n/.test(text)) badges.push("终端");
+    if (/### RepoMap/.test(text)) badges.push("RepoMap");
     if (/### HANDOFF\\.md/.test(text)) badges.push("HANDOFF");
     if (/### PLAN\\.md/.test(text)) badges.push("PLAN");
     if (/### RESEARCH_NOTE\\.md/.test(text)) badges.push("调研笔记");
@@ -1148,7 +1152,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       queueSubTab,
       [...collapsedQueueGroups].sort().join(","),
       openSig,
-      items.map((x) => x.id + "|" + x.status + "|" + (x.sort_order ?? "") + "|" + (x.updated_at || "") + "|" + (x.image_count || 0) + "|" + (x.attachment_count || 0) + "|" + (x.session_key || "") + "|" + (x.content || "").length).join(";"),
+      items.map((x) => x.id + "|" + x.status + "|" + (x.sort_order ?? "") + "|" + (x.updated_at || "") + "|" + (x.image_count || 0) + "|" + (x.attachment_count || 0) + "|" + (x.session_key || "") + "|" + (x.content || "").length + "|" + (x.verify_cmd || "") + "|" + (x.max_retries ?? "") + "|" + (x.verify_status || "")).join(";"),
     ].join("#");
     if (!forceRender && renderSig === _lastQueueRenderSig) {
       return;
@@ -1215,6 +1219,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
                 <textarea class="queue-edit-textarea" data-q-edit-input="\${esc(item.id)}" placeholder="编辑排队内容，或直接 ⌘V 粘贴 / 拖入图片与文件…" aria-label="编辑排队内容">\${esc(item.content)}</textarea>
                 <div class="unified-img-strip" data-q-edit-imgs="\${esc(item.id)}" style="display:none;margin-top:6px;"></div>
                 <div class="queue-file-chips" data-q-edit-files="\${esc(item.id)}" style="display:none;margin-top:6px;"></div>
+                <input type="text" data-q-edit-verify="\${esc(item.id)}" value="\${esc(item.verify_cmd || "")}" placeholder="Verify Gate 命令（留空 = 不验证；自动推断的命令可在此改/删）" aria-label="编辑 Verify Gate 命令" style="width:100%;margin-top:6px;font-size:12px;" />
                 <div class="queue-edit-actions" style="justify-content:space-between;align-items:center;gap:8px;">
                   <div style="display:flex;align-items:center;gap:6px;">
                     <button class="btn xs" type="button" data-q-edit-add-img="\${esc(item.id)}" title="选择或追加图片与文本类文件（txt/md/json/csv/代码等）">+ 附件</button>
@@ -1240,7 +1245,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
               <div class="queue-text clamp-2" data-q-expand="\${esc(item.id)}" \${isEditable ? 'data-q-dbl-edit="' + esc(item.id) + '" title="点击展开/收起，双击直接编辑"' : 'title="点击展开/收起全文"'}>\${esc(parsed.displayText || (item.has_image ? "[图片附件]" : ""))}</div>
               \${thumbHtml}
               \${(item.attachments || []).length ? '<div class="queue-file-chips">' + item.attachments.map((a) => '<span class="queue-file-chip" title="' + esc(a.name) + (a.cleaned ? '（附件已随发送清理）' : '（发送时附在消息后）') + '"><span class="queue-file-chip-name">' + esc(a.name) + '</span><span class="card-meta">' + esc(formatFileSize(a.size)) + (a.cleaned ? ' · 已清理' : '') + '</span></span>').join("") + '</div>' : ''}
-              \${item.verify_cmd ? '<div class="card-meta">Verify: ' + esc(item.verify_cmd) + ' · 自修 ' + (item.retry_count || 0) + '/' + (item.max_retries ?? 3) + (item.verify_status ? ' · ' + esc(item.verify_status) : '') + '</div>' : ''}
+              \${item.verify_cmd ? '<div class="card-meta">Verify: ' + esc(item.verify_cmd) + ' · 自修 ' + (item.retry_count || 0) + '/' + (item.max_retries ?? 3) + (item.verify_status ? ' · ' + esc(item.verify_status) : '') + (isEditable ? ' <button class="btn xs" type="button" data-q-verify-del="' + esc(item.id) + '" title="删除此条的 Verify Gate（编辑可改命令）" style="padding:0 5px;font-size:11px;">×</button>' : '') + '</div>' : ''}
               \${item.result_summary ? '<div class="queue-result">' + esc(item.result_summary) + '</div>' : ''}
             </div>
             <div class="queue-row-actions">
@@ -1636,7 +1641,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       const totalFiles = hasDraft ? (keepFileIndices.length + addedFiles.length) : 0;
       if (!nextText && totalImgs === 0 && totalFiles === 0) return toast("内容、图片和附件不能同时为空");
       try {
-        const body = { content: nextText, updated_by: "User" };
+        const verifyEl = container.querySelector('[data-q-edit-verify="' + CSS.escape(id) + '"]');
+        const body = { content: nextText, updated_by: "User", verify_cmd: verifyEl ? verifyEl.value.trim() : undefined };
         if (hasDraft) {
           body.keep_image_indices = keepIndices;
           body.images = addedImages;
@@ -1760,6 +1766,16 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           toast("重回队列失败：" + (err?.message || err));
           btn.disabled = false;
         }
+      };
+    });
+    container.querySelectorAll("[data-q-verify-del]").forEach((btn) => {
+      btn.onclick = async () => {
+        await api("/api/cooperation/queue/" + encodeURIComponent(btn.dataset.qVerifyDel), {
+          method: "PATCH",
+          body: JSON.stringify({ verify_cmd: "", verify_status: "", updated_by: "User" }),
+        });
+        toast("已删除此条的 Verify Gate");
+        loadState();
       };
     });
     container.querySelectorAll("[data-q-del]").forEach((btn) => {
@@ -2226,7 +2242,22 @@ resolve({ ok: true, copied: false, pasted: false, ambiguous: true, timeout: true
     inputEl.focus();
 
     const verifyCmdVal = (document.getElementById("queueVerifyCmd")?.value || "").trim();
-    const verifyMaxRetriesVal = Number(document.getElementById("queueVerifyMaxRetries")?.value ?? 3);
+    const verifyMaxRetriesVal = Number(state?.settings?.verify_max_retries ?? window.__QUEUE_AUTOMATION_SETTINGS__?.verify_max_retries ?? 3);
+    // Change-aware Verify Gate: snapshot git state before send so the
+    // gate can skip when generation produced no code change.
+    let verifySnapshotVal = "";
+    if (verifyCmdVal) {
+      try {
+        const snapRes = await Promise.race([
+          api("/api/cooperation/queue/automation/prepare", {
+            method: "POST",
+            body: JSON.stringify({ snapshot_only: true, session_key: "snapshot", text: "" }),
+          }),
+          new Promise((resolve) => setTimeout(() => resolve(null), 900)),
+        ]);
+        verifySnapshotVal = snapRes?.git_snapshot || "";
+      } catch {}
+    }
     const enqueueForTarget = async (targetInfo, reasonToast) => {
       await api("/api/cooperation/queue", {
         method: "POST",
@@ -2239,6 +2270,7 @@ resolve({ ok: true, copied: false, pasted: false, ambiguous: true, timeout: true
           attachments: filesPayload,
           verify_cmd: verifyCmdVal,
           max_retries: verifyMaxRetriesVal,
+          verify_snapshot: verifySnapshotVal,
         }),
       });
       window.__COOPERATION_HUD__?.onPromptSubmitted?.(rawVal, targetInfo.session_key || "sess_default").catch?.(() => {});
@@ -2301,10 +2333,33 @@ resolve({ ok: true, copied: false, pasted: false, ambiguous: true, timeout: true
           checkBusyAfterSwitch: false,
         });
         clearOptimistic();
+        // New-chat + Verify Gate: the message is already delivered, so
+        // record it as a *sent* queue item carrying the gate. It is never
+        // dispatched again (no duplicate send); auto-drain runs the gate
+        // when generation ends and self-heals via queue-head retry.
+        if (verifyCmdVal && res.pasted) {
+          try {
+            await api("/api/cooperation/queue", {
+              method: "POST",
+              body: JSON.stringify({
+                content: val,
+                status: "sent",
+                session_key: res.session_key || "sess_default",
+                session_title: res.session_title || "新会话",
+                verify_cmd: verifyCmdVal,
+                max_retries: verifyMaxRetriesVal,
+                verify_snapshot: verifySnapshotVal,
+                updated_by: "VerifyGate",
+              }),
+            });
+            await loadState();
+            if (!autoDrainEnabled) startAutoDrainLoop();
+          } catch {}
+        }
         window.__COOPERATION_HUD__?.onPromptSubmitted?.(rawVal, res.session_key || "sess_default").catch?.(() => {});
         selectedQueueTarget = { mode: "auto", session_key: "", session_title: "", gemini_conv_id: "" };
         renderQueueTargetSelect();
-        toast(res.pasted ? ("✓ 已新建会话并送达" + (res.elapsed_ms ? (" (" + res.elapsed_ms + "ms)") : "")) : (res.hint || "已复制到剪贴板"));
+        toast(res.pasted ? ("✓ 已新建会话并送达" + (verifyCmdVal ? "（Verify Gate: " + verifyCmdVal + "，生成结束自动验证）" : "") + (res.elapsed_ms ? (" (" + res.elapsed_ms + "ms)") : "")) : (res.hint || "已复制到剪贴板"));
         setTimeout(() => { getDispatchBusyState({ includeSidebar: true }).catch(() => {}); }, 900);
         return;
       }
