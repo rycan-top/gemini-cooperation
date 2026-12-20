@@ -14,6 +14,7 @@ import {
   composeQueueItemSendText,
   cooperationEvents,
   deleteConversation,
+  dedupeGhostConversations,
   deleteFolder,
   deletePrompt,
   claimQueueItemForDispatch,
@@ -1368,11 +1369,16 @@ export async function handleCooperationRequest(req, res, pathname, url) {
         }
       }
 
+      // Clean up any pre-existing empty-ID ghost rows that duplicate a real conv_id row
+      const dedupeRes = dedupeGhostConversations();
+      if (dedupeRes.merged > 0) updatedCount += dedupeRes.merged;
+
       sendJson(res, 200, {
         ok: true,
         created: createdCount > 0,
         created_count: createdCount,
         updated_count: updatedCount,
+        deduped_count: dedupeRes.merged,
         error_count: errorCount,
         local_store_available: localStore.available,
         local_store_count: localStore.sessions.length,

@@ -65,10 +65,71 @@ export function emitToolEvent(evt) {
   return record;
 }
 
+function readRecentDiskAuditEvents(maxAgeMs, limit) {
+  try {
+    const logPath = getAuditLogPath();
+    if (!logPath || !fs.existsSync(logPath)) return [];
+    const st = fs.statSync(logPath);
+    if (!st.size) return [];
+    // Tail at most 64 KiB so frequent HUD polls stay sub-millisecond even on large logs.
+    const readBytes = Math.min(st.size, 65536);
+    const fd = fs.openSync(logPath, "r");
+    const buf = Buffer.allocUnsafe(readBytes);
+    try {
+      fs.readSync(fd, buf, 0, readBytes, st.size - readBytes);
+    } finally {
+      fs.closeSync(fd);
+    }
+    const text = buf.toString("utf8");
+    const lines = (st.size > readBytes ? text.slice(text.indexOf("\n") + 1) : text)
+      .split("\n")
+      .filter((l) => l.trim().startsWith("{"));
+    const cutoff = Date.now() - Math.max(1000, Number(maxAgeMs) || RECENT_TOOL_EVENT_TTL_MS);
+    const out = [];
+    for (let i = lines.length - 1; i >= 0 && out.length < limit; i -= 1) {
+      let rec;
+      try { rec = JSON.parse(lines[i]); } catch { continue; }
+      const tsStr = String(rec.timestamp || rec.ts || "");
+      const tsMs = tsStr ? Date.parse(tsStr) : 0;
+      if (!Number.isFinite(tsMs) || tsMs < cutoff) break;
+      out.push({
+        id: `disk-${tsMs}-${rec.tool || "unknown"}-${i}`,
+        tool: String(rec.tool || "unknown"),
+        status: rec.ok === false ? "error" : "ok",
+        hint: formatToolArgHint(rec.tool, rec.args),
+        elapsed_ms: typeof rec.durationMs === "number" ? rec.durationMs : null,
+        error: rec.error ? redactSecrets(String(rec.error)).slice(0, 300) : null,
+        caller: rec.caller || "",
+        client_id: rec.client_id || "",
+        ts: tsStr,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 export function getRecentToolEvents(limit = MAX_RECENT_TOOL_EVENTS, maxAgeMs = RECENT_TOOL_EVENT_TTL_MS) {
   pruneExpiredToolEvents(maxAgeMs);
   const n = Math.max(1, Math.min(Number(limit) || MAX_RECENT_TOOL_EVENTS, MAX_RECENT_TOOL_EVENTS));
-  return recentToolEvents.slice(0, n);
+  const mem = recentToolEvents.slice(0, n);
+  const disk = readRecentDiskAuditEvents(maxAgeMs, n);
+  if (!disk.length) return mem;
+  // Merge in-memory live events (including "running") with cross-process audit.jsonl entries (:3847 -> :3848).
+  const seen = new Set(
+    mem.map((e) => `${e.tool}|${Math.floor((Date.parse(e.ts || "") || 0) / 1000)}|${e.elapsed_ms ?? ""}`),
+  );
+  const merged = [...mem];
+  for (const d of disk) {
+    const key = `${d.tool}|${Math.floor((Date.parse(d.ts || "") || 0) / 1000)}|${d.elapsed_ms ?? ""}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push(d);
+    }
+  }
+  merged.sort((a, b) => (Date.parse(b.ts || "") || 0) - (Date.parse(a.ts || "") || 0));
+  return merged.slice(0, n);
 }
 
 export function emitWorkspaceChange(detail = {}) {

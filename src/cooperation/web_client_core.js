@@ -1479,6 +1479,13 @@ export const CLIENT_SCRIPT_PART = `(() => {
           targetConvId: c.gemini_conv_id || "",
           targetSessionTitle: c.title || "",
           targetSessionKey: c.session_key || "",
+          onLateResult: async (lateRes) => {
+            if (lateRes?.deleted_remote) {
+              await api("/api/cooperation/conversations/" + encodeURIComponent(convId) + "?suppress=1", { method: "DELETE" }).catch(() => {});
+              toast("✓ Gemini 远程删除延迟确认，已同步清理本地记录");
+              loadState();
+            }
+          },
         }).then(async (res) => {
           if (res?.deleted_remote) {
             await api("/api/cooperation/conversations/" + encodeURIComponent(convId) + "?suppress=1", { method: "DELETE" }).catch(() => {});

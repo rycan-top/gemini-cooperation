@@ -1004,6 +1004,65 @@ export function deleteConversation(idOrGeminiId) {
   return { deleted: true, id: row.id };
 }
 
+/**
+ * Merge & remove ghost conversation rows that lack a real `gemini_conv_id`
+ * whenever a real row (with non-empty `gemini_conv_id`) already exists for the
+ * same `session_key` or normalized title. Preserves any folder/tags/star/summary
+ * metadata from the ghost row; never merges two distinct real `gemini_conv_id`s.
+ */
+export function dedupeGhostConversations() {
+  const db = getDb();
+  const rows = db.prepare("SELECT * FROM conversations ORDER BY updated_at DESC").all();
+  const realByKey = new Map();
+  const realByTitle = new Map();
+  for (const r of rows) {
+    const cid = String(r.gemini_conv_id || "").trim();
+    if (!cid) continue;
+    const sk = String(r.session_key || "").trim();
+    const tl = String(r.title || "").trim().toLowerCase();
+    if (sk && sk !== "sess_default" && !realByKey.has(sk)) realByKey.set(sk, r);
+    if (tl && !realByTitle.has(tl)) realByTitle.set(tl, r);
+  }
+  let merged = 0;
+  for (const r of rows) {
+    if (String(r.gemini_conv_id || "").trim()) continue;
+    const sk = String(r.session_key || "").trim();
+    const tl = String(r.title || "").trim().toLowerCase();
+    const real = (sk && sk !== "sess_default" ? realByKey.get(sk) : null) || (tl ? realByTitle.get(tl) : null);
+    if (!real || real.id === r.id) continue;
+
+    // Preserve any user-curated metadata from the ghost onto the real row if missing
+    const mergedFolder = real.folder_id || r.folder_id || null;
+    const realTags = parseJsonArray(real.tags);
+    const ghostTags = parseJsonArray(r.tags);
+    const mergedTags = normalizeTags([...realTags, ...ghostTags]);
+    const mergedStar = real.is_starred || r.is_starred ? 1 : 0;
+    const mergedSummary = String(real.summary || "").trim() || String(r.summary || "").trim();
+    const mergedExport = String(real.export_path || "").trim() || String(r.export_path || "").trim();
+    const needsUpdate =
+      mergedFolder !== real.folder_id ||
+      mergedTags.length !== realTags.length ||
+      mergedStar !== real.is_starred ||
+      mergedSummary !== (real.summary || "") ||
+      mergedExport !== (real.export_path || "");
+    if (needsUpdate) {
+      db.prepare(
+        "UPDATE conversations SET folder_id = ?, tags = ?, is_starred = ?, summary = ?, export_path = ? WHERE id = ?",
+      ).run(mergedFolder, JSON.stringify(mergedTags), mergedStar, mergedSummary, mergedExport, real.id);
+      real.folder_id = mergedFolder;
+      real.tags = JSON.stringify(mergedTags);
+      real.is_starred = mergedStar;
+      real.summary = mergedSummary;
+      real.export_path = mergedExport;
+    }
+    db.prepare("DELETE FROM conversations WHERE id = ?").run(r.id);
+    try { removeConversationFromFts(r.id); } catch {}
+    merged += 1;
+  }
+  if (merged > 0) emitChange("conversations", "deduped", null);
+  return { merged };
+}
+
 // ==================== EXPORT ====================
 
 function safeFilename(title) {

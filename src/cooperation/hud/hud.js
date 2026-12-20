@@ -27,6 +27,7 @@
   let newSessionAutoKey = "";
   let lastAutoWorkspace = "";
   let autoVerifyValue = "";
+  const dismissedAutoChips = new Set(); // sessionKey::kind or __new__::kind — respects user × removal
 
   const H = () => window.__COOPERATION_HOOKS__ || {};
   const api = (...args) => H().api(...args);
@@ -269,6 +270,12 @@
       .join("");
     bar.querySelectorAll("[data-rm-chip]").forEach((btn) => {
       btn.onclick = () => {
+        const removed = attachedChips.find((x) => x.id === btn.dataset.rmChip);
+        if (removed?.auto && removed.kind) {
+          const sk = removed.auto_session_key || autoTargetInfo().session_key || "";
+          if (sk) dismissedAutoChips.add(sk + "::" + removed.kind);
+          if (removed.auto_is_new_session) dismissedAutoChips.add("__new__::" + removed.kind);
+        }
         attachedChips = attachedChips.filter((x) => x.id !== btn.dataset.rmChip);
         renderAttachedChips();
         scheduleDraftSave();
@@ -474,6 +481,26 @@
     return target;
   }
 
+  function pruneDisabledAutoChips(settingsObj) {
+    if (!settingsObj) return;
+    const before = attachedChips.length;
+    attachedChips = attachedChips.filter((c) => {
+      if (!c.auto) return true;
+      if (settingsObj.auto_enabled === false) return false;
+      if (c.kind === "repo_map" && settingsObj.auto_repo_map === false) return false;
+      if (c.kind === "handoff" && settingsObj.auto_handoff === false) return false;
+      return true;
+    });
+    if (attachedChips.length !== before) renderAttachedChips();
+  }
+
+  function isAutoChipDismissed(sessionKey, isNewSession, kind) {
+    if (!kind) return false;
+    if (sessionKey && dismissedAutoChips.has(sessionKey + "::" + kind)) return true;
+    if (isNewSession && dismissedAutoChips.has("__new__::" + kind)) return true;
+    return false;
+  }
+
   function dropStaleAutoChips(sessionKey, workspace) {
     const before = attachedChips.length;
     attachedChips = attachedChips.filter(
@@ -516,8 +543,11 @@
       if (includeText) applyAutoVerifySuggestion(data);
       return;
     }
+    if (data.settings) pruneDisabledAutoChips(data.settings);
     dropStaleAutoChips(sessionKey, data.workspace || "");
+    const addedChips = [];
     for (const chip of data.chips || []) {
+      if (!forceHandoff && isAutoChipDismissed(sessionKey, Boolean(target.is_new_session), chip.kind)) continue;
       if (attachedChips.some((c) => c.kind === chip.kind)) continue;
       addAttachedChip({
         kind: chip.kind,
@@ -525,11 +555,13 @@
         text: chip.text,
         auto: true,
         auto_session_key: sessionKey,
+        auto_is_new_session: Boolean(target.is_new_session),
         auto_workspace: data.workspace || "",
       });
+      addedChips.push(chip);
     }
-    if ((data.chips || []).length) {
-      toast("已自动附带 " + data.chips.map((c) => c.label).join("、") + "（发送前可移除）");
+    if (addedChips.length) {
+      toast("已自动附带 " + addedChips.map((c) => c.label).join("、") + "（发送前可移除）");
     }
     // Only text-bearing prepares may fill/withdraw the Verify command;
     // session/workspace triggers must not clear an existing auto fill.
@@ -1437,6 +1469,9 @@
       renderAttachedChips();
       autoVerifyValue = "";
       newSessionAutoKey = "";
+      for (const key of [...dismissedAutoChips]) {
+        if (key.startsWith("__new__::")) dismissedAutoChips.delete(key);
+      }
       // Clear saved draft
       const k = sessionKey || getSessionKey();
       try { localStorage.removeItem(DRAFT_LS_PREFIX + k); } catch {}
@@ -1457,6 +1492,7 @@
       scheduleQueueAutomation({ includeText: Boolean(document.getElementById("queueInput")?.value.trim()) });
     },
     onQueueAutomationSettingsChanged() {
+      pruneDisabledAutoChips(window.__QUEUE_AUTOMATION_SETTINGS__);
       scheduleQueueAutomation({ includeText: Boolean(document.getElementById("queueInput")?.value.trim()) });
     },
     getAutoVerifyCommand() {
