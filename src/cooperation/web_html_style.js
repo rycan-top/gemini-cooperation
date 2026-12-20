@@ -577,8 +577,7 @@ export const COOPERATION_STYLE = `  :root {
     justify-content: space-between;
     gap: 12px;
     flex-wrap: nowrap;
-    overflow-x: auto;
-    scrollbar-width: none;
+    overflow: visible;
   }
   header::-webkit-scrollbar { display: none; }
   .brand {
@@ -714,6 +713,7 @@ export const COOPERATION_STYLE = `  :root {
     background: linear-gradient(90deg, transparent, var(--text) 18%, var(--text) 82%, transparent);
     border-radius: var(--r-sm);
   }
+  .nav-more-popover { z-index: 60; }
   .nav-more-popover .tab-btn {
     width: 100%;
     text-align: left;

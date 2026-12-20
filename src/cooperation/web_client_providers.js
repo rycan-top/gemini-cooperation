@@ -16,23 +16,29 @@ export const CLIENT_SCRIPT_PART = `
   }
   async function provLoad(attempt = 0) {
     const root = provRoot(); if (!root) return;
-    root.innerHTML = '<div class="card" style="padding:10px 12px;margin-bottom:10px;"><b>厂商额度</b> <span class="card-meta">正在加载 Gemini / Muse…</span></div>';
+    root.innerHTML = '<div class="card" style="padding:10px 12px;margin-bottom:10px;"><b>各厂商额度与余额</b> <span class="card-meta">正在加载 Gemini / Muse…</span></div>';
     try { const r = await api("/api/cooperation/providers"); provCfg = r.config; }
     catch {
       if (attempt < 5) { setTimeout(() => provLoad(attempt + 1), 1000 * (attempt + 1)); return; }
-      root.innerHTML = '<div class="card" style="padding:10px 12px;margin-bottom:10px;"><b>厂商额度</b> <span class="card-meta">加载失败</span> <button type="button" class="btn xs" onclick="location.reload()">重新加载</button></div>';
+      root.innerHTML = '<div class="card" style="padding:10px 12px;margin-bottom:10px;"><b>各厂商额度与余额</b> <span class="card-meta">加载失败</span> <button type="button" class="btn xs" onclick="location.reload()">重新加载</button></div>';
       return;
     }
     provRender(); provFetch();
   }
   function provHideLegacy() {
+    const root = provRoot(); if (!root) return;
     document.querySelectorAll('.quota-section-fold-title').forEach(el => {
       if (el.textContent.includes('DeepSeek 额度与余额')) {
         const sec = el.closest('details') || el.parentElement;
+        if (sec && sec.parentElement && root.parentElement !== sec.parentElement) {
+          sec.parentElement.insertBefore(root, sec);
+        }
         if (sec) sec.style.display = 'none';
       }
     });
   }
+  // Dashboard re-renders wipe/reorder sections; keep panel at legacy DeepSeek spot.
+  new MutationObserver(() => provHideLegacy()).observe(document.body, { childList: true, subtree: true });
   async function provSave() {
     const r = await api("/api/cooperation/providers/config", { method: "POST", body: JSON.stringify({ config: provCfg }) });
     provCfg = r.config; provRender();
@@ -51,7 +57,7 @@ export const CLIENT_SCRIPT_PART = `
     const p = provActive();
     const tabs = enabled.map(x =>
       '<button type="button" class="btn' + (p && x.id === p.id ? " primary" : "") + '" data-prov-tab="' + esc(x.id) + '">' + esc(x.name) + "</button>").join("");
-    let html = '<div style="position:sticky;top:0;z-index:20;display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;padding:10px 12px;border:1px solid var(--border,rgba(0,0,0,.12));border-radius:12px;background:var(--card,rgba(255,255,255,.92));"><b style="margin-right:2px;">厂商额度</b>' + tabs +
+    let html = '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;padding:10px 12px;border:1px solid var(--border,rgba(0,0,0,.12));border-radius:12px;background:var(--card,rgba(255,255,255,.92));"><b style="margin-right:2px;">各厂商额度与余额</b>' + tabs +
       '<button type="button" class="btn xs" id="provManageBtn" style="margin-left:auto;">+ 管理厂商</button></div>';
     if (provManageOpen) {
       html += '<div class="card" style="padding:10px;margin-bottom:8px;"><div class="card-meta">勾选显示的厂商（没订阅的可隐藏或删除），顺序即 Tab 顺序：</div>' +

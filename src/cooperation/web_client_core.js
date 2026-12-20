@@ -306,8 +306,8 @@ export const CLIENT_SCRIPT_PART = `(() => {
 
   async function api(url, opts = {}) {
     const headers = { ...(opts.headers || {}) };
+    headers["X-Cooperation-Token"] = TOKEN;
     if (opts.method && opts.method !== "GET") {
-      headers["X-Cooperation-Token"] = TOKEN;
       if (opts.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
     }
     const res = await fetch(url, { ...opts, headers });
