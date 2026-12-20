@@ -58,14 +58,38 @@ extension AppDelegate {
 
     func ensureHotNodeModulesSymlink(at serverDir: URL) {
         let fm = FileManager.default
-        let bundledMods = embeddedServerRootURL().appendingPathComponent("node_modules")
-        guard fm.fileExists(atPath: bundledMods.path) else { return }
-        let targetLink = serverDir.appendingPathComponent("node_modules")
-        if let dest = try? fm.destinationOfSymbolicLink(atPath: targetLink.path), dest == bundledMods.path {
-            return
+        let bundledRoot = embeddedServerRootURL()
+        let bundledMods = bundledRoot.appendingPathComponent("node_modules")
+        if fm.fileExists(atPath: bundledMods.path) {
+            let targetLink = serverDir.appendingPathComponent("node_modules")
+            if (try? fm.destinationOfSymbolicLink(atPath: targetLink.path)) != bundledMods.path {
+                try? fm.removeItem(at: targetLink)
+                try? fm.createSymbolicLink(at: targetLink, withDestinationURL: bundledMods)
+            }
         }
-        try? fm.removeItem(at: targetLink)
-        try? fm.createSymbolicLink(at: targetLink, withDestinationURL: bundledMods)
+        // Symlink heavy static assets from the installed .app when omitted from
+        // slim hot-update bundles (~450 KB vs ~3.3 MB). If a hot bundle ships
+        // its own updated copy of any path, keep the hot bundle's copy.
+        let sharedAssets = [
+            "src/cooperation/vendor",
+            "src/cooperation/hud/assets",
+            "src/apps/voyager-probe.html",
+        ]
+        for rel in sharedAssets {
+            let src = bundledRoot.appendingPathComponent(rel)
+            let dst = serverDir.appendingPathComponent(rel)
+            guard fm.fileExists(atPath: src.path) else { continue }
+            if fm.fileExists(atPath: dst.path) {
+                // Keep real directory/file shipped by hot bundle; refresh stale symlink if needed
+                if let existingDest = try? fm.destinationOfSymbolicLink(atPath: dst.path), existingDest != src.path {
+                    try? fm.removeItem(at: dst)
+                    try? fm.createSymbolicLink(at: dst, withDestinationURL: src)
+                }
+                continue
+            }
+            try? fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? fm.createSymbolicLink(at: dst, withDestinationURL: src)
+        }
     }
 
     /// Resolve active server root: prefer `~/.gemini-cooperation/hot-server` when valid, healthy, and version >= bundled shell version.
@@ -110,6 +134,18 @@ extension AppDelegate {
         }
         if hotUpdateInProgress {
             reply(["ok": false, "error": "热更新正在进行中，请稍候"])
+            return
+        }
+        let shellVer = appShortVersion()
+        let bundledBuild = (Bundle.main.infoDictionary?["GCBundledBuild"] as? String) ?? ""
+        let verCmp = compareSemverStrings(version, shellVer)
+        if verCmp < 0 || (verCmp == 0 && !bundledBuild.isEmpty && (build.isEmpty || build <= bundledBuild)) {
+            reply(["ok": false, "skipped": true, "error": "当前内置版本已是最新或更新，已跳过旧的热更新包"])
+            return
+        }
+        let activeResolved = resolveActiveServerRoot()
+        if activeResolved.isHot && verCmp == 0 && !build.isEmpty && activeResolved.hotBuild == build {
+            reply(["ok": false, "skipped": true, "error": "当前已运行该热更新版本，无需重复应用"])
             return
         }
         guard let url = URL(string: bundleUrlString), url.scheme == "https" else {

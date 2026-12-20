@@ -240,13 +240,19 @@ export async function checkForUpdates({
 
 const DEFAULT_HOT_MANIFEST_URL = `https://github.com/${DEFAULT_REPO}/releases/download/hot-latest/hot-manifest.json`;
 
-/** @returns {{ current_version: string, shell_version: string, hot_active: boolean, hot_build: string }} */
+/** @returns {{ current_version: string, shell_version: string, hot_active: boolean, hot_build: string, bundled_build: string, effective_build: string }} */
 export function getHotUpdateRuntimeInfo() {
+  const hotActive = process.env.GEMINI_COOPERATION_HOT_ACTIVE === "1";
+  const hotBuild = String(process.env.GEMINI_COOPERATION_HOT_BUILD || "").trim();
+  const bundledBuild = String(process.env.GEMINI_COOPERATION_BUNDLED_BUILD || "").trim();
+  const effectiveBuild = (hotActive && hotBuild) ? hotBuild : bundledBuild;
   return {
     current_version: getCurrentAppVersion(),
     shell_version: String(process.env.GEMINI_COOPERATION_SHELL_VERSION || getCurrentAppVersion()).trim().replace(/^v/, ""),
-    hot_active: process.env.GEMINI_COOPERATION_HOT_ACTIVE === "1",
-    hot_build: String(process.env.GEMINI_COOPERATION_HOT_BUILD || "").trim(),
+    hot_active: hotActive,
+    hot_build: hotBuild,
+    bundled_build: bundledBuild,
+    effective_build: effectiveBuild,
   };
 }
 
@@ -307,8 +313,14 @@ export async function checkForHotUpdate({ manifestUrl, repo } = {}) {
     const needsShellUpgrade = compareSemver(minShell, runtime.shell_version) > 0;
     const versionNewer = compareSemver(latestVersion, runtime.current_version) > 0;
     const versionEqual = compareSemver(latestVersion, runtime.current_version) === 0;
-    const buildChanged = Boolean(latestBuild) && latestBuild !== runtime.hot_build;
-    const hasHotUpdate = !needsShellUpgrade && (versionNewer || (versionEqual && buildChanged));
+    // Compare against effective_build (active hot build, or bundled build when running bundled).
+    // Build stamps use YYYYMMDDHHMMSS-<commit>, so lexicographical > prevents downgrading
+    // a newer local/bundled build to an older hot-latest manifest (which causes an infinite reload loop).
+    const effectiveBuild = runtime.effective_build || runtime.hot_build || runtime.bundled_build;
+    const buildNewer = Boolean(latestBuild) && (
+      effectiveBuild ? latestBuild > effectiveBuild : latestBuild !== runtime.hot_build
+    );
+    const hasHotUpdate = !needsShellUpgrade && (versionNewer || (versionEqual && buildNewer));
 
     return {
       ok: true,

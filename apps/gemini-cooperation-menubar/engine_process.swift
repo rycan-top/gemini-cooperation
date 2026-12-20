@@ -226,6 +226,9 @@ extension AppDelegate {
         env["LC_CTYPE"] = "UTF-8"
         env["GEMINI_COOPERATION_ENV_FILE"] = userDataDirectoryURL().appendingPathComponent(".env").path
         env["GEMINI_COOPERATION_SHELL_VERSION"] = appShortVersion()
+        if let bundledBuild = Bundle.main.infoDictionary?["GCBundledBuild"] as? String, !bundledBuild.isEmpty {
+            env["GEMINI_COOPERATION_BUNDLED_BUILD"] = bundledBuild
+        }
         env["GEMINI_COOPERATION_HOT_ACTIVE"] = resolved.isHot ? "1" : "0"
         if !resolved.hotBuild.isEmpty {
             env["GEMINI_COOPERATION_HOT_BUILD"] = resolved.hotBuild

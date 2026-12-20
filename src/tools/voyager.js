@@ -1,4 +1,5 @@
 import { homeDir } from "../platform.js";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -13,8 +14,21 @@ export const MCP_APP_MIME = "text/html;profile=mcp-app";
 const DEFAULT_HTML_PATH = path.resolve(__dirname, "..", "apps", "voyager-probe.html");
 const REPORT_DIR = path.join(homeDir(), ".gemini", "mac-mcp-run", "voyager-probe");
 
+function resolveBundledFallbackHtml() {
+  try {
+    const serverRoot = path.resolve(__dirname, "..", "..");
+    const realMods = fsSync.realpathSync(path.join(serverRoot, "node_modules"));
+    const bundled = path.join(path.dirname(realMods), "src", "apps", "voyager-probe.html");
+    if (fsSync.existsSync(bundled)) return bundled;
+  } catch {
+    // ignore
+  }
+  return DEFAULT_HTML_PATH;
+}
+
 async function loadProbeHtml() {
-  const htmlPath = process.env.MAC_MCP_VOYAGER_PROBE_HTML || DEFAULT_HTML_PATH;
+  const htmlPath = process.env.MAC_MCP_VOYAGER_PROBE_HTML
+    || (fsSync.existsSync(DEFAULT_HTML_PATH) ? DEFAULT_HTML_PATH : resolveBundledFallbackHtml());
   return fs.readFile(htmlPath, "utf8");
 }
 

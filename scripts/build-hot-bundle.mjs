@@ -47,7 +47,21 @@ const manifestPath = path.join(DIST_DIR, "hot-manifest.json");
 
 execFileSync(
   "tar",
-  ["-czf", bundlePath, "--exclude=.DS_Store", "--exclude=*.map", "-C", REPO_ROOT, ...includeItems],
+  [
+    "-czf",
+    bundlePath,
+    "--exclude=.DS_Store",
+    "--exclude=*.map",
+    // Static 3rd-party libs, wallpapers & prebuilt voyager HTML rarely change and
+    // account for ~85% (~2.85 MB) of the tarball; the shell symlinks (and Node
+    // falls back to) the installed .app's copies automatically.
+    "--exclude=src/cooperation/vendor",
+    "--exclude=src/cooperation/hud/assets",
+    "--exclude=src/apps/voyager-probe.html",
+    "-C",
+    REPO_ROOT,
+    ...includeItems,
+  ],
   { stdio: "inherit" }
 );
 

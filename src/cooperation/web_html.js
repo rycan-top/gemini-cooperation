@@ -36,7 +36,6 @@ ${renderCooperationBody()}
 <script>window.__COOPERATION_TOKEN__ = ${JSON.stringify(token)};</script>
 <script src="/cooperation/vendor/marked.min.js" onerror="window.__OFFLINE_CDN__=true"></script>
 <script src="/cooperation/vendor/katex.min.js" onerror="window.__OFFLINE_CDN__=true"></script>
-<script src="/cooperation/vendor/mermaid.min.js" onerror="window.__OFFLINE_CDN__=true"></script>
 <script src="/cooperation/vendor/html2canvas.min.js" onerror="window.__OFFLINE_CDN__=true"></script>
 <script>
 ${CLIENT_CORE}

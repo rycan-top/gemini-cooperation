@@ -603,6 +603,17 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         return info;
       }
 
+      // Guard against silent reload loops: never silently re-attempt the exact
+      // same hot build within the same session if it was already tried.
+      const attemptKey = "gc_hot_attempted_build_v1";
+      const buildSig = (info.latest_version || "") + "@" + (info.latest_build || "");
+      if (silent && buildSig !== "@") {
+        try {
+          if (sessionStorage.getItem(attemptKey) === buildSig) return info;
+          sessionStorage.setItem(attemptKey, buildSig);
+        } catch {}
+      }
+
       if (btn && !silent) btn.textContent = "更新中…";
       if (!silent) toast("正在下载并校验热更新包（~" + Math.max(1, Math.round((info.size_bytes || 0) / 1024)) + " KB）…");
 
