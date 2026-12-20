@@ -280,13 +280,12 @@ flowchart LR
       </div>
       <div class="mcp-status-strip-actions">
         <button id="btnHudEstop" class="estop-btn" type="button" title="冻结所有写入与命令工具，并向运行中的 shell 发送 SIGINT">急停</button>
-        <button id="btnToggleAllMcpFolds" class="btn xs" type="button">展开全部</button>
         <button id="btnRefreshMcpTab" class="btn xs primary" type="button">刷新</button>
         <button id="btnOpenAuditModal" class="btn xs" type="button" title="在当前窗口悬浮查看工具调用审计日志、文件快照与传输层诊断">审计台</button>
       </div>
     </div>
 
-    <details class="settings-advanced-details mcp-fold" id="mcpFoldProfile" open>
+    <details class="settings-advanced-details mcp-fold" id="mcpFoldProfile">
       <summary class="settings-advanced-summary">模型可见工具档位（Profile）</summary>
       <div class="settings-advanced-body" style="padding:4px 14px 8px;">
     <div class="settings-row">
@@ -307,7 +306,7 @@ flowchart LR
       </div>
     </details>
 
-    <details class="settings-advanced-details mcp-fold" id="mcpFoldCatalog" open>
+    <details class="settings-advanced-details mcp-fold" id="mcpFoldCatalog">
       <summary class="settings-advanced-summary">
         <span>已注册 MCP 工具分类目录</span>
         <span id="mcpCatalogCountMeta" class="card-meta" style="margin-left:8px;font-weight:500;">加载中…</span>
@@ -317,7 +316,7 @@ flowchart LR
       </div>
     </details>
 
-    <details class="settings-advanced-details mcp-fold" id="mcpFoldTunnel" open>
+    <details class="settings-advanced-details mcp-fold" id="mcpFoldTunnel">
       <summary class="settings-advanced-summary">公网隧道与域名选择器（ngrok / Cloudflare / Tailscale / 自定义）</summary>
       <div class="settings-advanced-body" style="padding:12px 14px 14px;">
         <div id="tunnelSelectorRoot"><div class="card-meta">切换到 MCP 标签时自动检测隧道状态…</div></div>
@@ -354,7 +353,7 @@ flowchart LR
       </div>
     </details>
 
-    <details class="settings-advanced-details mcp-fold" id="mcpFoldTools" open>
+    <details class="settings-advanced-details mcp-fold" id="mcpFoldTools">
       <summary class="settings-advanced-summary mcp-tools-summary">
         <div class="mcp-status-strip-main">
           <span class="mcp-exec-label">MCP 执行过程</span>

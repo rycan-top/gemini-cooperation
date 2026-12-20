@@ -105,6 +105,10 @@ assert.ok(hudHtml.includes('closest?.("#toolProfileMenu")'),
   "outside-click close check accounts for the portaled menu");
 assert.ok(hudHtml.includes('getElementById("btnToolProfile")?.addEventListener("click"'),
   "profile button click handler is bound");
+assert.ok(!hudHtml.includes('id="btnToggleAllMcpFolds"'),
+  "MCP tab must not include the removed toggle-all folds button");
+assert.ok(!/<details[^>]*class="[^"]*mcp-fold[^"]*"[^>]*\bopen\b/.test(hudHtml),
+  "all MCP tab folds must be collapsed by default");
 
 
 // switch_tool_profile: model self-switch toggles enabled set + persists .env

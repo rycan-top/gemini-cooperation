@@ -502,15 +502,6 @@
     bindResearchActions(root);
   }
 
-  function syncMcpFoldToggleLabel() {
-    const btn = document.getElementById("btnToggleAllMcpFolds");
-    if (!btn) return;
-    const folds = Array.from(document.querySelectorAll("#view-mcp details.mcp-fold"));
-    if (!folds.length) return;
-    const allOpen = folds.every((d) => d.open);
-    btn.textContent = allOpen ? "折叠全部" : "展开全部";
-  }
-
   function updateMcpTabBadge() {
     const badge = document.getElementById("mcpPendingBadge");
     const pinCount = Array.isArray(pinState?.pending) ? pinState.pending.length : 0;
@@ -525,7 +516,6 @@
       const resFold = document.getElementById("mcpFoldResearch");
       if (resFold && !resFold.open) resFold.open = true;
     }
-    syncMcpFoldToggleLabel();
     if (!badge) return;
     const total = pinCount + jobCount;
     badge.textContent = total > 0 ? String(total) : "";
@@ -941,20 +931,6 @@
     e.stopPropagation();
     refreshAll();
   });
-
-  document.getElementById("btnToggleAllMcpFolds")?.addEventListener("click", (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    const folds = Array.from(document.querySelectorAll("#view-mcp details.mcp-fold"));
-    const allOpen = folds.every((d) => d.open);
-    folds.forEach((d) => { d.open = !allOpen; });
-    syncMcpFoldToggleLabel();
-  });
-
-  document.querySelectorAll("#view-mcp details.mcp-fold").forEach((d) => {
-    d.addEventListener("toggle", syncMcpFoldToggleLabel);
-  });
-  syncMcpFoldToggleLabel();
 
   window.__COOPERATION_OPS__ = {
     refreshAll,

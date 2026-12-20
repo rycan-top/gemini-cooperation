@@ -61,11 +61,19 @@ if [[ "${VARIANT}" == "auto" ]]; then
 fi
 
 # Query GitHub Latest Release API for the exact matching DMG asset URL
-echo "→ 正在获取最新版本下载链接（${REPO} · ${VARIANT}）..."
+HOST_ARCH="$(uname -m)"
+[[ "${HOST_ARCH}" == "aarch64" ]] && HOST_ARCH="arm64"
+echo "→ 正在获取最新版本下载链接（${REPO} · ${VARIANT} · ${HOST_ARCH}）..."
 API_JSON="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest")"
-DMG_URL="$(echo "${API_JSON}" | grep -Eo "https://github\.com/${REPO}/releases/download/[^\"]+${VARIANT}\.dmg" | head -n 1 || true)"
+DMG_URL=""
+if [[ "${VARIANT}" == "standalone" ]]; then
+  DMG_URL="$(echo "${API_JSON}" | grep -Eo "https://github\.com/${REPO}/releases/download/[^\"]+${HOST_ARCH}-standalone\.dmg" | head -n 1 || true)"
+fi
 if [[ -z "${DMG_URL}" ]]; then
-  # Fallback to any arm64 dmg if variant-specific asset isn't present
+  DMG_URL="$(echo "${API_JSON}" | grep -Eo "https://github\.com/${REPO}/releases/download/[^\"]+${VARIANT}\.dmg" | head -n 1 || true)"
+fi
+if [[ -z "${DMG_URL}" ]]; then
+  # Fallback to any matching arch dmg if variant-specific asset isn't present
   DMG_URL="$(echo "${API_JSON}" | grep -Eo "https://github\.com/${REPO}/releases/download/[^\"]+\.dmg" | head -n 1 || true)"
 fi
 if [[ -z "${DMG_URL}" ]]; then

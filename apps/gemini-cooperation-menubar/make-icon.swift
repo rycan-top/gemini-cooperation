@@ -92,7 +92,6 @@ let specs: [(Int, String)] = [
     (256, "icon_256x256.png"),
     (512, "icon_256x256@2x.png"),
     (512, "icon_512x512.png"),
-    (1024, "icon_512x512@2x.png"),
 ]
 
 for (px, filename) in specs {
