@@ -1207,7 +1207,7 @@
           const stIcon = e.status === "running" ? "⏳" : e.status === "error" ? "✗" : "✓";
           const dur = e.elapsed_ms != null ? (e.elapsed_ms / 1000).toFixed(1) + "s" : "";
           const tsLabel = e.ts ? new Date(e.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "";
-          const rightMeta = [e.caller ? "来源 " + e.caller : "", dur, tsLabel].filter(Boolean).join(" · ");
+          const rightMeta = [e.caller ? "来源 " + (e.caller === "本地" ? "本机界面" : e.caller) : "", dur, tsLabel].filter(Boolean).join(" · ");
           return (
             '<div class="tool-feed-row">' +
             '<div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' +

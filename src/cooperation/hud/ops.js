@@ -1054,7 +1054,7 @@
         rows.map((e) => (
           '<tr>' +
             '<td class="audit-td-time">' + esc(e.timestamp ? new Date(e.timestamp).toLocaleString('zh-CN',{hour12:false}) : '') + '</td>' +
-            '<td>' + esc(e.caller || '本地') + '</td>' + '<td><code>' + esc(e.tool) + '</code></td>' +
+            '<td>' + esc(e.caller === '本地' ? '本机界面' : (e.caller || '本机界面')) + '</td>' + '<td><code>' + esc(e.tool) + '</code></td>' +
             '<td><span class="news-badge ' + (e.ok ? "ok" : "bad") + '">' + (e.ok ? "OK" : "ERR") + '</span></td>' +
             '<td class="audit-td-num">' + esc(e.durationMs ?? "-") + ' ms</td>' +
             '<td class="audit-td-args"><code>' + esc(JSON.stringify(e.args || {})) + (e.error ? (" | ERR: " + esc(e.error)) : "") + '</code></td>' +
