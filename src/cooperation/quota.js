@@ -1287,7 +1287,7 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
   const colabCap = isUltra ? 400 : (isFree ? 0 : 200);
   const julesCap = isUltra ? 300 : (isFree ? 15 : 100);
   const julesConcurrency = isUltra ? 60 : (isFree ? 3 : 15);
-  const storageCapGb = isUltra ? 30720 : (isFree ? 15 : 2048);
+  const storageCapGb = isUltra ? 30720 : (isFree ? 15 : 5120);
   const storageCapLabel = isUltra ? "30 TB" : (isFree ? "15 GB" : "5 TB");
 
   // Gemini.app official dual-window quota (per-account) + local turn stats + A/B silent channel priority status
