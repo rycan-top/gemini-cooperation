@@ -119,24 +119,11 @@ export function renderCooperationBody() {
           <div id="queueTargetMenu" class="queue-target-menu" role="listbox" aria-label="匹配的 Gemini 会话" hidden></div>
         </div>
         <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
-          <span id="dispatchModeStatus" class="q-badge done">空闲</span>
+          <button id="btnQueueNewChat" class="btn xs" type="button" aria-pressed="false" title="一键切换到新建独立会话（点击后自动填入目标会话）">+ 新会话</button>
           <button id="btnClearSentQueue" class="btn xs" type="button">清理已完</button>
         </div>
       </div>
-      <div class="ctx-quick-bar auto-status-bar" style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0;align-items:center;">
-        <label class="hig-switch" aria-label="队列自动化总开关" title="队列自动化总开关（RepoMap / HANDOFF / Verify Gate）">
-          <input id="chkQueueAutoMaster" type="checkbox" checked />
-          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
-        </label>
-        <span class="card-meta">Auto</span>
-        <button id="btnChipRepoMap" class="btn xs auto-micro-badge" type="button" title="RepoMap：新会话首条自动附带；点击可单次开关本条">Map</button>
-        <button id="btnChipHandoff2" class="btn xs auto-micro-badge" type="button" title="HANDOFF：新会话首条自动附带摘要；点击可单次开关本条">Handoff</button>
-        <button id="btnGateBadge" class="btn xs auto-micro-badge" type="button" title="Verify Gate：编码任务自动推断命令；点击可改命令">Gate · 未绑定</button>
-      </div>
       <div id="composerChipsBar" class="composer-chips-bar"></div>
-      <div id="queueVerifyRow" style="display:none;gap:6px;align-items:center;margin:6px 0;flex-wrap:wrap;">
-        <input id="queueVerifyCmd" type="text" placeholder="Verify Gate 命令（编码任务自动推断填入，可改可删；填写后本条入队，生成结束自动验证/自修）" style="flex:1;min-width:180px;font-size:12px;" aria-label="Verify Gate 命令" />
-      </div>
       <div id="unifiedComposerBox" class="unified-input-box">
         <div id="composerCmdPopover" class="composer-cmd-popover" role="listbox" aria-label="快捷指令与 @ 提及补全"></div>
         <textarea id="queueInput" rows="3" placeholder="输入消息，输入 @ 提及扩展/MCP，输入 / 调用模板，⌘V 粘贴或拖入图片与文件…（↵ 发送，⇧↵ 换行）"></textarea>
@@ -272,15 +259,13 @@ flowchart LR
   <section id="view-mcp" class="view">
     <div class="mcp-top-bar">
       <div class="mcp-top-bar-left">
-        <span id="mcpTabLivePill" class="mcp-live-pill" title="本机 MCP 实时连接状态">
-          <span id="mcpTabLiveDot" class="mcp-live-dot"></span>
-          <span id="mcpTabLiveText">检测中…</span>
-        </span>
-        <span class="mcp-top-bar-sub">Mac MCP 服务控制与工具目录</span>
+        <div id="mcpInlineLayers" class="mcp-inline-layers" aria-label="本地 MCP 与公网隧道状态">
+          <span class="mcp-layer-chip is-off"><span class="mcp-layer-dot"></span><span>本地 MCP 服务 · 检测中</span></span><span class="mcp-layer-chip is-off"><span class="mcp-layer-dot"></span><span>公网隧道 · 检测中</span></span>
+        </div>
       </div>
       <div class="mcp-status-strip-actions">
         <button id="btnHudEstop" class="estop-btn" type="button" title="冻结所有写入与命令工具，并向运行中的 shell 发送 SIGINT">急停</button>
-        <button id="btnRefreshMcpTab" class="btn xs primary" type="button">刷新</button>
+        <button id="btnRefreshMcpTab" class="btn xs" type="button" title="刷新本地 MCP 服务、公网隧道与工具目录状态">刷新</button>
         <button id="btnOpenAuditModal" class="btn xs" type="button" title="在当前窗口悬浮查看工具调用审计日志、文件快照与传输层诊断">审计台</button>
       </div>
     </div>
@@ -291,12 +276,12 @@ flowchart LR
     <div class="settings-row">
       <div class="settings-row-info">
         <div class="settings-row-label">模型能用的工具范围</div>
-        <div class="settings-row-desc">三档：写代码 coding（30 个，默认）/ 操作电脑 desktop（21 个）/ 全部 all（67 个）。一般不用手动选——模型会按任务类型自己切换，这里只是手动覆盖，显示的是当前实际档位。切换后 Gemini 若未刷新工具列表，开新会话或重连 MCP 即可。</div>
+        <div class="settings-row-desc">三档：写代码 coding（20 个，默认精简省额度）/ 操作电脑 desktop（21 个）/ 全部 all（69 个）。一般不用手动选——模型会按任务类型自己切换，这里只是手动覆盖，显示的是当前实际档位。切换后 Gemini 若未刷新工具列表，开新会话或重连 MCP 即可。</div>
       </div>
       <div class="settings-row-actions">
         <div class="profile-dropdown" id="toolProfileDropdown">
           <button id="btnToolProfile" class="btn profile-dropdown-btn" type="button" aria-haspopup="listbox" aria-expanded="false">
-            <span id="toolProfileBtnLabel">coding · 30 个工具</span>
+            <span id="toolProfileBtnLabel">coding · 20 个工具</span>
             <span class="profile-dropdown-caret" aria-hidden="true">▾</span>
           </button>
           <div id="toolProfileMenu" class="profile-dropdown-menu" role="listbox" aria-label="模型能用的工具范围" hidden></div>
@@ -424,10 +409,6 @@ flowchart LR
         <button id="btnPickFolderWorkspace" type="button" class="btn xs">选择…</button>
       </div>
       <datalist id="wsRecentDatalist"></datalist>
-    </div>
-    <div class="field">
-      <label>默认验证命令（Verify Gate，可选）</label>
-      <input id="ffVerifyCmd" type="text" placeholder="如 npm test / pytest / swift build" />
     </div>
     <details style="margin-bottom:10px;">
       <summary class="card-meta" style="cursor:pointer;user-select:none;margin-bottom:6px;">项目规则与系统指令（展开编辑）</summary>
@@ -690,6 +671,18 @@ flowchart LR
   <div class="settings-group">
     <div class="settings-row">
       <div class="settings-row-info">
+        <div class="settings-row-label">自动上下文与后台校验</div>
+        <div class="settings-row-desc">自动带上下文、答完自动跑测试校验，不用手动填。</div>
+      </div>
+      <div class="settings-row-actions">
+        <label class="hig-switch" aria-label="自动上下文与后台校验">
+          <input id="chkQueueAutoMaster" type="checkbox" checked />
+          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+        </label>
+      </div>
+    </div>
+    <div class="settings-row">
+      <div class="settings-row-info">
         <div class="settings-row-label">自动附带项目结构图</div>
         <div class="settings-row-desc">新会话第一条自动带上，帮 Gemini 快速看懂项目；发送前可点 × 移除。</div>
       </div>
@@ -722,32 +715,6 @@ flowchart LR
           <input id="chkAutoWriteHandoff" type="checkbox" checked />
           <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
         </label>
-      </div>
-    </div>
-    <div class="settings-row">
-      <div class="settings-row-info">
-        <div class="settings-row-label">自动 Verify Gate</div>
-        <div class="settings-row-desc">明显是编码任务时自动推断验收命令（任务/PLAN.md 里写的优先，其次 package.json 等项目清单），填入队列上方命令框，自修上限默认 3；闲聊问答不绑定、不强制入队。命令发送前可改可删，队列条目上也可改可删。</div>
-      </div>
-      <div class="settings-row-actions">
-        <label class="hig-switch" aria-label="自动 Verify Gate">
-          <input id="chkAutoVerifyGate" type="checkbox" checked />
-          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
-        </label>
-      </div>
-    </div>
-    <div class="settings-row">
-      <div class="settings-row-info">
-        <div class="settings-row-label">Verify Gate 自修上限</div>
-        <div class="settings-row-desc">全局设置（队列区不再显示）。连续两次报错指纹相同、或自修后零文件改动会提前熔断，不必等到上限。</div>
-      </div>
-      <div class="settings-row-actions">
-        <div class="style-seg" role="group" aria-label="Verify Gate 自修上限">
-          <button class="style-seg-btn" type="button" data-verify-retries="0">0</button>
-          <button class="style-seg-btn" type="button" data-verify-retries="1">1</button>
-          <button class="style-seg-btn" type="button" data-verify-retries="2">2</button>
-          <button class="style-seg-btn" type="button" data-verify-retries="3">3</button>
-        </div>
       </div>
     </div>
   </div>
@@ -1026,7 +993,7 @@ flowchart LR
     </div>
     <div class="onb-card">
       <div class="onb-card-title">你将得到什么（预览）</div>
-      <div class="onb-card-desc">「额度」页实时显示 Gemini 各模型剩余量并在低余量时主动推送提醒；「协作」页把提示词排队发送给 Gemini 并用 Verify Gate 验证结果。先随便逛逛也行，权限用到时再开，不授权不影响浏览与本地数据。</div>
+      <div class="onb-card-desc">「额度」页实时显示 Gemini 各模型剩余量并在低余量时主动推送提醒；「队列」页把提示词排队发送给 Gemini 并在后台按上下文静默衔接进度。先随便逛逛也行，权限用到时再开，不授权不影响浏览与本地数据。</div>
     </div>
     <div class="onb-card">
       <div class="onb-card-title">常用全局快捷键</div>

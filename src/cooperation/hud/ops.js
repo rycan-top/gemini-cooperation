@@ -7,6 +7,9 @@
 
   let tunnelState = null;
   let tunnelSwitching = false;
+  let sseConnectedState = true;
+  let mcpProbing = false;
+  let mcpStartingLocal = false;
   let pinState = null;
   let researchState = null;
   let toolCatalogState = null;
@@ -117,6 +120,7 @@
       };
       tunnelConfigFocus = nextProv;
       renderTunnelSelector();
+      renderMcpStatusPill();
     }
     try {
       const res = await api("/api/cooperation/tunnel/switch", {
@@ -127,6 +131,7 @@
       tunnelState = res;
       tunnelConfigFocus = res.active_provider || "";
       renderTunnelSelector();
+      renderMcpStatusPill();
       if (res.starting) {
         toast(successMsg + "（后台握手连接中…）");
       } else {
@@ -137,7 +142,8 @@
       if (prevState) tunnelState = prevState;
       toast("切换隧道失败：" + (err?.message || "请检查域名、二进制或网络"));
       renderTunnelSelector();
-      refreshTunnelStatus();
+      renderMcpStatusPill();
+      refreshTunnelStatus({ probe: true });
     }
   }
 
@@ -175,37 +181,83 @@
       .join("");
 
     let domainEditorHtml = "";
+    let mergedUrlIntoEditor = false;
+    const startingBadge = tunnelState.starting
+      ? '<span class="card-meta" style="white-space:nowrap;">连接中…</span>'
+      : "";
+    const copyInlineBtn = tunnelState.mcp_url
+      ? '<button id="btnCopyTunnelUrl" class="btn xs" type="button" title="' + esc("复制 " + tunnelState.mcp_url) + '">复制</button>'
+      : "";
+
     if (panelMode === "ngrok") {
       const val = tunnelState.ngrok_domain || "";
+      const hasSameFixedUrl = Boolean(active === "ngrok" && val && tunnelState.mcp_url);
+      mergedUrlIntoEditor = hasSameFixedUrl || (active === "ngrok" && !tunnelState.mcp_url && !tunnelState.starting);
       domainEditorHtml =
         '<div class="ops-domain-row">' +
-          '<input id="tunnelNgrokDomainInput" type="text" value="' + esc(val) + '" placeholder="ngrok 固定域名（可选，如 xxx.ngrok-free.dev；留空则随机域名）" ' + (tunnelSwitching ? "disabled" : "") + ' />' +
-          '<button id="btnApplyNgrokDomain" class="btn xs primary" type="button"' + (tunnelSwitching ? " disabled" : "") + '>' + (active === "ngrok" ? "应用并重启" : "启动 ngrok") + '</button>' +
+          '<div class="ops-url-combo">' +
+            '<span class="ops-url-affix">https://</span>' +
+            '<input id="tunnelNgrokDomainInput" type="text" value="' + esc(val) + '" placeholder="固定域名（可选，如 xxx.ngrok-free.dev；留空随机）" ' + (tunnelSwitching ? "disabled" : "") + ' />' +
+            '<span class="ops-url-affix">/mcp</span>' +
+          '</div>' +
+          (hasSameFixedUrl ? startingBadge + copyInlineBtn : "") +
+          '<button id="btnApplyNgrokDomain" class="btn xs' + (active === "ngrok" ? "" : " primary") + '" type="button"' + (tunnelSwitching ? " disabled" : "") + '>' + (active === "ngrok" ? "应用" : "启动") + '</button>' +
         '</div>';
     } else if (panelMode === "custom") {
       const val = tunnelState.custom_public_url || "";
+      const hasCustomUrl = Boolean(active === "custom" && tunnelState.mcp_url);
+      mergedUrlIntoEditor = hasCustomUrl || (active === "custom" && !tunnelState.mcp_url);
       domainEditorHtml =
         '<div class="ops-domain-row">' +
-          '<input id="tunnelCustomDomainInput" type="text" value="' + esc(val) + '" placeholder="自有公网域名（如 https://mcp.yourdomain.com）" ' + (tunnelSwitching ? "disabled" : "") + ' />' +
-          '<button id="btnApplyCustomDomain" class="btn xs primary" type="button"' + (tunnelSwitching ? " disabled" : "") + '>保存并启用</button>' +
+          '<div class="ops-url-combo">' +
+            '<input id="tunnelCustomDomainInput" type="text" value="' + esc(val) + '" placeholder="自有公网域名（如 https://mcp.yourdomain.com）" ' + (tunnelSwitching ? "disabled" : "") + ' />' +
+            '<span class="ops-url-affix">/mcp</span>' +
+          '</div>' +
+          (hasCustomUrl ? copyInlineBtn : "") +
+          '<button id="btnApplyCustomDomain" class="btn xs' + (hasCustomUrl ? "" : " primary") + '" type="button"' + (tunnelSwitching ? " disabled" : "") + '>' + (hasCustomUrl ? "保存" : "保存并启用") + '</button>' +
         '</div>' +
         '<div class="card-meta" style="margin-top:4px;">适用于自建 Nginx / Caddy / frp / Cloudflare Named Tunnel，将公网 HTTPS 反向代理到 <code>127.0.0.1:3847</code>。</div>';
     }
 
-    const urlLine = tunnelState.mcp_url
-      ? '<div class="ops-url-row">' +
-          '<code class="ops-url-code">' + esc(tunnelState.mcp_url) + '</code>' +
-          (tunnelState.starting ? '<span class="card-meta" style="white-space:nowrap;">连接中…</span>' : '') +
-          '<button id="btnCopyTunnelUrl" class="btn xs" type="button">复制</button>' +
-        '</div>'
-      : (tunnelState.starting
-          ? '<div class="card-meta" style="margin-top:6px;">隧道进程已拉起，正在分配公网地址…</div>'
-          : '<div class="card-meta" style="margin-top:6px;">当前未开启公网隧道（仅 127.0.0.1 本地模式）</div>');
+    const urlLine = mergedUrlIntoEditor
+      ? ""
+      : (tunnelState.mcp_url
+          ? '<div class="ops-url-row">' +
+              '<code class="ops-url-code">' + esc(tunnelState.mcp_url) + '</code>' +
+              startingBadge +
+              copyInlineBtn +
+            '</div>'
+          : (tunnelState.starting
+              ? '<div class="card-meta" style="margin-top:6px;">隧道进程已拉起，正在分配公网地址…</div>'
+              : '<div class="card-meta" style="margin-top:6px;">当前未开启公网隧道（仅 127.0.0.1 本地模式）</div>'));
+
+    const oauthInfo = tunnelState.oauth_persistence || null;
+    const hasFixedDomain =
+      (active === "ngrok" && Boolean(tunnelState.ngrok_domain)) ||
+      (active === "custom" && Boolean(tunnelState.custom_public_url));
+    const oauthMetaParts = [];
+    if (hasFixedDomain) {
+      oauthMetaParts.push("✓ 固定域名 · 重启自恢复");
+    } else if (active === "ngrok") {
+      oauthMetaParts.push("⚠ 随机域名 · 建议填固定域名");
+    } else if (active === "cloudflare") {
+      oauthMetaParts.push("⚠ 临时域名 · 重启会变");
+    }
+    if (oauthInfo) {
+      const modeBadge = oauthInfo.exists
+        ? ("已授权 " + (oauthInfo.client_count || 0) + " 个客户端")
+        : "授权后自动保存";
+      oauthMetaParts.push(modeBadge);
+    }
+    const oauthLine = oauthMetaParts.length
+      ? '<div class="card-meta" style="margin-top:6px;">' + esc(oauthMetaParts.join(" · ")) + '</div>'
+      : "";
 
     root.innerHTML =
       '<div class="ops-seg-bar">' + btnsHtml + '</div>' +
       domainEditorHtml +
-      urlLine;
+      urlLine +
+      oauthLine;
 
     root.querySelectorAll("[data-tunnel-switch]").forEach((btn) => {
       btn.onclick = async () => {
@@ -254,6 +306,10 @@
           ngrokInput.value.trim() ? "已绑定 ngrok 域名并重启隧道" : "已切换为 ngrok 随机域名",
         );
       applyNgrokBtn.onclick = doApplyNgrok;
+      ngrokInput.oninput = () => {
+        const dirty = ngrokInput.value.trim() !== (tunnelState.ngrok_domain || "");
+        applyNgrokBtn.classList.toggle("primary", dirty || active !== "ngrok");
+      };
       ngrokInput.onkeydown = (e) => {
         if (e.key === "Enter") {
           e.preventDefault();
@@ -278,6 +334,10 @@
         );
       };
       applyCustomBtn.onclick = doApplyCustom;
+      customInput.oninput = () => {
+        const dirty = customInput.value.trim() !== (tunnelState.custom_public_url || "");
+        applyCustomBtn.classList.toggle("primary", dirty || active !== "custom");
+      };
       customInput.onkeydown = (e) => {
         if (e.key === "Enter") {
           e.preventDefault();
@@ -292,11 +352,196 @@
     }
   }
 
-  async function refreshTunnelStatus() {
+  // ===== 2B. DUAL-LAYER MCP STATUS PILL (LOCAL :3847 + PUBLIC TUNNEL) =====
+  function computeMcpStatusModel() {
+    if (!sseConnectedState) {
+      return {
+        pillClass: "is-offline",
+        pillText: "面板连接中断",
+        metaText: ":3848 重连中",
+        title: "本机协作面板 (:3848) SSE 连接中断，正在重连",
+        panelOk: false,
+        local: { ok: false, stateClass: "is-off", label: "未知", port: 3847, detail: "等待面板重连" },
+        tunnel: { state: "off", stateClass: "is-off", label: "未知", providerLabel: "公网隧道", detail: "" },
+        hint: "本机协作面板正在重连，恢复后将自动刷新本地服务与公网隧道状态。",
+      };
+    }
+    if (!tunnelState) {
+      return {
+        pillClass: "is-checking",
+        pillText: "检测中…",
+        metaText: "本地 MCP 服务 · 公网隧道",
+        title: "正在探测本地 MCP 服务与公网隧道状态",
+        panelOk: true,
+        local: { ok: null, stateClass: "is-off", label: "检测中", port: 3847, detail: "本地 MCP 服务" },
+        tunnel: { state: "checking", stateClass: "is-off", label: "检测中", providerLabel: "公网隧道", detail: "" },
+        hint: "正在检查本机 MCP 与公网隧道连通性…",
+      };
+    }
+
+    const localRaw = tunnelState.local_mcp || null;
+    const localPort = localRaw?.port || 3847;
+    const localHealthy = localRaw ? Boolean(localRaw.healthy) : null;
+    const localLatency = typeof localRaw?.latency_ms === "number" ? ` · ${localRaw.latency_ms}ms` : "";
+    const localInfo = localHealthy === true
+      ? { ok: true, stateClass: "is-ok", label: `运行中${localLatency}`, port: localPort, detail: `127.0.0.1:${localPort}` }
+      : (localHealthy === false
+          ? { ok: false, stateClass: "is-err", label: localRaw?.error || "未启动", port: localPort, detail: `127.0.0.1:${localPort}` }
+          : { ok: null, stateClass: "is-off", label: "待检测", port: localPort, detail: `127.0.0.1:${localPort}` });
+
+    const layer = tunnelState.tunnel_layer || {
+      provider: tunnelState.active_provider || "off",
+      label: tunnelState.active_provider || "未开启",
+      state: tunnelState.starting ? "connecting" : (tunnelState.active_provider && tunnelState.active_provider !== "off" ? "connected" : "off"),
+      public_url: tunnelState.public_url || "",
+      mcp_url: tunnelState.mcp_url || "",
+      probe_latency_ms: null,
+      probe_error: tunnelState.last_error || null,
+    };
+    const tunnelLatency = typeof layer.probe_latency_ms === "number" ? ` · ${layer.probe_latency_ms}ms` : "";
+    let tunnelInfo;
+    if (layer.state === "connected") {
+      tunnelInfo = { state: "connected", stateClass: "is-ok", label: `已连通${tunnelLatency}`, providerLabel: layer.label, detail: layer.mcp_url || layer.public_url };
+    } else if (layer.state === "connecting") {
+      tunnelInfo = { state: "connecting", stateClass: "is-warn", label: "连接中…", providerLabel: layer.label, detail: layer.mcp_url || "等待分配公网地址" };
+    } else if (layer.state === "disconnected") {
+      tunnelInfo = { state: "disconnected", stateClass: "is-err", label: layer.probe_error || "未连通", providerLabel: layer.label, detail: layer.mcp_url || layer.public_url };
+    } else if (layer.state === "unknown") {
+      tunnelInfo = { state: "unknown", stateClass: "is-warn", label: "待探测", providerLabel: layer.label, detail: layer.mcp_url || layer.public_url };
+    } else {
+      tunnelInfo = { state: "off", stateClass: "is-off", label: "未开启", providerLabel: "公网隧道", detail: "纯本地模式" };
+    }
+
+    let pillClass = "is-local-only";
+    let pillText = "仅本地在线";
+    let metaText = "本地 MCP 服务 · 无隧道";
+    let hint = "本地 MCP 服务运行中；如需让云端 Gemini 调用本机工具，请开启并连通公网隧道。";
+    if (localHealthy === false) {
+      pillClass = "is-error";
+      pillText = "本地 MCP 异常";
+      metaText = "本地 MCP 服务未监听";
+      hint = layer.state === "connected" || layer.state === "connecting"
+        ? "公网隧道已配置，但本地 :3847 未响应（外部访问会报 502），请先启动本地 MCP 服务。"
+        : "本地 MCP 服务 (:3847) 未运行，点击下方按钮可一键拉起。";
+    } else if (layer.state === "connected" && localHealthy !== false) {
+      pillClass = "is-ready";
+      pillText = "MCP 就绪";
+      metaText = `本地 MCP 服务 · ${layer.label}`;
+      hint = `本地 :${localPort} 与公网隧道（${layer.label}）均已打通，Gemini 可正常调用工具。`;
+    } else if (layer.state === "connecting") {
+      pillClass = "is-local-only";
+      pillText = "仅本地 · 连接中";
+      metaText = `本地 MCP 服务 · ${layer.label} 连接中`;
+      hint = `本地 :${localPort} 已就绪，正在等待 ${layer.label} 建立公网转发…`;
+    } else if (layer.state === "disconnected") {
+      pillClass = "is-local-only";
+      pillText = "仅本地 · 隧道未通";
+      metaText = `本地 MCP 服务 · ${layer.label} 未连通`;
+      hint = layer.provider === "custom"
+        ? "自定义域名探测未通过，请确认外部反代 / ngrok / frp 进程已指向 127.0.0.1:3847。"
+        : `公网隧道（${layer.label}）当前不可达，请展开下方「公网隧道选择器」检查或重启。`;
+    } else if (layer.state === "unknown") {
+      metaText = `本地 MCP 服务 · ${layer.label}`;
+    }
+
+    return {
+      pillClass,
+      pillText,
+      metaText,
+      title: `${pillText} · 本地 :${localPort} (${localInfo.label}) / 隧道 (${tunnelInfo.label})`,
+      panelOk: true,
+      local: localInfo,
+      tunnel: tunnelInfo,
+      mcpUrl: layer.mcp_url || tunnelState.mcp_url || "",
+      localLogTail: localRaw?.log_tail || "",
+      hint,
+    };
+  }
+
+  function renderMcpStatusPill() {
+    const layersEl = document.getElementById("mcpInlineLayers");
+    if (!layersEl) return;
+    const m = computeMcpStatusModel();
+
+    if (!m.panelOk) {
+      layersEl.innerHTML =
+        '<span class="mcp-layer-chip is-err" title="本机协作面板 (:3848) 连接中断，正在重连">' +
+          '<span class="mcp-layer-dot"></span><span>面板重连中</span>' +
+        '</span>';
+      return;
+    }
+
+    const localChip = m.local.ok === false
+      ? '<button id="btnInlineStartLocalMcp" type="button" class="mcp-layer-chip is-err" title="本地 MCP 服务 (' + esc(m.local.detail) + ') 未监听，点击一键启动"' + (mcpStartingLocal ? " disabled" : "") + '>' +
+          '<span class="mcp-layer-dot"></span><span>本地 MCP 服务</span><span class="mcp-layer-val">' + (mcpStartingLocal ? "启动中…" : "点击启动") + '</span>' +
+        '</button>'
+      : '<span class="mcp-layer-chip ' + m.local.stateClass + '" title="本地 MCP 服务 ' + esc(m.local.detail) + ' · ' + esc(m.local.label) + '">' +
+          '<span class="mcp-layer-dot"></span><span>本地 MCP 服务' + (m.local.ok === null ? " · 检测中" : "") + '</span>' +
+        '</span>';
+
+    const tunnelText = m.tunnel.state === "off"
+      ? "公网隧道未开"
+      : (m.tunnel.state === "connected"
+          ? ("公网隧道 · " + m.tunnel.providerLabel)
+          : ("公网隧道 · " + m.tunnel.providerLabel + " " + (m.tunnel.state === "connecting" ? "连接中" : (m.tunnel.state === "unknown" || m.tunnel.state === "checking" ? "检测中" : "未连通"))));
+    const tunnelTitle = m.tunnel.state === "connected" && m.mcpUrl
+      ? ("公网隧道（" + m.tunnel.providerLabel + " · " + m.tunnel.label + "）\n" + m.mcpUrl + "\n点击配置隧道")
+      : ("公网隧道：" + m.tunnel.label + " · 点击配置隧道");
+    const tunnelChip =
+      '<button id="btnInlineTunnelChip" type="button" class="mcp-layer-chip ' + m.tunnel.stateClass + '" title="' + esc(tunnelTitle) + '">' +
+        '<span class="mcp-layer-dot"></span><span>' + esc(tunnelText) + '</span>' +
+      '</button>';
+
+    layersEl.innerHTML = localChip + tunnelChip;
+
+    document.getElementById("btnInlineStartLocalMcp")?.addEventListener("click", async () => {
+      if (mcpStartingLocal) return;
+      mcpStartingLocal = true;
+      renderMcpStatusPill();
+      try {
+        tunnelState = await api("/api/cooperation/tunnel/start-local", { method: "POST", body: "{}" });
+        renderTunnelSelector();
+        renderMcpStatusPill();
+        toast(tunnelState?.local_mcp?.healthy ? "✓ 本地 MCP (:3847) 已启动" : "已尝试启动本地 MCP，请检查 mcp.log");
+      } catch (err) {
+        toast("启动本地 MCP 失败：" + (err?.message || err));
+      } finally {
+        mcpStartingLocal = false;
+        renderMcpStatusPill();
+      }
+    });
+
+    document.getElementById("btnInlineTunnelChip")?.addEventListener("click", () => {
+      const fold = document.getElementById("mcpFoldTunnel");
+      if (fold) {
+        fold.open = true;
+        fold.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    });
+  }
+
+  async function refreshTunnelStatus({ probe = true, force = false } = {}) {
+    mcpProbing = true;
     try {
-      tunnelState = await api("/api/cooperation/tunnel/status");
+      const qs = probe ? (force ? "?probe=1&force=1" : "?probe=1") : "";
+      tunnelState = await api("/api/cooperation/tunnel/status" + qs);
       renderTunnelSelector();
-    } catch {}
+      renderMcpStatusPill();
+    } catch (err) {
+      // Never leave the status chips stuck on 检测中: surface a definite
+      // failure state and retry until the panel API answers again.
+      if (!tunnelState) {
+        tunnelState = {
+          active_provider: "off",
+          local_mcp: { healthy: false, error: "状态检测失败，重试中", port: 3847 },
+          tunnel_layer: { provider: "off", label: "公网隧道", state: "unknown", public_url: "", mcp_url: "" },
+          last_error: String(err?.message || err || ""),
+        };
+      }
+      renderMcpStatusPill();
+      setTimeout(() => refreshTunnelStatus({ probe }), 5000);
+    }
+    mcpProbing = false;
   }
 
   // ===== 3. LOCAL PIN GATE SETTINGS (IN SETTINGS DIALOG) =====
@@ -923,7 +1168,7 @@
   async function refreshAll() {
     await Promise.allSettled([
       refreshMcpIdentity(),
-      refreshTunnelStatus(),
+      refreshTunnelStatus({ probe: true, force: true }),
       refreshPinStatus(),
       refreshResearchJobs(),
       refreshToolCatalog(),
@@ -951,10 +1196,14 @@
       const prevStarting = Boolean(tunnelState?.starting);
       tunnelState = payload;
       renderTunnelSelector();
+      renderMcpStatusPill();
       if (payload?.last_error) {
         toast("隧道启动失败：" + payload.last_error);
       } else if (prevStarting && !payload?.starting && payload?.mcp_url) {
         toast("✓ 隧道已就绪：" + payload.mcp_url);
+        setTimeout(() => {
+          refreshTunnelStatus({ probe: true, force: true });
+        }, 350);
       }
     } else if (evtName === "research_job") {
       refreshResearchJobs();
@@ -975,11 +1224,127 @@
     refreshResearchJobs,
     refreshToolCatalog,
     openAuditModal,
+    onSseStateChanged: (connected) => {
+      sseConnectedState = Boolean(connected);
+      renderMcpStatusPill();
+    },
   };
+
+  // ===== 6. MCP FOLD DRAG-TO-REORDER (PERSISTED IN LOCALSTORAGE) =====
+  const MCP_FOLD_ORDER_KEY = "cooperation_mcp_fold_order_v1";
+
+  function applySavedMcpFoldOrder(container) {
+    if (!container) return;
+    let saved = [];
+    try {
+      const parsed = JSON.parse(localStorage.getItem(MCP_FOLD_ORDER_KEY) || "[]");
+      if (Array.isArray(parsed)) saved = parsed.filter((x) => typeof x === "string" && x);
+    } catch {}
+    if (!saved.length) return;
+    const folds = Array.from(container.querySelectorAll(":scope > details.mcp-fold[id]"));
+    const byId = new Map(folds.map((el) => [el.id, el]));
+    const ordered = [];
+    for (const id of saved) {
+      const el = byId.get(id);
+      if (el) {
+        ordered.push(el);
+        byId.delete(id);
+      }
+    }
+    for (const el of byId.values()) ordered.push(el);
+    for (const el of ordered) container.appendChild(el);
+  }
+
+  function saveMcpFoldOrder(container) {
+    if (!container) return;
+    const ids = Array.from(container.querySelectorAll(":scope > details.mcp-fold[id]")).map((el) => el.id);
+    try {
+      localStorage.setItem(MCP_FOLD_ORDER_KEY, JSON.stringify(ids));
+    } catch {}
+  }
+
+  function initMcpFoldSorting() {
+    const container = document.getElementById("view-mcp");
+    if (!container || container.dataset.foldSortInit === "1") return;
+    container.dataset.foldSortInit = "1";
+
+    applySavedMcpFoldOrder(container);
+
+    let draggingFold = null;
+    const clearDragMarkers = () => {
+      container.querySelectorAll(":scope > details.mcp-fold").forEach((el) => {
+        el.classList.remove("is-dragging", "is-drag-over-top", "is-drag-over-bottom");
+      });
+    };
+
+    const folds = Array.from(container.querySelectorAll(":scope > details.mcp-fold[id]"));
+    for (const fold of folds) {
+      const summary = fold.querySelector(":scope > summary.settings-advanced-summary");
+      if (!summary) continue;
+
+      if (!summary.querySelector(".mcp-fold-drag-handle")) {
+        const handle = document.createElement("span");
+        handle.className = "mcp-fold-drag-handle";
+        handle.setAttribute("aria-hidden", "true");
+        handle.title = "按住拖动调整顺序";
+        handle.textContent = "⋮⋮";
+        summary.appendChild(handle);
+      }
+
+      summary.setAttribute("draggable", "true");
+      summary.addEventListener("dragstart", (e) => {
+        draggingFold = fold;
+        fold.classList.add("is-dragging");
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = "move";
+          try { e.dataTransfer.setData("text/plain", fold.id); } catch {}
+        }
+      });
+      summary.addEventListener("dragend", () => {
+        draggingFold = null;
+        clearDragMarkers();
+      });
+
+      fold.addEventListener("dragover", (e) => {
+        if (!draggingFold || draggingFold === fold) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+        const rect = fold.getBoundingClientRect();
+        const isTopHalf = e.clientY < rect.top + rect.height / 2;
+        fold.classList.toggle("is-drag-over-top", isTopHalf);
+        fold.classList.toggle("is-drag-over-bottom", !isTopHalf);
+      });
+
+      fold.addEventListener("dragleave", (e) => {
+        if (!fold.contains(e.relatedTarget)) {
+          fold.classList.remove("is-drag-over-top", "is-drag-over-bottom");
+        }
+      });
+
+      fold.addEventListener("drop", (e) => {
+        if (!draggingFold || draggingFold === fold) return;
+        e.preventDefault();
+        const rect = fold.getBoundingClientRect();
+        const isTopHalf = e.clientY < rect.top + rect.height / 2;
+        if (isTopHalf) {
+          container.insertBefore(draggingFold, fold);
+        } else {
+          container.insertBefore(draggingFold, fold.nextSibling);
+        }
+        clearDragMarkers();
+        saveMcpFoldOrder(container);
+        draggingFold = null;
+      });
+    }
+  }
+
+  initMcpFoldSorting();
 
   // Initial lightweight checks
   setTimeout(() => {
+    renderMcpStatusPill();
     refreshMcpIdentity();
+    refreshTunnelStatus({ probe: true });
     refreshPinStatus().then(updateMcpTabBadge);
     refreshResearchJobs();
     refreshToolCatalog();

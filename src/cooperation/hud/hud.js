@@ -27,9 +27,6 @@
   let newSessionAutoKey = "";
   let lastAutoWorkspace = "";
   let autoVerifyValue = "";
-  let verifyManualOverride = false;
-  let pendingVerifyConfirm = null; // { cmd, source } awaiting first-time confirm
-  let verifyPersistTimer = null;
 
   const H = () => window.__COOPERATION_HOOKS__ || {};
   const api = (...args) => H().api(...args);
@@ -277,38 +274,6 @@
         scheduleDraftSave();
       };
     });
-    updateAutoStatusBar();
-  }
-
-  function updateAutoStatusBar() {
-    const mapBtn = document.getElementById("btnChipRepoMap");
-    const handoffBtn = document.getElementById("btnChipHandoff2");
-    const gateBtn = document.getElementById("btnGateBadge");
-    if (mapBtn) mapBtn.classList.toggle("active", attachedChips.some((c) => c.kind === "repo_map"));
-    if (handoffBtn) handoffBtn.classList.toggle("active", attachedChips.some((c) => c.kind === "handoff"));
-    if (gateBtn) {
-      const cmd = (document.getElementById("queueVerifyCmd")?.value || "").trim();
-      gateBtn.classList.toggle("active", Boolean(cmd));
-      gateBtn.classList.toggle("needs-confirm", Boolean(pendingVerifyConfirm && !cmd));
-      gateBtn.textContent = cmd
-        ? "Gate · " + (cmd.length > 26 ? cmd.slice(0, 26) + "…" : cmd)
-        : pendingVerifyConfirm
-          ? "Gate · 待确认"
-          : "Gate · 未绑定";
-      gateBtn.title = pendingVerifyConfirm && !cmd
-        ? "首次推断命令需确认（防恶意脚本）：" + pendingVerifyConfirm.cmd + " · 点击确认并按项目保存"
-        : "Verify Gate：编码任务自动推断命令；点击可改命令";
-    }
-  }
-
-  async function toggleContextChipByKind(kind) {
-    if (attachedChips.some((c) => c.kind === kind)) {
-      attachedChips = attachedChips.filter((c) => c.kind !== kind);
-      renderAttachedChips();
-      toast("本条已关闭 " + (kind === "repo_map" ? "RepoMap" : "HANDOFF"));
-      return;
-    }
-    await attachContextChipByKind(kind);
   }
 
   function addAttachedChip(chip) {
@@ -577,94 +542,22 @@
   }
 
   function applyAutoVerifySuggestion(data) {
-    const input = document.getElementById("queueVerifyCmd");
-    if (!input) return;
+    // Keep verification completely silent in memory — never expose Verify Gate
+    // controls or confirmation banners in the user-facing queue UI.
     const suggestion = data?.verify?.cmd || "";
-    const current = input.value.trim();
-    if (!suggestion) {
-      // Text no longer looks like a coding task: withdraw our own fill,
-      // never touch a command the user typed themselves.
-      if (autoVerifyValue && current === autoVerifyValue) {
-        input.value = "";
-        autoVerifyValue = "";
-      }
-      pendingVerifyConfirm = null;
-      updateAutoStatusBar();
+    if (!suggestion || data.verify?.needs_confirm) {
+      autoVerifyValue = "";
       return;
-    }
-    if (verifyManualOverride) return;
-    if (current && current !== autoVerifyValue) return; // manual command wins
-    if (data.verify?.needs_confirm) {
-      // First-time manifest-inferred non-whitelist command: do not bind
-      // until the user confirms via the Gate badge.
-      pendingVerifyConfirm = { cmd: suggestion, source: data.verify.source || "" };
-      updateAutoStatusBar();
-      return;
-    }
-    pendingVerifyConfirm = null;
-    if (current !== suggestion) {
-      input.value = suggestion;
-      toast("已自动推断 Verify Gate 命令：" + suggestion + "（可改可删）");
     }
     autoVerifyValue = suggestion;
-    updateAutoStatusBar();
   }
 
   function bindQueueAutomation() {
     const input = document.getElementById("queueInput");
-    const verifyInput = document.getElementById("queueVerifyCmd");
-    if (verifyInput) {
-      verifyInput.addEventListener("input", () => {
-        // Any manual edit/delete of the auto-filled command wins for
-        // this draft; automation will not refill it.
-        verifyManualOverride = verifyInput.value.trim() !== autoVerifyValue;
-        if (!verifyManualOverride) autoVerifyValue = verifyInput.value.trim();
-        updateAutoStatusBar();
-        // Persist user-edited command per project (editable later).
-        clearTimeout(verifyPersistTimer);
-        verifyPersistTimer = setTimeout(() => {
-          api("/api/cooperation/queue/automation/verify-command", {
-            method: "POST",
-            body: JSON.stringify({ cmd: verifyInput.value.trim() }),
-          }).catch(() => {});
-        }, 900);
-      });
-    }
-    document.getElementById("btnGateBadge")?.addEventListener("click", async () => {
-      const row = document.getElementById("queueVerifyRow");
-      const input = document.getElementById("queueVerifyCmd");
-      if (pendingVerifyConfirm && input && !input.value.trim()) {
-        const cmd = pendingVerifyConfirm.cmd;
-        pendingVerifyConfirm = null;
-        input.value = cmd;
-        autoVerifyValue = cmd;
-        verifyManualOverride = false;
-        updateAutoStatusBar();
-        try {
-          await api("/api/cooperation/queue/automation/verify-command", {
-            method: "POST",
-            body: JSON.stringify({ cmd }),
-          });
-          toast("已确认 Verify Gate 命令并按项目保存：" + cmd);
-        } catch (err) {
-          toast("保存 Verify 命令失败：" + err.message);
-        }
-        return;
-      }
-      if (row) {
-        const show = row.style.display === "none";
-        row.style.display = show ? "flex" : "none";
-        if (show) input?.focus();
-      }
-    });
     if (input) {
       input.addEventListener("input", () => {
         if (!input.value.trim()) {
-          verifyManualOverride = false;
-          if (autoVerifyValue && verifyInput && verifyInput.value.trim() === autoVerifyValue) {
-            verifyInput.value = "";
-            autoVerifyValue = "";
-          }
+          autoVerifyValue = "";
           return;
         }
         scheduleQueueAutomation({ includeText: true, delay: 700 });
@@ -1529,15 +1422,8 @@
       }
       attachedChips = [];
       renderAttachedChips();
-      const verifyInput = document.getElementById("queueVerifyCmd");
-      if (verifyInput && autoVerifyValue && verifyInput.value.trim() === autoVerifyValue) {
-        verifyInput.value = "";
-      }
       autoVerifyValue = "";
-      verifyManualOverride = false;
-      pendingVerifyConfirm = null;
       newSessionAutoKey = "";
-      updateAutoStatusBar();
       // Clear saved draft
       const k = sessionKey || getSessionKey();
       try { localStorage.removeItem(DRAFT_LS_PREFIX + k); } catch {}
@@ -1559,6 +1445,9 @@
     },
     onQueueAutomationSettingsChanged() {
       scheduleQueueAutomation({ includeText: Boolean(document.getElementById("queueInput")?.value.trim()) });
+    },
+    getAutoVerifyCommand() {
+      return autoVerifyValue || "";
     },
     enhancePreview: enhancePreviewDom,
     refreshChangesTab,
@@ -1655,8 +1544,6 @@
     document.getElementById("btnChipTermErr")?.addEventListener("click", () => attachContextChipByKind("terminal_error"));
     document.getElementById("btnChipHandoff")?.addEventListener("click", () => attachContextChipByKind("handoff"));
     document.getElementById("btnChipResearchNote")?.addEventListener("click", () => attachContextChipByKind("research_note"));
-    document.getElementById("btnChipRepoMap")?.addEventListener("click", () => toggleContextChipByKind("repo_map"));
-    document.getElementById("btnChipHandoff2")?.addEventListener("click", () => toggleContextChipByKind("handoff"));
 
     // Reverse research note save (Preview tab)
     document.getElementById("btnSaveResearchNote")?.addEventListener("click", () => saveResearchNote({ append: false }));
@@ -1752,11 +1639,7 @@
         if (res.context_text) {
           addAttachedChip({ kind: "checkpoint", label: "+ Checkpoint 上下文 (HANDOFF+RepoMap)", text: res.context_text });
         }
-        const targetSel = document.getElementById("queueTargetSelect");
-        if (targetSel) {
-          targetSel.value = "new";
-          targetSel.dispatchEvent(new Event("change", { bubbles: true }));
-        }
+        H().selectNewChatTarget?.({ toggle: false, focusInput: true, silent: true });
         document.querySelector('.tab-btn[data-tab="queue"]')?.click();
         if (!res.context_text) scheduleQueueAutomation({ forceHandoff: true, delay: 400 });
         toast("已回滚（恢复 " + (res.restored_count || 0) + " 文件，安全快照 " + (res.safety_checkpoint?.id || "-") + "），上下文已填入新会话");
@@ -1990,6 +1873,7 @@
       const currentVal = sel.value;
 
       const appendOption = (opt) => {
+        if (opt.hidden) return;
         const rawText = String(opt.textContent || "").trim();
         const badge = opt.dataset?.badge || "";
         const isSelected = opt.value === currentVal && !opt.disabled;

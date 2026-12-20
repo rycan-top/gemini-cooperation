@@ -305,6 +305,8 @@ export async function handleVerifyGateRoutes(req, res, pathname, url, ctx) {
               }
             }
           }
+          // Auto-write handoff progress (closed loop with auto-attach):
+          // only when this round actually changed code.
           try {
             if (getSetting("auto_write_handoff", "1") !== "0" && getSetting("queue_automation_enabled", "1") !== "0") {
               const { stdout: statusOut } = await runGit(verifyCwd, ["status", "--porcelain"], 5000);

@@ -27,15 +27,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     const liveAlert = document.getElementById("syncLiveAlert");
     if (liveAlert) liveAlert.style.display = sseConnected ? "none" : "inline";
     refreshSyncStatusLine();
-    const mcpPill = document.getElementById("mcpTabLivePill");
-    const mcpDot = document.getElementById("mcpTabLiveDot");
-    const mcpText = document.getElementById("mcpTabLiveText");
-    if (mcpPill) {
-      mcpPill.classList.toggle("is-live", sseConnected);
-      mcpPill.classList.toggle("is-offline", !sseConnected);
+    if (typeof window.__COOPERATION_OPS__?.onSseStateChanged === "function") {
+      window.__COOPERATION_OPS__.onSseStateChanged(sseConnected);
     }
-    if (mcpDot) mcpDot.classList.toggle("live", sseConnected);
-    if (mcpText) mcpText.textContent = sseConnected ? "MCP 实时在线" : "连接中断 · 重连中";
   }
 
   const MCP_AI_GUIDE_PROMPTS = [
@@ -315,9 +309,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
 
   // ---- MCP tool profile dropdown (custom, no native select) ----
   const TOOL_PROFILE_FALLBACK_OPTIONS = [
-    { value: "coding", label: "coding · 写代码", tool_count: 32, desc: "编码闭环 + 研究 + 诊断（默认，模型可自选）" },
-    { value: "desktop", label: "desktop · 操作电脑", tool_count: 21, desc: "操作软件/剪贴板/终端/截图，不含写代码工具" },
-    { value: "all", label: "all · 全部", tool_count: 69, desc: "全部工具，写代码 + 操作电脑都要时用" },
+    { value: "coding", label: "coding · 写代码（精简）", tool_count: 20, desc: "核心读写/搜索/改代码/Shell/Git，省 Token 提速（默认，模型可自切）" },
+    { value: "desktop", label: "desktop · 操作电脑", tool_count: 21, desc: "操作软件/剪贴板/终端/截图/页面检测，不含写代码工具" },
+    { value: "all", label: "all · 全部", tool_count: 69, desc: "全部工具（含 agy 任务/worktree、后台 shell、调研桥、桌面操作）" },
   ];
   let toolProfileCurrent = "coding";
   let toolProfileOptions = TOOL_PROFILE_FALLBACK_OPTIONS;
@@ -2921,6 +2915,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       };
     },
     sendPayloadToGemini,
+    selectNewChatTarget,
     setQueueImageFromBase64: (b64, name = "screenshot.png") => {
       if (!b64) return;
       if (pendingImageAttachments.length >= MAX_QUEUE_IMAGES) {

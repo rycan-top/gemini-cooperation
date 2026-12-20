@@ -1570,11 +1570,18 @@ export function reorderQueueItems(orderedIds = []) {
   if (!ids.length) return { ok: true, updated: 0 };
   const db = getDb();
   const ts = nowIso();
+  // Preserve the minimum existing sort_order among the reordered items so dragging
+  // within Session A never drops its sort_order below unrelated sessions globally.
+  const placeholders = ids.map(() => "?").join(", ");
+  const minRow = db
+    .prepare(`SELECT MIN(sort_order) AS m FROM queue_items WHERE id IN (${placeholders}) AND status = 'pending'`)
+    .get(...ids);
+  const baseOrder = Number.isFinite(Number(minRow?.m)) && Number(minRow.m) > 0 ? Number(minRow.m) : 10;
   let updated = 0;
   ids.forEach((id, idx) => {
     const res = db
       .prepare("UPDATE queue_items SET sort_order = ?, updated_at = ? WHERE id = ? AND status = 'pending'")
-      .run((idx + 1) * 10, ts, id);
+      .run(baseOrder + idx * 10, ts, id);
     if (res.changes > 0) updated += 1;
   });
   if (updated > 0) emitChange("queue", "reordered", ids[0]);
@@ -1583,7 +1590,7 @@ export function reorderQueueItems(orderedIds = []) {
 
 export function updateQueueItem(
   id,
-  { content, status, sort_order, result_summary, updated_by, session_key, session_title, gemini_conv_id, images, keep_image_indices, attachments, keep_attachment_indices, cleanup_attachments, verify_cmd, verify_cwd, max_retries, retry_count, verify_status, verify_snapshot, verify_fingerprint },
+  { content, status, sort_order, append_to_tail, result_summary, updated_by, session_key, session_title, gemini_conv_id, images, keep_image_indices, attachments, keep_attachment_indices, cleanup_attachments, verify_cmd, verify_cwd, max_retries, retry_count, verify_status, verify_snapshot, verify_fingerprint },
 ) {
   const db = getDb();
   const existing = db.prepare("SELECT * FROM queue_items WHERE id = ?").get(id);
@@ -1687,10 +1694,13 @@ export function updateQueueItem(
     ? (String(content).trim() || (finalImageCount > 0 || finalAttachmentCount > 0 ? "" : existing.content))
     : existing.content;
   const nextStatus = status && VALID_QUEUE_STATUSES.has(status) ? status : existing.status;
-  const nextOrder =
-    sort_order !== undefined && sort_order !== null && sort_order !== "" && Number.isFinite(Number(sort_order))
-      ? Number(sort_order)
-      : existing.sort_order;
+  let nextOrder = existing.sort_order;
+  if (sort_order !== undefined && sort_order !== null && sort_order !== "" && Number.isFinite(Number(sort_order))) {
+    nextOrder = Number(sort_order);
+  } else if (append_to_tail) {
+    const maxRow = db.prepare("SELECT COALESCE(MAX(sort_order), 0) AS m FROM queue_items").get();
+    nextOrder = Number(maxRow?.m || 0) + 10;
+  }
   const nextSummary = result_summary !== undefined ? String(result_summary || "") : existing.result_summary || "";
   const nextBy = updated_by !== undefined ? String(updated_by || "User") : existing.updated_by || "User";
   const nextSessionKey = session_key !== undefined ? String(session_key || "").trim() : existing.session_key || "";

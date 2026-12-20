@@ -369,11 +369,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
 
     if (item.action === "new_chat") {
       queueInputEl.value = (before + after).trimStart();
-      selectedQueueTarget = { mode: "new", session_key: "", session_title: "新会话", gemini_conv_id: "" };
-      renderQueueTargetSelect(true);
-      window.__COOPERATION_HUD__?.onQueueTargetChanged?.();
-      toast("已切换到：新建独立 Gemini 会话");
-      queueInputEl.focus();
+      selectNewChatTarget({ toggle: false, focusInput: true });
       return;
     }
     if (item.action === "clear_input") {
@@ -593,13 +589,15 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
   let editingQueueItemId = null;
   let editingQueueDraft = null;
   let isSubmittingQueue = false;
+  let inFlightNewChatPromise = null;
+  let _staleInProgressNotified = false;
   let lastAutoTrackKey = "";
 
   function getOrCreateDrainState(sessionKey) {
     const k = sessionKey || "sess_default";
     let st = sessionDrainState.get(k);
     if (!st) {
-      st = { lastSentAt: 0, seenBusyAfterSend: false, consecutiveIdle: 0, nextCheckAt: 0, crossIdleSince: 0, mismatchCount: 0 };
+      st = { lastSentAt: 0, seenBusyAfterSend: false, consecutiveIdle: 0, nextCheckAt: 0, crossIdleSince: 0, mismatchCount: 0, targetBusyCount: 0, waitReason: "", deferredToastItemId: "" };
       sessionDrainState.set(k, st);
     }
     return st;
@@ -617,6 +615,21 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       if (byTitle) return byTitle;
     }
     return null;
+  }
+
+  function selectNewChatTarget({ toggle = false, focusInput = true, silent = false } = {}) {
+    if (toggle && selectedQueueTarget.mode === "new") {
+      selectedQueueTarget = { mode: "auto", session_key: "", session_title: "", gemini_conv_id: "" };
+      renderQueueTargetSelect(true);
+      window.__COOPERATION_HUD__?.onQueueTargetChanged?.();
+      if (!silent) toast("已切回跟随当前会话");
+      return;
+    }
+    selectedQueueTarget = { mode: "new", session_key: "", session_title: "新会话", gemini_conv_id: "" };
+    renderQueueTargetSelect(true);
+    window.__COOPERATION_HUD__?.onQueueTargetChanged?.();
+    if (focusInput) document.getElementById("queueInput")?.focus();
+    if (!silent) toast("已填入目标会话：新建独立会话");
   }
 
   function selectQueueTargetConversation(conv) {
@@ -663,10 +676,13 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     const openKeySet = new Set(openArr.map((s) => s.session_key));
     const syncedConvs = (state.conversations || []).filter((c) => c.title && !openKeySet.has(c.session_key));
 
-    const options = [{ val: "auto", label: autoLabel, group: "" }];
-    for (const s of openArr) options.push({ val: "sess:" + s.session_key, label: s.session_title + (s.busy ? " · 回复中" : " · 空闲"), group: "已打开的 Gemini 窗口" });
-    for (const c of syncedConvs.slice(0, 50)) options.push({ val: "conv:" + c.id, label: c.title, group: "已同步会话" });
-    options.push({ val: "new", label: "✦ 新建独立会话", group: "" });
+    const options = [{ val: "new", label: "✦ 新建独立会话", group: "" }, { val: "auto", label: autoLabel, group: "" }];
+    for (const s of openArr) {
+      options.push({ val: "sess:" + s.session_key, label: s.session_title + (s.busy ? " · 回复中" : " · 空闲"), group: "已打开的 Gemini 窗口" });
+    }
+    for (const c of syncedConvs.slice(0, 50)) {
+      options.push({ val: "conv:" + c.id, label: c.title, group: "已同步会话" });
+    }
     _queueTargetOptions = options;
     const html = options.map((o) => o.val + "|" + o.label).join(";;");
 
@@ -690,12 +706,24 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       }
     }
 
-    if (html !== _lastQueueTargetHtml) { _lastQueueTargetHtml = html; _lastQueueTargetVal = ""; }
+    if (html !== _lastQueueTargetHtml) {
+      _lastQueueTargetHtml = html;
+      _lastQueueTargetVal = "";
+    }
     const nextLabel = options.find((o) => o.val === nextVal)?.label || autoLabel;
     if (document.activeElement !== sel && sel.value !== nextLabel) sel.value = nextLabel;
     _lastQueueTargetVal = nextVal;
     if (!_queueTargetMenuOpen) renderQueueTargetMenu("");
+    updateQueueNewChatButton();
     updateSendButtonLabel();
+  }
+
+  function updateQueueNewChatButton() {
+    const newChatBtn = document.getElementById("btnQueueNewChat");
+    if (!newChatBtn) return;
+    const isNew = selectedQueueTarget.mode === "new";
+    newChatBtn.classList.toggle("primary", isNew);
+    newChatBtn.setAttribute("aria-pressed", String(isNew));
   }
 
   function updateSendButtonLabel() {
@@ -780,6 +808,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     if (sel) sel.value = _queueTargetOptions.find((o) => o.val === val)?.label || sel.value;
     if (menu) menu.hidden = true;
     _queueTargetMenuOpen = false;
+    updateQueueNewChatButton();
     updateSendButtonLabel();
     window.__COOPERATION_HUD__?.onQueueTargetChanged?.();
   }
@@ -918,7 +947,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     });
   }
 
-  function callNativeSwitchConversation({ targetSessionKey = "", targetSessionTitle = "", targetConvId = "", createNewChat = false, silentBackground = false } = {}) {
+  function callNativeSwitchConversation({ targetSessionKey = "", targetSessionTitle = "", targetConvId = "", createNewChat = false, silentBackground = false, verifyAfterSwitch = false } = {}) {
     if (!window.webkit?.messageHandlers?.switchGeminiConversation) {
       return Promise.resolve({ switched: false, reason: "no_native_bridge" });
     }
@@ -939,6 +968,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         targetConvId,
         createNewChat: Boolean(createNewChat),
         silentBackground: Boolean(silentBackground),
+        verifyAfterSwitch: Boolean(verifyAfterSwitch),
       });
     });
   }
@@ -1043,6 +1073,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       trusted,
     };
     const changed = sessionKey !== prevKey || sessionTitle !== prevTitle;
+    if (changed && prevKey) {
+      lastFocusedSessionChangeAt = Date.now();
+    }
     renderQueueTargetSelect();
     if (changed) {
       renderQueue();
@@ -1060,6 +1093,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       trusted,
       running: Boolean(nativeRes?.running),
       hasActiveWindow: Boolean(nativeRes?.has_active_window),
+      geminiFrontmost: Boolean(nativeRes?.gemini_frontmost),
       sessionKey,
       sessionTitle,
       sessions: [...nextOpen.values()],
@@ -1074,27 +1108,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
   }
 
   async function refreshDispatchStatusIndicator() {
-    const el = document.getElementById("dispatchModeStatus");
-    if (!el) return;
-    const status = await getDispatchBusyState();
-    const shortTitle = status.sessionTitle
-      ? (status.sessionTitle.length > 14 ? status.sessionTitle.slice(0, 14) + "…" : status.sessionTitle)
-      : "";
-    const sessSuffix = shortTitle ? " · " + shortTitle : "";
-    el.className = "q-badge";
-    if (status.geminiBusy) {
-      el.classList.add("in_progress");
-      el.textContent = "生成中" + sessSuffix;
-    } else if (status.localRunning) {
-      el.classList.add("in_progress");
-      el.textContent = "排队中" + sessSuffix;
-    } else {
-      el.classList.add("done");
-      el.textContent = "空闲" + sessSuffix;
-    }
-    el.title = status.sessionKey
-      ? ("当前会话：" + (status.sessionTitle || "默认会话") + " (" + status.sessionKey + ")")
-      : "空闲直接贴入并发送 Gemini.app；忙碌时自动同步到下方队列";
+    await getDispatchBusyState();
     if ((state.queue || []).some((x) => x.status === "pending" || x.status === "in_progress" || (x.status === "sent" && x.verify_status === "pending")) && !autoDrainEnabled) {
       startAutoDrainLoop();
     }
@@ -1149,6 +1163,175 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
   }
   function isQueueDoneItem(x) { return x.status === "done" || x.status === "sent"; }
 
+  // Portaled custom session switcher for pending/failed queue items (no native <select>).
+  let _qItemSessPopoverEl = null;
+  let _qItemSessCleanup = null;
+  function closeQueueItemSessionPicker() {
+    if (_qItemSessPopoverEl) _qItemSessPopoverEl.hidden = true;
+    if (_qItemSessCleanup) {
+      _qItemSessCleanup();
+      _qItemSessCleanup = null;
+    }
+  }
+  function buildQueueReassignSessionOptions() {
+    const opts = [];
+    const openArr = [...openGeminiSessions.values()].filter((s) => s.session_key && s.session_key !== "sess_default");
+    const openKeySet = new Set(openArr.map((s) => s.session_key));
+    for (const s of openArr) {
+      const meta = findConversationMetaForSession(s.session_key, s.session_title);
+      opts.push({
+        session_key: s.session_key,
+        session_title: s.session_title || meta?.title || s.session_key,
+        gemini_conv_id: meta?.gemini_conv_id || "",
+        badge: s.busy ? "回复中" : "空闲",
+        group: "已打开的 Gemini 窗口",
+      });
+    }
+    const syncedConvs = (state.conversations || []).filter((c) => c.title && !openKeySet.has(c.session_key));
+    for (const c of syncedConvs.slice(0, 80)) {
+      opts.push({
+        session_key: c.session_key || "sess_default",
+        session_title: c.title,
+        gemini_conv_id: c.gemini_conv_id || "",
+        badge: "",
+        group: "已同步会话",
+      });
+    }
+    opts.push({
+      session_key: "sess_default",
+      session_title: "默认会话",
+      gemini_conv_id: "",
+      badge: "跟随当前",
+      group: "其他",
+    });
+    return opts;
+  }
+  function openQueueItemSessionPicker(item, anchorBtn, onSelectOverride = null) {
+    if (!item || !anchorBtn) return;
+    closeQueueItemSessionPicker();
+    if (!_qItemSessPopoverEl) {
+      _qItemSessPopoverEl = document.createElement("div");
+      _qItemSessPopoverEl.id = "queueItemSessionPopover";
+      _qItemSessPopoverEl.className = "queue-item-sess-popover";
+      _qItemSessPopoverEl.setAttribute("role", "listbox");
+      _qItemSessPopoverEl.setAttribute("aria-label", "选择发送目标会话");
+      _qItemSessPopoverEl.hidden = true;
+      _qItemSessPopoverEl.innerHTML =
+        '<input type="text" class="queue-item-sess-search" placeholder="搜索目标会话…" aria-label="搜索目标会话" />' +
+        '<div class="queue-item-sess-list"></div>';
+      document.body.appendChild(_qItemSessPopoverEl);
+    }
+    const pop = _qItemSessPopoverEl;
+    const searchEl = pop.querySelector(".queue-item-sess-search");
+    const listEl = pop.querySelector(".queue-item-sess-list");
+    const currentKey = (onSelectOverride && editingQueueDraft?.targetSession?.session_key) || item.session_key || "sess_default";
+    const allOpts = buildQueueReassignSessionOptions();
+
+    const renderOpts = (query) => {
+      const q = String(query || "").trim().toLowerCase();
+      const filtered = q
+        ? allOpts.filter((o) => String(o.session_title || "").toLowerCase().includes(q))
+        : allOpts;
+      if (!filtered.length) {
+        listEl.innerHTML = '<div class="queue-target-empty">没有匹配的会话</div>';
+        return;
+      }
+      let lastGrp = "";
+      listEl.innerHTML = filtered.map((o, idx) => {
+        const grpHtml = o.group && o.group !== lastGrp ? '<div class="queue-target-group">' + esc(o.group) + '</div>' : "";
+        lastGrp = o.group;
+        const isCur = o.session_key === currentKey;
+        return grpHtml +
+          '<button type="button" role="option" aria-selected="' + (isCur ? "true" : "false") + '" class="queue-item-sess-opt' + (isCur ? " active" : "") + '" data-opt-idx="' + idx + '">' +
+            '<span class="queue-item-sess-opt-title">' + esc(o.session_title) + (isCur ? ' ✓' : '') + '</span>' +
+            (o.badge ? '<span class="card-meta" style="flex-shrink:0;">' + esc(o.badge) + '</span>' : '') +
+          '</button>';
+      }).join("");
+      listEl.querySelectorAll("[data-opt-idx]").forEach((btn) => {
+        btn.onclick = async (e) => {
+          e.stopPropagation();
+          const chosen = filtered[Number(btn.dataset.optIdx)];
+          if (!chosen) return;
+          closeQueueItemSessionPicker();
+          if (typeof onSelectOverride === "function") {
+            onSelectOverride(chosen);
+            return;
+          }
+          if (chosen.session_key === (item.session_key || "sess_default") && chosen.session_title === (item.session_title || "")) {
+            return;
+          }
+          try {
+            await api("/api/cooperation/queue/" + encodeURIComponent(item.id), {
+              method: "PATCH",
+              body: JSON.stringify({
+                session_key: chosen.session_key,
+                session_title: chosen.session_title,
+                gemini_conv_id: chosen.gemini_conv_id || "",
+                append_to_tail: true,
+                updated_by: "User",
+              }),
+            });
+            const oldSt = sessionDrainState.get(item.session_key || "sess_default");
+            if (oldSt) oldSt.waitReason = "";
+            const newSt = getOrCreateDrainState(chosen.session_key);
+            newSt.waitReason = "";
+            newSt.nextCheckAt = 0;
+            toast("✓ 已变更目标会话为「" + chosen.session_title + "」");
+            await loadState();
+            if (!autoDrainEnabled) startAutoDrainLoop();
+          } catch (err) {
+            toast("变更会话失败：" + (err?.message || err));
+          }
+        };
+      });
+    };
+
+    searchEl.value = "";
+    renderOpts("");
+    searchEl.oninput = () => renderOpts(searchEl.value);
+    searchEl.onkeydown = (e) => {
+      if (e.key === "Escape") { e.preventDefault(); closeQueueItemSessionPicker(); }
+    };
+
+    pop.hidden = false;
+    const rect = anchorBtn.getBoundingClientRect();
+    const margin = 8;
+    const popW = Math.min(268, window.innerWidth - margin * 2);
+    const left = Math.max(margin, Math.min(rect.right - popW, window.innerWidth - popW - margin));
+    const spaceBelow = window.innerHeight - rect.bottom - margin - 4;
+    const spaceAbove = rect.top - margin - 4;
+    const estH = 270;
+    const openUp = spaceBelow < 180 && spaceAbove > spaceBelow;
+    pop.style.left = Math.round(left) + "px";
+    if (openUp) {
+      pop.style.top = "auto";
+      pop.style.bottom = Math.round(window.innerHeight - rect.top + 4) + "px";
+      pop.style.maxHeight = Math.max(140, Math.min(estH, spaceAbove)) + "px";
+    } else {
+      pop.style.bottom = "auto";
+      pop.style.top = Math.round(rect.bottom + 4) + "px";
+      pop.style.maxHeight = Math.max(140, Math.min(estH, spaceBelow)) + "px";
+    }
+    setTimeout(() => searchEl.focus(), 10);
+
+    const onOutside = (e) => {
+      if (!pop.contains(e.target) && e.target !== anchorBtn && !anchorBtn.contains(e.target)) {
+        closeQueueItemSessionPicker();
+      }
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") closeQueueItemSessionPicker();
+    };
+    setTimeout(() => {
+      document.addEventListener("mousedown", onOutside);
+      document.addEventListener("keydown", onKey);
+    }, 0);
+    _qItemSessCleanup = () => {
+      document.removeEventListener("mousedown", onOutside);
+      document.removeEventListener("keydown", onKey);
+    };
+  }
+
   let _lastQueueRenderSig = "";
   function renderQueue(forceRender = false) {
     const items = state.queue || [];
@@ -1189,12 +1372,17 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     const openSig = [...openGeminiSessions.entries()]
       .map(([k, v]) => k + ":" + (v?.awaiting_approval ? "A" : v?.busy ? "B" : "I"))
       .join(",");
+    const waitSig = [...sessionDrainState.entries()]
+      .filter(([, v]) => v?.waitReason)
+      .map(([k, v]) => k + ":" + v.waitReason)
+      .join(",");
     const renderSig = [
       editingQueueItemId || "",
       currentGeminiSession?.key || "",
       queueSubTab,
       [...collapsedQueueGroups].sort().join(","),
       openSig,
+      waitSig,
       items.map((x) => x.id + "|" + x.status + "|" + (x.sort_order ?? "") + "|" + (x.updated_at || "") + "|" + (x.image_count || 0) + "|" + (x.attachment_count || 0) + "|" + (x.session_key || "") + "|" + (x.content || "").length + "|" + (x.verify_cmd || "") + "|" + (x.max_retries ?? "") + "|" + (x.verify_status || "")).join(";"),
     ].join("#");
     if (!forceRender && renderSig === _lastQueueRenderSig) {
@@ -1255,6 +1443,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           : "";
 
         if (isEditing) {
+          const editTargetTitle = (editingQueueDraft && editingQueueDraft.id === item.id && editingQueueDraft.targetSession?.session_title)
+            || item.session_title || "默认会话";
           return \`
             <div class="queue-item \${esc(st)}">
               <span class="queue-num">\${badgeNum}</span>
@@ -1262,7 +1452,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
                 <textarea class="queue-edit-textarea" data-q-edit-input="\${esc(item.id)}" placeholder="编辑排队内容，或直接 ⌘V 粘贴 / 拖入图片与文件…" aria-label="编辑排队内容">\${esc(item.content)}</textarea>
                 <div class="unified-img-strip" data-q-edit-imgs="\${esc(item.id)}" style="display:none;margin-top:6px;"></div>
                 <div class="queue-file-chips" data-q-edit-files="\${esc(item.id)}" style="display:none;margin-top:6px;"></div>
-                <input type="text" data-q-edit-verify="\${esc(item.id)}" value="\${esc(item.verify_cmd || "")}" placeholder="Verify Gate 命令（留空 = 不验证；自动推断的命令可在此改/删）" aria-label="编辑 Verify Gate 命令" style="width:100%;margin-top:6px;font-size:12px;" />
+                <div class="queue-edit-target-row">
+                  <span>发送会话：</span>
+                  <button class="btn xs" type="button" data-q-edit-sess="\${esc(item.id)}" title="变更此条消息要发送到的目标会话">⇄ \${esc(editTargetTitle)}</button>
+                </div>
                 <div class="queue-edit-actions" style="justify-content:space-between;align-items:center;gap:8px;">
                   <div style="display:flex;align-items:center;gap:6px;">
                     <button class="btn xs" type="button" data-q-edit-add-img="\${esc(item.id)}" title="选择或追加图片与文本类文件（txt/md/json/csv/代码等）">+ 附件</button>
@@ -1280,6 +1473,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         }
 
         const canDrag = isPending && pendingInGroup > 1;
+        const isStuckInProgress = st === "in_progress" && !String(item.id || "").startsWith("opt_");
+        const isGateBlocked = item.verify_status === "blocked";
+        const drainStForGroup = sessionDrainState.get(g.key);
+        const waitReasonHint = (isPending && pendingIdx === 1 && drainStForGroup?.waitReason) ? drainStForGroup.waitReason : "";
         return \`
           <div class="queue-item \${esc(st)}" \${canDrag ? 'draggable="true" data-q-drag-id="' + esc(item.id) + '" data-q-drag-group="' + esc(g.key) + '"' : ''}>
             <span class="queue-num" \${canDrag ? 'title="按住拖动可上下调整顺序"' : ''}>\${badgeNum}</span>
@@ -1288,10 +1485,16 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
               <div class="queue-text clamp-2" data-q-expand="\${esc(item.id)}" \${isEditable ? 'data-q-dbl-edit="' + esc(item.id) + '" title="点击展开/收起，双击直接编辑"' : 'title="点击展开/收起全文"'}>\${esc(parsed.displayText || (item.has_image ? "[图片附件]" : ""))}</div>
               \${thumbHtml}
               \${(item.attachments || []).length ? '<div class="queue-file-chips">' + item.attachments.map((a) => '<span class="queue-file-chip" title="' + esc(a.name) + (a.cleaned ? '（附件已随发送清理）' : '（发送时附在消息后）') + '"><span class="queue-file-chip-name">' + esc(a.name) + '</span><span class="card-meta">' + esc(formatFileSize(a.size)) + (a.cleaned ? ' · 已清理' : '') + '</span></span>').join("") + '</div>' : ''}
-              \${item.verify_cmd ? '<div class="card-meta">Verify: ' + esc(item.verify_cmd) + ' · 自修 ' + (item.retry_count || 0) + '/' + (item.max_retries ?? 3) + (item.verify_status ? ' · ' + esc(item.verify_status) : '') + (isEditable ? ' <button class="btn xs" type="button" data-q-verify-del="' + esc(item.id) + '" title="删除此条的 Verify Gate（编辑可改命令）" style="padding:0 5px;font-size:11px;">×</button>' : '') + '</div>' : ''}
+              \${isStuckInProgress ? '<div class="card-meta" style="color:var(--warn,#b56700);margin-top:3px;">⚠ 发送结果待确认（已暂停本会话后续发送以防重复；未发出请点「重发」，已发出请点「已发放行」）</div>' : ''}
+              \${isGateBlocked ? '<div class="card-meta" style="color:var(--warn,#b56700);margin-top:3px;">⛔ Verify Gate 已熔断暂停本会话队列；核对报错后可点「解除熔断继续」</div>' : ''}
+              \${waitReasonHint ? '<div class="card-meta" style="color:var(--warn,#b56700);margin-top:3px;">⏳ ' + esc(waitReasonHint) + '</div>' : ''}
               \${item.result_summary ? '<div class="queue-result">' + esc(item.result_summary) + '</div>' : ''}
             </div>
             <div class="queue-row-actions">
+              \${isPending ? '<button class="btn xs primary" type="button" data-q-send-now="' + esc(item.id) + '" title="立即发送此条消息到目标会话">立即发</button>' : ''}
+              \${isEditable ? '<button class="btn xs" type="button" data-q-move-sess="' + esc(item.id) + '" title="选择变更此条消息发送到的目标会话">换会话</button>' : ''}
+              \${isGateBlocked ? '<button class="btn xs primary" type="button" data-q-unblock-gate="' + esc(item.id) + '" title="解除本会话的 Verify Gate 熔断暂停，继续发送后续队列">解除熔断继续</button>' : ''}
+              \${isStuckInProgress ? '<button class="btn xs primary" type="button" data-q-requeue="' + esc(item.id) + '" title="确认未发出，重新放回待发队列立即发送">重发</button><button class="btn xs" type="button" data-q-toggle="' + esc(item.id) + '" title="确认已在 Gemini 发出，标为完成并放行本会话后续消息">已发放行</button>' : ''}
               \${isEditable ? '<button class="btn xs" type="button" data-q-edit="' + esc(item.id) + '" title="编辑此条未发送消息">编辑</button>' : ''}
               <button class="btn xs danger" type="button" data-q-del="\${esc(item.id)}" title="删除此条消息">删除</button>
               <details class="more-menu" style="position:relative;">
@@ -1561,7 +1764,18 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           size: Number(a.size || 0),
         }));
       editingQueueItemId = id;
-      editingQueueDraft = { id, existingImages: existingImgs, newImages: [], existingFiles, newFiles: [] };
+      editingQueueDraft = {
+        id,
+        existingImages: existingImgs,
+        newImages: [],
+        existingFiles,
+        newFiles: [],
+        targetSession: {
+          session_key: targetItem?.session_key || "sess_default",
+          session_title: targetItem?.session_title || "默认会话",
+          gemini_conv_id: targetItem?.gemini_conv_id || "",
+        },
+      };
       renderQueue(true);
       const ta = container.querySelector('[data-q-edit-input="' + CSS.escape(editingQueueItemId) + '"]');
       if (ta) {
@@ -1684,13 +1898,22 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       const totalFiles = hasDraft ? (keepFileIndices.length + addedFiles.length) : 0;
       if (!nextText && totalImgs === 0 && totalFiles === 0) return toast("内容、图片和附件不能同时为空");
       try {
-        const verifyEl = container.querySelector('[data-q-edit-verify="' + CSS.escape(id) + '"]');
-        const body = { content: nextText, updated_by: "User", verify_cmd: verifyEl ? verifyEl.value.trim() : undefined };
+        const body = { content: nextText, updated_by: "User" };
+        const origItem = items.find((x) => x.id === id);
+        let sessionChanged = false;
         if (hasDraft) {
           body.keep_image_indices = keepIndices;
           body.images = addedImages;
           body.keep_attachment_indices = keepFileIndices;
           body.attachments = addedFiles;
+          if (editingQueueDraft.targetSession) {
+            const ts = editingQueueDraft.targetSession;
+            sessionChanged = (ts.session_key || "sess_default") !== (origItem?.session_key || "sess_default");
+            body.session_key = ts.session_key || "sess_default";
+            body.session_title = ts.session_title || "默认会话";
+            body.gemini_conv_id = ts.gemini_conv_id || "";
+            if (sessionChanged) body.append_to_tail = true;
+          }
         }
         await api("/api/cooperation/queue/" + encodeURIComponent(id), {
           method: "PATCH",
@@ -1698,7 +1921,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         });
         editingQueueItemId = null;
         editingQueueDraft = null;
-        toast("已更新排队内容（顺序不变）");
+        toast(sessionChanged ? ("已保存并移至「" + body.session_title + "」队列") : "已更新排队内容（顺序不变）");
         await loadState();
         if (autoDrainEnabled) autoDrainStep();
       } catch (err) {
@@ -1707,6 +1930,49 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     };
     container.querySelectorAll("[data-q-save]").forEach((btn) => {
       btn.onclick = () => saveInlineEdit(btn.dataset.qSave);
+    });
+    container.querySelectorAll("[data-q-move-sess]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const item = items.find((x) => x.id === btn.dataset.qMoveSess);
+        if (item) openQueueItemSessionPicker(item, btn);
+      };
+    });
+    container.querySelectorAll("[data-q-edit-sess]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const item = items.find((x) => x.id === btn.dataset.qEditSess);
+        if (!item) return;
+        openQueueItemSessionPicker(item, btn, (chosen) => {
+          if (editingQueueDraft && editingQueueDraft.id === item.id) {
+            editingQueueDraft.targetSession = {
+              session_key: chosen.session_key,
+              session_title: chosen.session_title,
+              gemini_conv_id: chosen.gemini_conv_id || "",
+            };
+            btn.textContent = "⇄ " + chosen.session_title;
+          }
+        });
+      };
+    });
+    container.querySelectorAll("[data-q-unblock-gate]").forEach((btn) => {
+      btn.onclick = async () => {
+        const qId = btn.dataset.qUnblockGate;
+        if (!qId) return;
+        btn.disabled = true;
+        try {
+          await api("/api/cooperation/queue/" + encodeURIComponent(qId), {
+            method: "PATCH",
+            body: JSON.stringify({ verify_status: "dismissed", updated_by: "User" }),
+          });
+          toast("✓ 已解除 Verify Gate 熔断，本会话队列继续自动发送");
+          await loadState();
+          if (!autoDrainEnabled) startAutoDrainLoop();
+        } catch (err) {
+          toast("解除熔断失败：" + (err?.message || err));
+          btn.disabled = false;
+        }
+      };
     });
     container.querySelectorAll("[data-q-edit-add-img]").forEach((btn) => {
       btn.onclick = () => {
@@ -1789,36 +2055,84 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         loadState();
       };
     });
-    container.querySelectorAll("[data-q-requeue]").forEach((btn) => {
+    container.querySelectorAll("[data-q-send-now]").forEach((btn) => {
       btn.onclick = async () => {
-        const qId = btn.dataset.qRequeue;
-        if (!qId) return;
+        const qId = btn.dataset.qSendNow;
+        const item = items.find((x) => x.id === qId);
+        if (!item) return;
         btn.disabled = true;
+        const sKey = item.session_key || "sess_default";
+        const isDefaultFallback = sKey === "sess_default";
+        const meta = findConversationMetaForSession(sKey, item.session_title);
+        const canSilent = !item.has_image && !detectLeadingMention(item.content || "");
         try {
-          await api("/api/cooperation/queue/" + encodeURIComponent(qId), {
-            method: "PATCH",
-            body: JSON.stringify({
-              status: "pending",
-              sort_order: Math.floor(Date.now() / 1000),
-              updated_by: "User",
-            }),
+          const res = await sendPayloadToGemini({
+            id: item.id,
+            auto_send: true,
+            targetSessionKey: isDefaultFallback ? "" : sKey,
+            targetSessionTitle: item.session_title || meta?.title || "",
+            targetConvId: item.gemini_conv_id || meta?.gemini_conv_id || "",
+            checkBusyAfterSwitch: true,
+            silentBackground: canSilent,
           });
-          toast("已重新放回待发队列");
-          await loadState();
+          const st = getOrCreateDrainState(sKey);
+          if (res && res.pasted) {
+            lastDispatchedSessionKey = sKey;
+            st.lastSentAt = Date.now();
+            st.seenBusyAfterSend = false;
+            st.consecutiveIdle = 0;
+            st.nextCheckAt = 0;
+            st.targetBusyCount = 0;
+            st.waitReason = "";
+            toast("✓ 已发送「" + (item.session_title || "目标会话") + "」");
+          } else if (res && res.ambiguous) {
+            toast("发送结果待确认，已保留为处理中防重复");
+          } else if (res && res.composer_has_text) {
+            toast("Gemini 输入框里已有未发送的文字，请先在 Gemini 里清空或直接按回车发出，再点「立即发」");
+          } else {
+            toast(res?.hint || "目标会话正忙或暂未就绪，已保留在队列");
+          }
+          await loadQueueOnly();
+          if (!autoDrainEnabled) startAutoDrainLoop();
         } catch (err) {
-          toast("重回队列失败：" + (err?.message || err));
+          toast("立即发送失败：" + (err?.message || err));
           btn.disabled = false;
         }
       };
     });
-    container.querySelectorAll("[data-q-verify-del]").forEach((btn) => {
+    container.querySelectorAll("[data-q-requeue]").forEach((btn) => {
       btn.onclick = async () => {
-        await api("/api/cooperation/queue/" + encodeURIComponent(btn.dataset.qVerifyDel), {
-          method: "PATCH",
-          body: JSON.stringify({ verify_cmd: "", verify_status: "", updated_by: "User" }),
-        });
-        toast("已删除此条的 Verify Gate");
-        loadState();
+        const qId = btn.dataset.qRequeue;
+        if (!qId) return;
+        const origItem = items.find((x) => x.id === qId);
+        btn.disabled = true;
+        try {
+          const patchBody = {
+            status: "pending",
+            updated_by: "User",
+          };
+          // Preserve original queue order when resuming a stuck in_progress item; append cleanly to tail when requeuing from 已完成.
+          if (!origItem || origItem.status !== "in_progress") {
+            patchBody.append_to_tail = true;
+          }
+          await api("/api/cooperation/queue/" + encodeURIComponent(qId), {
+            method: "PATCH",
+            body: JSON.stringify(patchBody),
+          });
+          const hadCleanedAttachments = (origItem?.attachments || []).some((a) => a.cleaned);
+          toast(
+            origItem?.status === "in_progress"
+              ? "已恢复待发并保留原顺序"
+              : hadCleanedAttachments
+                ? "已重回队列（注：原文本附件已在首次发送后清理，如需附带请点编辑重新添加）"
+                : "已重新放回待发队列",
+          );
+          await loadState();
+          if (!autoDrainEnabled) startAutoDrainLoop();
+        } catch (err) {
+          toast("重回队列失败：" + (err?.message || err));
+          btn.disabled = false;
+        }
       };
     });
     container.querySelectorAll("[data-q-del]").forEach((btn) => {
@@ -1832,6 +2146,17 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       };
     });
 
+    if (!_staleInProgressNotified) {
+      const staleInProg = items.find((x) =>
+        x.status === "in_progress" &&
+        !String(x.id || "").startsWith("opt_") &&
+        (Date.now() - (Date.parse(x.updated_at || "") || 0)) > 60000
+      );
+      if (staleInProg) {
+        _staleInProgressNotified = true;
+        toast("⚠ 队列中有上次遗留的待确认消息，请点「重发」或「已发放行」恢复该会话发送");
+      }
+    }
     if (items.some((x) => x.status === "pending") && !autoDrainEnabled) {
       startAutoDrainLoop();
     }
@@ -1842,9 +2167,12 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
   let autoDrainEnabled = false;
   let autoDrainTurboMode = false;
   let lastDispatchedSessionKey = "";
+  let lastFocusedSessionChangeAt = 0;
+  let lastSidebarScanAt = 0;
+  let cachedSidebarConversations = [];
 
   async function autoDrainStep() {
-    if (!autoDrainEnabled || autoDrainRunning || editingQueueItemId) return;
+    if (!autoDrainEnabled || autoDrainRunning || editingQueueItemId || isSubmittingQueue) return;
     autoDrainRunning = true;
     autoDrainTurboMode = false;
     try {
@@ -1863,8 +2191,30 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         if (autoDrainTimer) { clearTimeout(autoDrainTimer); autoDrainTimer = null; }
         return;
       }
-      const busy = await getDispatchBusyState();
-      if (busy.trusted === false) return;
+      // If any pending item is bound to a non-focused session, read visible sidebar
+      // status at most once every 3s (never hammering Gemini's AX IPC twice per second!).
+      const curKnownKey = currentGeminiSession.key || "";
+      const hasCrossSessionPending = [...pendingItems, ...verifyPendingItems].some((x) => {
+        const k = x.session_key || "sess_default";
+        return k !== "sess_default" && (!curKnownKey || k !== curKnownKey);
+      });
+      const shouldRefreshSidebar = hasCrossSessionPending && (Date.now() - lastSidebarScanAt >= 3000 || cachedSidebarConversations.length === 0);
+      const busy = await getDispatchBusyState({ includeSidebar: shouldRefreshSidebar });
+      if (busy.trusted === false || busy.nativeReason === "paste_in_flight") return;
+      if (shouldRefreshSidebar && Array.isArray(busy.sidebarConversations)) {
+        lastSidebarScanAt = Date.now();
+        cachedSidebarConversations = busy.sidebarConversations;
+      }
+
+      const sidebarByConvId = new Map();
+      const sidebarByKey = new Map();
+      const sidebarList = (Array.isArray(busy.sidebarConversations) && busy.sidebarConversations.length)
+        ? busy.sidebarConversations
+        : cachedSidebarConversations;
+      for (const sc of sidebarList) {
+        if (sc?.conv_id) sidebarByConvId.set(sc.conv_id, sc);
+        if (sc?.session_key) sidebarByKey.set(sc.session_key, sc);
+      }
 
       const openMap = new Map();
       const openList = Array.isArray(busy.sessions) && busy.sessions.length
@@ -1946,19 +2296,37 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           continue;
         }
 
-        // Per-session independence: another session generating must NOT block
-        // an idle target session (that made finished sessions wait for the
-        // whole previous queue). Only the target's own busy/approval/draft
-        // blocks, plus a pending human approval card OR unsent composer draft
-        // in the viewed session (never switch away while user is typing or deciding).
+        // Per-session independence + zero-jump background status detection:
+        // 1) Read background target status directly from Gemini's sidebar AXDescription
+        //    (正在生成 / 需要注意 / 准备就绪) WITHOUT ever switching Gemini to it!
+        // 2) Never yank Gemini away while the user is actively viewing another page
+        //    that cannot be cleanly restored (e.g. New Chat / unsaved page), just
+        //    switched pages (<3s), has draft text, or is watching the current page generate.
         const focusedApproval = Boolean(isCrossSession && focusedSess?.awaiting_approval);
         const focusedHasDraft = Boolean(isCrossSession && focusedSess?.composer_has_text);
-        if (localRunningForSession || openSess?.busy || openSess?.awaiting_approval || openSess?.composer_has_text || focusedApproval || focusedHasDraft) {
-          if (openSess?.busy || openSess?.awaiting_approval || focusedApproval) {
+        const focusedFrontmostBusy = Boolean(isCrossSession && busy.geminiFrontmost && focusedSess?.busy);
+        const firstTarget = matching[0] || matchingVerify[0] || null;
+        const firstMeta = firstTarget ? findConversationMetaForSession(sKey, firstTarget.session_title) : null;
+        const firstConvId = firstTarget?.gemini_conv_id || firstMeta?.gemini_conv_id || "";
+        const sidebarInfo = isCrossSession
+          ? ((firstConvId ? sidebarByConvId.get(firstConvId) : null) || sidebarByKey.get(sKey) || null)
+          : null;
+        const sidebarBusy = Boolean(sidebarInfo?.busy || sidebarInfo?.awaiting_approval);
+        if (localRunningForSession || openSess?.busy || openSess?.awaiting_approval || openSess?.composer_has_text || sidebarBusy || focusedApproval || focusedHasDraft || focusedFrontmostBusy) {
+          if (openSess?.busy || openSess?.awaiting_approval || sidebarBusy || focusedApproval) {
             st.seenBusyAfterSend = true;
-            // Turbo-watch at 90ms while waiting for active reply to finish (pause turbo when waiting for manual approval)
-            if (!openSess?.awaiting_approval && !openList.some((x) => x.awaiting_approval)) autoDrainTurboMode = true;
+            // Turbo-watch at 90ms only when the focused session itself is actively streaming
+            if (openSess?.busy && !openSess?.awaiting_approval && !openList.some((x) => x.awaiting_approval)) {
+              autoDrainTurboMode = true;
+            }
           }
+          st.waitReason = sidebarBusy
+            ? "目标会话正在回复或等待确认，完成后自动发送"
+            : focusedHasDraft
+              ? "当前 Gemini 输入框有未发送草稿，暂不切换"
+              : focusedApproval
+                ? "当前会话有待确认卡片，暂不切换"
+                : "";
           st.consecutiveIdle = 0;
           st.crossIdleSince = 0;
           continue;
@@ -1998,16 +2366,14 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           }
           st.verifying = true;
           try {
-            toast("Verify Gate 验证中：" + vItem.verify_cmd);
             const vRes = await api("/api/cooperation/verify-gate/run", {
               method: "POST",
               body: JSON.stringify({ session_key: sKey, queue_item_id: vItem.id }),
             });
-            if (vRes.passed) toast("Verify Gate 通过，继续队列");
-            else if (vRes.action === "retry") toast("验证失败，第 " + vRes.retry_count + "/" + vRes.max_retries + " 次自动修复已插到队首");
-            else toast("Verify Gate 熔断：队列已暂停，请查看报错（清理已完可解除）");
+            if (vRes.action === "retry") toast("自动校验未通过，已安排第 " + vRes.retry_count + "/" + vRes.max_retries + " 次修复");
+            else if (!vRes.passed) toast("自动修复已达上限，队列已暂停，请查看报错");
           } catch (err) {
-            toast("Verify Gate 执行失败：" + err.message);
+            toast("后台自动校验失败：" + err.message);
           } finally {
             st.verifying = false;
             st.seenBusyAfterSend = false;
@@ -2020,6 +2386,13 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         const target = matching[0];
         const meta = findConversationMetaForSession(sKey, target.session_title);
         if (isCrossSession) {
+          // NEVER visibly yank Gemini.app away from Session A while the user is actively reading Gemini.app!
+          // Cross-session silent dispatch runs invisibly once the user is outside Gemini.app (or switches to B).
+          if (busy.geminiFrontmost) {
+            st.waitReason = "你正在看其他 Gemini 会话，为免打扰暂不抢切（切出 Gemini 或切回本会话即自动无感发送；可点「立即发」）";
+            st.crossIdleSince = 0;
+            continue;
+          }
           const targetTitle = target.session_title || meta?.title || "";
           const targetConvId = target.gemini_conv_id || meta?.gemini_conv_id || "";
           if (!targetConvId && isBlankNewChat(targetTitle)) {
@@ -2027,9 +2400,59 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
             st.nextCheckAt = now + 30000;
             continue;
           }
+          // In Gemini.app's sidebar, idle conversations may have NO status suffix (status_known: false),
+          // whereas busy/attention ones carry explicit suffixes (正在生成 / 需要注意, already filtered above).
+          // Only require explicit status_known when the target is not visible in sidebar or previously reported busy.
+          const targetVisibleNotBusy = Boolean(sidebarInfo && !sidebarInfo.busy && !sidebarInfo.awaiting_approval);
+          const targetConfirmedIdle = Boolean(
+            targetVisibleNotBusy && (sidebarInfo.status_known || (st.targetBusyCount || 0) === 0),
+          );
+          if (!targetConfirmedIdle && st.targetBusyCount > 0) {
+            st.crossIdleSince = 0;
+            continue;
+          }
+          // Restorability guard: never switch away from a blank New Chat; when sidebar is visible,
+          // also verify the user's viewed session is in the sidebar so we can reliably switch back.
+          const backMetaCheck = focusedSess ? findConversationMetaForSession(focusedSess.session_key, focusedSess.session_title) : null;
+          const focusedInSidebar = Boolean(
+            sidebarByKey.size === 0 ||
+            (focusedSess && (
+              (backMetaCheck?.gemini_conv_id && sidebarByConvId.has(backMetaCheck.gemini_conv_id)) ||
+              (focusedSess.session_key && sidebarByKey.has(focusedSess.session_key))
+            )),
+          );
+          const canRestoreFocused = Boolean(
+            focusedSess && !isBlankNewChat(focusedSess.session_title) && focusedInSidebar,
+          );
+          if (!canRestoreFocused) {
+            st.waitReason = "当前停留在新对话/未同步页，避免抢切已暂停；可点「立即发」";
+            st.crossIdleSince = 0;
+            continue;
+          }
+          // User-switch settle guard: never snap Gemini back right after the user switched pages!
+          if (lastFocusedSessionChangeAt && (now - lastFocusedSessionChangeAt) < 800) {
+            st.crossIdleSince = 0;
+            continue;
+          }
           if (!st.crossIdleSince) st.crossIdleSince = now;
           if (now - st.crossIdleSince < 400) continue;
         }
+        // Image / @mention messages require Gemini.app in foreground for clipboard/popover keys:
+        // defer BEFORE claiming on the server when Gemini is not frontmost so we never thrash
+        // claim->release or spam native paste logs every 5s.
+        const needsForegroundMedia = Boolean(target.has_image || detectLeadingMention(target.content || ""));
+        if (hasNativeBridge && needsForegroundMedia && !busy.geminiFrontmost) {
+          st.consecutiveIdle = 0;
+          st.crossIdleSince = 0;
+          st.nextCheckAt = now + 2000;
+          const mediaHint = "含图片/@提及，后台不抢焦点；点「立即发」或切到 Gemini 窗口即自动发送";
+          if (st.waitReason !== mediaHint) {
+            st.waitReason = mediaHint;
+            renderQueue(true);
+          }
+          continue;
+        }
+        st.waitReason = "";
         const res = await sendPayloadToGemini({
           id: target.id,
           auto_send: true,
@@ -2040,7 +2463,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           silentBackground: true,
         });
         // After a cross-session attempt, return Gemini.app to the session the
-        // user was viewing (A) so they can stay there while B generates.
+        // user was viewing (A) and VERIFY the switch back succeeded so we never trap them in B.
         const restoreViewedSession = async () => {
           if (!isCrossSession || !focusedSess || focusedSess.session_key === sKey) return;
           if (isBlankNewChat(focusedSess.session_title)) return;
@@ -2050,6 +2473,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
             targetSessionTitle: focusedSess.session_title,
             targetConvId: backMeta?.gemini_conv_id || "",
             silentBackground: true,
+            verifyAfterSwitch: true,
           });
           if (!back?.switched) {
             toast("已发送到「" + (target.session_title || "目标会话") + "」，但未能自动切回「" + focusedSess.session_title + "」");
@@ -2064,9 +2488,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           st.nextCheckAt = 0;
           st.crossIdleSince = 0;
           st.mismatchCount = 0;
+          st.targetBusyCount = 0;
           if (isCrossSession) {
             // Let Gemini register the send in B before switching back to A.
-            await new Promise((r) => setTimeout(r, 500));
+            await new Promise((r) => setTimeout(r, 380));
             await restoreViewedSession();
           }
           const remaining = Math.max(0, matching.length - 1);
@@ -2094,6 +2519,15 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           st.consecutiveIdle = 0;
           st.crossIdleSince = 0;
           st.nextCheckAt = now + 5000;
+          const isMediaWait = Boolean(target.has_image || detectLeadingMention(target.content || ""));
+          st.waitReason = isMediaWait
+            ? "含图片/@提及，后台不抢焦点；点「立即发」或切到 Gemini 前台即自动发送"
+            : (res.hint || "后台无感发送暂不可用，点「立即发」或切到 Gemini 前台即发送");
+          if (st.deferredToastItemId !== target.id) {
+            st.deferredToastItemId = target.id;
+            toast(st.waitReason);
+          }
+          renderQueue(true);
           await restoreViewedSession();
         } else if (res && res.target_busy) {
           if (!res.composer_has_text) {
@@ -2101,7 +2535,13 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           }
           st.consecutiveIdle = 0;
           st.crossIdleSince = 0;
-          st.nextCheckAt = now + (res.composer_has_text ? 2000 : 1200);
+          st.targetBusyCount = (st.targetBusyCount || 0) + 1;
+          // Cross-session busy backoff MUST be slow (12s-30s) so we never ping-pong Gemini's active page;
+          // same-session busy stays responsive (1.2s-2s) with zero page switches.
+          const busyDelay = isCrossSession
+            ? Math.min(30000, 12000 * st.targetBusyCount)
+            : (res.composer_has_text ? 2000 : 1200);
+          st.nextCheckAt = now + busyDelay;
           await restoreViewedSession();
         } else if (res && res.session_mismatch) {
           st.consecutiveIdle = 0;
@@ -2132,7 +2572,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       autoDrainTimer = null;
     }
     if (!autoDrainEnabled) return;
-    const delayMs = autoDrainTurboMode ? 90 : 550;
+    const delayMs = autoDrainTurboMode ? 120 : 1200;
     autoDrainTimer = setTimeout(async () => {
       autoDrainTimer = null;
       if (!autoDrainEnabled) return;
@@ -2172,11 +2612,25 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       const reqId = "np_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
       const imgs = Array.isArray(opts.imagesBase64) ? opts.imagesBase64.filter(Boolean) : [];
       const timeoutMs = imgs.length > 0 ? Math.max(18000, 12000 + imgs.length * 4500) : 12000;
+      let settled = false;
       const timer = setTimeout(() => {
-        nativePasteWaitersGlobal.delete(reqId);
-resolve({ ok: true, copied: false, pasted: false, ambiguous: true, timeout: true, hint: "原生发送超时，结果待确认" });
+        settled = true;
+        if (typeof opts.onLateResult === "function") {
+          // Keep listening for up to 90s so if Swift finishes late and actually sent the item,
+          // we STILL move it to 「已完成」 instead of leaving it stranded in 「待发送」!
+          const lateExpire = setTimeout(() => { nativePasteWaitersGlobal.delete(reqId); }, 90000);
+          nativePasteWaitersGlobal.set(reqId, (lateRes) => {
+            clearTimeout(lateExpire);
+            try { opts.onLateResult(lateRes); } catch {}
+          });
+        } else {
+          nativePasteWaitersGlobal.delete(reqId);
+        }
+        resolve({ ok: true, copied: false, pasted: false, ambiguous: true, timeout: true, hint: "原生发送超时，结果待确认" });
       }, timeoutMs);
       nativePasteWaitersGlobal.set(reqId, (res) => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
         resolve(res);
       });
@@ -2235,17 +2689,42 @@ resolve({ ok: true, copied: false, pasted: false, ambiguous: true, timeout: true
         : (prep.image_base64 ? [prep.image_base64] : []);
       if (!textToSend && !imagesToSend.length) return { ok: true, item: null, copied: false, pasted: false };
     }
-    const nativeRes = await callNativePasteGlobal({
-      text: textToSend,
-      autoSend: payload.auto_send,
-      imagesBase64: imagesToSend,
-      targetSessionKey: payload.targetSessionKey || "",
-      targetSessionTitle: payload.targetSessionTitle || "",
-      targetConvId: payload.targetConvId || "",
-      createNewChat: Boolean(payload.createNewChat),
-      checkBusyAfterSwitch: payload.checkBusyAfterSwitch !== false,
-      silentBackground: Boolean(payload.silentBackground),
-    });
+    let nativeRes;
+    try {
+      nativeRes = await callNativePasteGlobal({
+        text: textToSend,
+        autoSend: payload.auto_send,
+        imagesBase64: imagesToSend,
+        targetSessionKey: payload.targetSessionKey || "",
+        targetSessionTitle: payload.targetSessionTitle || "",
+        targetConvId: payload.targetConvId || "",
+        createNewChat: Boolean(payload.createNewChat),
+        checkBusyAfterSwitch: payload.checkBusyAfterSwitch !== false,
+        silentBackground: Boolean(payload.silentBackground),
+        onLateResult: (item && item.id && claimToken) ? async (lateRes) => {
+          if (lateRes && lateRes.pasted) {
+            try {
+              await api("/api/cooperation/queue/" + encodeURIComponent(item.id) + "/dispatch-result", {
+                method: "POST",
+                body: JSON.stringify({ claim_token: claimToken, outcome: "sent" }),
+              });
+              await loadQueueOnly();
+              toast("✓ 延迟送达已同步归入「已完成」");
+            } catch {}
+          }
+        } : null,
+      });
+    } catch (err) {
+      if (item && item.id && claimToken) {
+        try {
+          await api("/api/cooperation/queue/" + encodeURIComponent(item.id) + "/dispatch-result", {
+            method: "POST",
+            body: JSON.stringify({ claim_token: claimToken, outcome: "release" }),
+          });
+        } catch {}
+      }
+      throw err;
+    }
     // Settle the atomic claim: confirmed delivery -> sent; explicit
     // not-pasted (busy/mismatch/deferred) -> release back to pending;
     // ambiguous timeout -> leave in_progress for human confirmation,
@@ -2284,7 +2763,7 @@ resolve({ ok: true, copied: false, pasted: false, ambiguous: true, timeout: true
     clearQueueImages();
     inputEl.focus();
 
-    const verifyCmdVal = (document.getElementById("queueVerifyCmd")?.value || "").trim();
+    const verifyCmdVal = (window.__COOPERATION_HUD__?.getAutoVerifyCommand?.() || "").trim();
     const verifyMaxRetriesVal = Number(state?.settings?.verify_max_retries ?? window.__QUEUE_AUTOMATION_SETTINGS__?.verify_max_retries ?? 3);
     // Change-aware Verify Gate: snapshot git state before send so the
     // gate can skip when generation produced no code change.
@@ -2321,11 +2800,44 @@ resolve({ ok: true, copied: false, pasted: false, ambiguous: true, timeout: true
       await loadState();
       if (!autoDrainEnabled) startAutoDrainLoop();
     };
+    const recordSentQueueItem = async (targetInfo, { verifyCmd = "", updatedBy = "User" } = {}) => {
+      try {
+        await api("/api/cooperation/queue", {
+          method: "POST",
+          body: JSON.stringify({
+            content: val,
+            status: "sent",
+            session_key: targetInfo.session_key || "sess_default",
+            session_title: targetInfo.session_title || "默认会话",
+            gemini_conv_id: targetInfo.gemini_conv_id || "",
+            images: imgsPayload,
+            attachments: filesPayload,
+            verify_cmd: verifyCmd,
+            max_retries: verifyCmd ? verifyMaxRetriesVal : 3,
+            verify_snapshot: verifyCmd ? verifySnapshotVal : "",
+            updated_by: updatedBy,
+          }),
+        });
+        await loadQueueOnly();
+      } catch {}
+    };
 
     // If another send is currently mid-flight in JS, immediately enqueue behind it to guarantee zero merge & zero lag!
+    // If the in-flight send is creating a brand-new chat, await its resolved session_key so this 2nd message binds to the NEW chat, not the old one!
     if (isSubmittingQueue) {
-      const target = resolveQueueTargetSession();
-      await enqueueForTarget(target, "⏳ 上一条正在推送，已排入队列防止两条消息合并");
+      let target = resolveQueueTargetSession();
+      if (inFlightNewChatPromise && targetModeSnap.mode !== "session") {
+        try {
+          const createdTarget = await Promise.race([
+            inFlightNewChatPromise,
+            new Promise((resolve) => setTimeout(() => resolve(null), 6000)),
+          ]);
+          if (createdTarget && createdTarget.session_key) {
+            target = createdTarget;
+          }
+        } catch {}
+      }
+      await enqueueForTarget(target, "⏳ 上一条正在推送，已排入「" + (target.session_title || "目标会话") + "」队列防止合并");
       return;
     }
 
@@ -2362,53 +2874,65 @@ resolve({ ok: true, copied: false, pasted: false, ambiguous: true, timeout: true
       // gate can run after generation and self-heal via queue-head retry.
       if (verifyCmdVal && targetModeSnap.mode !== "new") {
         clearOptimistic();
-        await enqueueForTarget(resolveQueueTargetSession(), "已入队（Verify Gate: " + verifyCmdVal + "，生成结束自动验证）");
+        await enqueueForTarget(resolveQueueTargetSession(), "已加入队列");
         return;
       }
-      // Case 1: Explicit new Gemini conversation — immediate dispatch
+      const canSilentBg = !imgsB64.length && !detectLeadingMention(directText);
+
+      // Case 1: Explicit new Gemini conversation — silent background AX new-chat for text-only sends!
       if (targetModeSnap.mode === "new") {
-        toast("⚡ 正在新建会话并推送…");
-        const res = await sendPayloadToGemini({
-          text: directText,
-          auto_send: autoSendEnabled,
-          imagesBase64: imgsB64,
-          createNewChat: true,
-          checkBusyAfterSwitch: false,
-        });
-        clearOptimistic();
-        // New-chat + Verify Gate: the message is already delivered, so
-        // record it as a *sent* queue item carrying the gate. It is never
-        // dispatched again (no duplicate send); auto-drain runs the gate
-        // when generation ends and self-heals via queue-head retry.
-        if (verifyCmdVal && res.pasted) {
-          try {
-            await api("/api/cooperation/queue", {
-              method: "POST",
-              body: JSON.stringify({
-                content: val,
-                status: "sent",
-                session_key: res.session_key || "sess_default",
-                session_title: res.session_title || "新会话",
-                verify_cmd: verifyCmdVal,
-                max_retries: verifyMaxRetriesVal,
-                verify_snapshot: verifySnapshotVal,
-                updated_by: "VerifyGate",
-              }),
+        let resolveNewChatTarget = null;
+        inFlightNewChatPromise = new Promise((r) => { resolveNewChatTarget = r; });
+        try {
+          toast(canSilentBg ? "⚡ 正在后台无感新建会话并发送…" : "⚡ 正在新建会话并推送…");
+          let res = await sendPayloadToGemini({
+            text: directText,
+            auto_send: autoSendEnabled,
+            imagesBase64: imgsB64,
+            createNewChat: true,
+            checkBusyAfterSwitch: false,
+            silentBackground: canSilentBg,
+          });
+          // If Gemini had 0 open windows so silent AX new-chat deferred, fall back once to foreground Cmd+N
+          if (canSilentBg && res && res.background_deferred) {
+            res = await sendPayloadToGemini({
+              text: directText,
+              auto_send: autoSendEnabled,
+              imagesBase64: imgsB64,
+              createNewChat: true,
+              checkBusyAfterSwitch: false,
+              silentBackground: false,
             });
-            await loadState();
-            if (!autoDrainEnabled) startAutoDrainLoop();
-          } catch {}
+          }
+          clearOptimistic();
+          const createdTarget = {
+            session_key: res?.session_key || "sess_default",
+            session_title: res?.session_title || "新会话",
+            gemini_conv_id: "",
+          };
+          if (resolveNewChatTarget) resolveNewChatTarget(createdTarget);
+          // Record every delivered direct send in the queue "已完成" history
+          // (and carry Verify Gate metadata when configured; status="sent" is never re-dispatched).
+          if (res.pasted) {
+            await recordSentQueueItem(
+              createdTarget,
+              { verifyCmd: verifyCmdVal, updatedBy: verifyCmdVal ? "VerifyGate" : "User" },
+            );
+            if (verifyCmdVal && !autoDrainEnabled) startAutoDrainLoop();
+          }
+          window.__COOPERATION_HUD__?.onPromptSubmitted?.(rawVal, createdTarget.session_key).catch?.(() => {});
+          selectedQueueTarget = { mode: "auto", session_key: "", session_title: "", gemini_conv_id: "" };
+          renderQueueTargetSelect();
+          toast(res.pasted ? ("✓ 已新建会话并送达" + (res.elapsed_ms ? (" (" + res.elapsed_ms + "ms)") : "")) : (res.hint || "已复制到剪贴板"));
+          setTimeout(() => { getDispatchBusyState({ includeSidebar: true }).catch(() => {}); }, 900);
+          return;
+        } finally {
+          if (resolveNewChatTarget) resolveNewChatTarget(null);
+          inFlightNewChatPromise = null;
         }
-        window.__COOPERATION_HUD__?.onPromptSubmitted?.(rawVal, res.session_key || "sess_default").catch?.(() => {});
-        selectedQueueTarget = { mode: "auto", session_key: "", session_title: "", gemini_conv_id: "" };
-        renderQueueTargetSelect();
-        toast(res.pasted ? ("✓ 已新建会话并送达" + (verifyCmdVal ? "（Verify Gate: " + verifyCmdVal + "，生成结束自动验证）" : "") + (res.elapsed_ms ? (" (" + res.elapsed_ms + "ms)") : "")) : (res.hint || "已复制到剪贴板"));
-        setTimeout(() => { getDispatchBusyState({ includeSidebar: true }).catch(() => {}); }, 900);
-        return;
       }
 
       const isExplicitSession = targetModeSnap.mode === "session" && (targetModeSnap.session_key || targetModeSnap.session_title);
-      const canSilentBg = !imgsB64.length && !detectLeadingMention(directText);
 
       // Case 2: Explicit target conversation
       if (isExplicitSession) {
@@ -2420,16 +2944,21 @@ resolve({ ok: true, copied: false, pasted: false, ambiguous: true, timeout: true
         const st = getOrCreateDrainState(target.session_key);
         const inPostSendGrace = st.lastSentAt > 0 && !st.seenBusyAfterSend && (Date.now() - st.lastSentAt < 2400);
         const openSess = openGeminiSessions.get(target.session_key);
+        const cachedSbEntry = cachedSidebarConversations.find((sc) =>
+          (target.gemini_conv_id && sc?.conv_id === target.gemini_conv_id) ||
+          (target.session_key && sc?.session_key === target.session_key)
+        );
+        const sidebarTargetBusy = Boolean(cachedSbEntry?.busy || cachedSbEntry?.awaiting_approval);
         const hasPendingOrRunning = (state.queue || []).some(
           (x) => x.id !== optimisticId && (x.status === "pending" || x.status === "in_progress") && x.session_key === target.session_key,
         );
-        if (hasPendingOrRunning || inPostSendGrace || openSess?.busy) {
+        if (hasPendingOrRunning || inPostSendGrace || openSess?.busy || sidebarTargetBusy) {
           clearOptimistic();
           await enqueueForTarget(
             target,
             inPostSendGrace
               ? ("[" + target.session_title + "] 上一条刚发出，已自动入队防止合并")
-              : ("[" + target.session_title + "] " + (openSess?.busy ? "正在回复中" : "队列尚有前置任务") + "，已入队等待自动发送"),
+              : ("[" + target.session_title + "] " + ((openSess?.busy || sidebarTargetBusy) ? "正在回复中" : "队列尚有前置任务") + "，已入队等待自动发送"),
           );
           return;
         }
@@ -2459,10 +2988,12 @@ resolve({ ok: true, copied: false, pasted: false, ambiguous: true, timeout: true
                 targetSessionTitle: prevViewedTitle,
                 targetConvId: backMeta?.gemini_conv_id || "",
                 silentBackground: true,
+                verifyAfterSwitch: true,
               }).catch(() => {});
             }, 450);
           }
           window.__COOPERATION_HUD__?.onPromptSubmitted?.(rawVal, target.session_key).catch?.(() => {});
+          recordSentQueueItem(target).catch(() => {});
           toast("✓ 已无感送达「" + target.session_title + "」" + (res.elapsed_ms ? (" (" + res.elapsed_ms + "ms)") : ""));
           refreshDispatchStatusIndicator().catch(() => {});
           return;
@@ -2532,6 +3063,13 @@ resolve({ ok: true, copied: false, pasted: false, ambiguous: true, timeout: true
         st.lastSentAt = Date.now();
         st.seenBusyAfterSend = false;
         st.consecutiveIdle = 0;
+        const sentTitle = res.session_title || currentGeminiSession.title || "默认会话";
+        const sentMeta = findConversationMetaForSession(sentKey, sentTitle);
+        recordSentQueueItem({
+          session_key: sentKey,
+          session_title: sentTitle,
+          gemini_conv_id: sentMeta?.gemini_conv_id || "",
+        }).catch(() => {});
       }
       window.__COOPERATION_HUD__?.onPromptSubmitted?.(rawVal, sentKey).catch?.(() => {});
       toast(res.pasted ? ("✓ 已送达 Gemini" + (res.elapsed_ms ? (" (" + res.elapsed_ms + "ms)") : "")) : (res.hint || "已复制到剪贴板"));
@@ -2546,6 +3084,10 @@ resolve({ ok: true, copied: false, pasted: false, ambiguous: true, timeout: true
   }
 
   document.getElementById("btnAddQueueSingle").onclick = () => submitQueueInput();
+
+  document.getElementById("btnQueueNewChat")?.addEventListener("click", () => {
+    selectNewChatTarget({ toggle: true, focusInput: true });
+  });
 
   document.getElementById("btnClearSentQueue").onclick = async () => {
     const res = await api("/api/cooperation/queue/clear", { method: "POST", body: JSON.stringify({ mode: "sent" }) });

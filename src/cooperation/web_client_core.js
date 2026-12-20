@@ -869,11 +869,9 @@ export const CLIENT_SCRIPT_PART = `(() => {
         .join("");
     sel.value = folder?.parent_id || defaultParentId || "";
     const wsEl = document.getElementById("ffWorkspacePath");
-    const vcEl = document.getElementById("ffVerifyCmd");
     const prEl = document.getElementById("ffProjectRules");
     const ahEl = document.getElementById("ffAutoHandoff");
     if (wsEl) wsEl.value = folder?.workspace_path || "";
-    if (vcEl) vcEl.value = folder?.verify_cmd || "";
     if (prEl) prEl.value = folder?.project_rules || "";
     if (ahEl) ahEl.checked = folder ? folder.auto_inject_handoff !== false : true;
     document.getElementById("folderDialog").showModal();
@@ -894,7 +892,6 @@ export const CLIENT_SCRIPT_PART = `(() => {
           name: document.getElementById("ffName").value.trim(),
           parent_id: document.getElementById("ffParent").value || null,
           workspace_path: document.getElementById("ffWorkspacePath")?.value?.trim() || "",
-          verify_cmd: document.getElementById("ffVerifyCmd")?.value?.trim() || "",
           project_rules: document.getElementById("ffProjectRules")?.value || "",
           auto_inject_handoff: document.getElementById("ffAutoHandoff")?.checked !== false,
         }),

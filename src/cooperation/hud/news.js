@@ -19,6 +19,49 @@
   let askingItemId = null;
   let summarizingNow = false;
 
+  const NEWS_DAY_FOLDS_KEY = "cooperation_news_day_folds_v1";
+  let newsDayFolds = {};
+  try {
+    const rawFolds = JSON.parse(localStorage.getItem(NEWS_DAY_FOLDS_KEY) || "{}");
+    if (rawFolds && typeof rawFolds === "object" && !Array.isArray(rawFolds)) {
+      newsDayFolds = rawFolds;
+    }
+  } catch {}
+
+  function saveNewsDayFolds() {
+    try {
+      const entries = Object.entries(newsDayFolds).slice(-60);
+      localStorage.setItem(NEWS_DAY_FOLDS_KEY, JSON.stringify(Object.fromEntries(entries)));
+    } catch {}
+  }
+
+  function isDayCollapsed(dayKey, idx) {
+    if (searchQuery.trim()) return false;
+    const saved = newsDayFolds[dayKey];
+    if (saved === "collapsed") return true;
+    if (saved === "open") return false;
+    return idx > 0;
+  }
+
+  function toggleDayFold(dayKey, idx) {
+    if (!dayKey) return;
+    const currentlyCollapsed = isDayCollapsed(dayKey, idx);
+    newsDayFolds[dayKey] = currentlyCollapsed ? "open" : "collapsed";
+    saveNewsDayFolds();
+    renderNewsHub();
+  }
+
+  function toggleAllDayFolds(days) {
+    if (!Array.isArray(days) || !days.length) return;
+    const anyOpen = days.some((d, idx) => !isDayCollapsed(d.day_key, idx));
+    const nextVal = anyOpen ? "collapsed" : "open";
+    for (const d of days) {
+      if (d?.day_key) newsDayFolds[d.day_key] = nextVal;
+    }
+    saveNewsDayFolds();
+    renderNewsHub();
+  }
+
   const TABS = [
     { key: "hot", label: "AI 热点" },
     { key: "official", label: "官网" },
@@ -616,7 +659,8 @@
     }
 
     return days
-      .map((day) => {
+      .map((day, idx) => {
+        const collapsed = isDayCollapsed(day.day_key, idx);
         const unreadBadge = day.unread_count > 0
           ? '<span class="news-day-unread">' + day.unread_count + " 条未读</span>"
           : '<span class="card-meta">全部已读</span>';
@@ -624,18 +668,19 @@
           ? '<button type="button" class="btn xs news-day-read-btn" data-mark-day="' + esc(day.day_key) + '">本天已读</button>'
           : "";
         return (
-          '<section class="news-day-group">' +
-            '<div class="news-day-header">' +
+          '<section class="news-day-group' + (collapsed ? " is-collapsed" : "") + '" data-day-key="' + esc(day.day_key) + '">' +
+            '<div class="news-day-header" role="button" tabindex="0" aria-expanded="' + String(!collapsed) + '" data-toggle-day="' + esc(day.day_key) + '" data-day-idx="' + idx + '" title="' + (collapsed ? "点击展开当天资讯" : "点击折叠当天资讯") + '">' +
               '<div class="news-day-left">' +
+                '<span class="news-day-chevron" aria-hidden="true">▸</span>' +
                 '<span class="news-day-label">' + esc(formatDayHeading(day.day_key)) + "</span>" +
                 '<span class="card-meta">' + day.total + " 条</span>" +
                 unreadBadge +
               "</div>" +
               markReadBtn +
             "</div>" +
-            '<div class="news-list">' +
-              day.items.map(renderIntelCard).join("") +
-            "</div>" +
+            (collapsed
+              ? ""
+              : '<div class="news-list">' + day.items.map(renderIntelCard).join("") + "</div>") +
           "</section>"
         );
       })
@@ -688,6 +733,12 @@
       }
     }
 
+    const currentDays = Array.isArray(feedData?.days) ? feedData.days : [];
+    const anyDayOpen = currentDays.some((d, idx) => !isDayCollapsed(d.day_key, idx));
+    const toggleAllDaysBtn = currentDays.length > 1
+      ? '<button id="btnToggleAllNewsDays" type="button" class="btn xs" title="一键折叠或展开全部日期分组">' + (anyDayOpen ? "全部折叠" : "全部展开") + "</button>"
+      : "";
+
     const toolbarHtml =
       '<div class="news-top-bar">' +
         '<div class="news-seg-tabs" role="tablist" aria-label="每日资讯分类">' +
@@ -703,6 +754,7 @@
       renderSourceHealthDrawer(feedData?.source_status, sumInfo) +
       '<div class="toolbar news-search-bar">' +
         '<input id="newsSearchInput" class="grow" type="search" value="' + esc(searchQuery) + '" placeholder="筛选标题、出处、模型、语言（如 Gemini、OpenAI、Swift、MCP）…" />' +
+        toggleAllDaysBtn +
         (activeTab !== "kept"
           ? '<button id="btnOnlyUnread" type="button" class="btn xs news-unread-toggle' + (onlyUnread ? " active" : "") + '" title="仅展示未读（黄色标记）讯息">' +
               '<span class="news-unread-dot"></span>仅看未读' +
@@ -872,8 +924,29 @@
       });
     });
 
+    const toggleAllDaysEl = document.getElementById("btnToggleAllNewsDays");
+    if (toggleAllDaysEl) {
+      toggleAllDaysEl.onclick = () => toggleAllDayFolds(currentDays);
+    }
+
+    root.querySelectorAll("[data-toggle-day]").forEach((hdr) => {
+      hdr.onclick = (e) => {
+        if (e.target.closest("button, a, input")) return;
+        toggleDayFold(hdr.dataset.toggleDay || "", Number(hdr.dataset.dayIdx || 0));
+      };
+      hdr.onkeydown = (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          toggleDayFold(hdr.dataset.toggleDay || "", Number(hdr.dataset.dayIdx || 0));
+        }
+      };
+    });
+
     root.querySelectorAll("[data-mark-day]").forEach((btn) => {
-      btn.onclick = () => markDayAllRead(btn.dataset.markDay || "");
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        markDayAllRead(btn.dataset.markDay || "");
+      };
     });
 
     root.querySelectorAll("[data-copy-clone]").forEach((btn) => {

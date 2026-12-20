@@ -5,10 +5,10 @@ import { homeDir } from "./platform.js";
 /**
  * MCP tool exposure profiles -- three tiers, model-switchable.
  *
- *   coding   (default, 32 tools) writing code: files/shell/workspace/research
+ *   coding   (default, 20 tools) lean core coding loop: files/search/edit/shell/git/handoff/doctor
  *   desktop  (21 tools) operating computer software, not coding:
  *            macOS apps/clipboard/screenshot, terminal sessions, browser check
- *   all      (69 tools) everything
+ *   all      (69 tools) everything (adds agy tasks/worktree, background shells, research bridge, desktop)
  *
  * The model switches tiers itself via the always-visible
  * `switch_tool_profile` meta tool; the HUD dropdown is only a manual
@@ -32,9 +32,9 @@ export const LEGACY_TOOL_PROFILE_MAP = {
 };
 
 export const TOOL_PROFILE_OPTIONS = [
-  { value: "coding", label: "coding · 写代码", tool_count: 32, desc: "编码闭环 + 研究 + 诊断（默认，模型可自选）" },
-  { value: "desktop", label: "desktop · 操作电脑", tool_count: 21, desc: "操作软件/剪贴板/终端/截图，不含写代码工具" },
-  { value: "all", label: "all · 全部", tool_count: 69, desc: "全部工具，写代码 + 操作电脑都要时用" },
+  { value: "coding", label: "coding · 写代码（精简）", tool_count: 20, desc: "核心读写/搜索/改代码/Shell/Git，省 Token 提速（默认，模型可自切）" },
+  { value: "desktop", label: "desktop · 操作电脑", tool_count: 21, desc: "操作软件/剪贴板/终端/截图/页面检测，不含写代码工具" },
+  { value: "all", label: "all · 全部", tool_count: 69, desc: "全部工具（含 agy 任务/worktree、后台 shell、调研桥、桌面操作）" },
 ];
 
 export function isRecognizedToolProfile(raw) {
