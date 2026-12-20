@@ -129,6 +129,28 @@ extension AppDelegate {
         }
     }
 
+    /// Seconds elapsed since the user's last keyboard or mouse input across the session.
+    func currentUserInputIdleSeconds() -> Double {
+        let state: CGEventSourceStateID = .combinedSessionState
+        let events: [CGEventType] = [
+            .keyDown,
+            .keyUp,
+            .leftMouseDown,
+            .rightMouseDown,
+            .otherMouseDown,
+            .scrollWheel,
+            .mouseMoved,
+        ]
+        var minIdle = Double.greatestFiniteMagnitude
+        for ev in events {
+            let secs = CGEventSource.secondsSinceLastEventType(state, eventType: ev)
+            if secs >= 0 && secs < minIdle {
+                minIdle = secs
+            }
+        }
+        return minIdle == Double.greatestFiniteMagnitude ? 999.0 : minIdle
+    }
+
     func logPaste(_ msg: String) {
         let line = "[\(ISO8601DateFormatter().string(from: Date()))] \(msg)\n"
         let path = "/tmp/gemini-cooperation-paste.log"

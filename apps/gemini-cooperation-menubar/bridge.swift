@@ -152,7 +152,9 @@ extension AppDelegate {
             }
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 guard let self else { return }
-                let result = self.detectGeminiGenerating(includeSidebar: includeSidebar, fullScroll: fullScroll, cooperationIsKey: cooperationKey)
+                var result = self.detectGeminiGenerating(includeSidebar: includeSidebar, fullScroll: fullScroll, cooperationIsKey: cooperationKey)
+                result["cooperation_key"] = cooperationKey
+                result["user_idle_seconds"] = self.currentUserInputIdleSeconds()
                 self.sendNativeBridgeResult(callbackName: "__onNativeBusyResult", reqId: reqId, payload: result)
                 if includeSidebar {
                     self.maybePassiveReadGeminiQuota()
@@ -415,11 +417,15 @@ extension AppDelegate {
         // - For plain text (including silent AX New Chat), ALWAYS stay silent when requested — never call
         //   activateGeminiApp(), even when Cooperation's .accessory FloatingPanel sits over Gemini.app.
         // - For images/@mention: when allowMediaAutoActivate is enabled, briefly activate Gemini to deliver
-        //   the image/@mention and immediately restore the user's previous app/panel on completion, so the
-        //   user never has to manually switch to Gemini.app.
+        //   the image/@mention and immediately restore the user's previous app/panel on completion, UNLESS
+        //   the user is actively typing/mousing in another app (idle < 2.5s), in which case we wait cleanly.
+        let mediaNeedsIdleGate = requestedSilent && (hasImages || !leadingMention.isEmpty) && allowMediaAutoActivate && !geminiReallyFrontmost && !cooperationWasKey
+        let userIdleSeconds = mediaNeedsIdleGate ? currentUserInputIdleSeconds() : 999.0
+        let blockedByUserTyping = mediaNeedsIdleGate && userIdleSeconds < 2.5
+
         let silentBackground = requestedSilent && (
             (!hasImages && leadingMention.isEmpty) ||
-            (!geminiReallyFrontmost && !allowMediaAutoActivate)
+            (!geminiReallyFrontmost && (!allowMediaAutoActivate || blockedByUserTyping))
         )
 
         if !hasImages && !hasText {
@@ -464,12 +470,16 @@ extension AppDelegate {
 
         if silentBackground && (hasImages || !leadingMention.isEmpty) {
             // Images/@mention chips need clipboard+global keys or activation;
-            // defer quietly until Gemini is frontmost (or user clicks 立即发).
-            logPaste("reqId=\(reqId) background_deferred hasImages=\(hasImages) leadingMention=\(!leadingMention.isEmpty) geminiFrontmost=\(geminiReallyFrontmost)")
+            // if user is actively typing/mousing in another app, wait until 2.5s idle.
+            logPaste("reqId=\(reqId) background_deferred hasImages=\(hasImages) leadingMention=\(!leadingMention.isEmpty) geminiFrontmost=\(geminiReallyFrontmost) waitingIdle=\(blockedByUserTyping) idleSec=\(String(format: "%.2f", userIdleSeconds))")
             sendNativePasteResult(reqId: reqId, payload: [
                 "ok": true, "copied": false, "pasted": false, "auto_sent": false,
                 "background_deferred": true,
-                "hint": "后台无感发送暂不支持图片/@提及，等 Gemini 在前台时自动发送或点「立即发」",
+                "waiting_user_idle": blockedByUserTyping,
+                "user_idle_seconds": userIdleSeconds,
+                "hint": blockedByUserTyping
+                    ? "检测到键鼠操作，停手 2.5 秒后自动闪切发图并切回；点「立即发」可现在发"
+                    : "后台无感发送暂不支持图片/@提及，等 Gemini 在前台时自动发送或点「立即发」",
             ])
             return
         }

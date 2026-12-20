@@ -1135,6 +1135,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       running: Boolean(nativeRes?.running),
       hasActiveWindow: Boolean(nativeRes?.has_active_window),
       geminiFrontmost: Boolean(nativeRes?.gemini_frontmost),
+      cooperationKey: Boolean(nativeRes?.cooperation_key),
+      userIdleSeconds: typeof nativeRes?.user_idle_seconds === "number" ? nativeRes.user_idle_seconds : 999,
       sessionKey,
       sessionTitle,
       sessions: [...nextOpen.values()],
@@ -2490,10 +2492,23 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           if (!st.crossIdleSince) st.crossIdleSince = now;
           if (now - st.crossIdleSince < 400) continue;
         }
-        // Images / @mention need a brief foreground paste into Gemini.app, but we
-        // auto-activate and immediately restore the user's previous window/panel in
-        // native Swift instead of stalling and forcing the user to switch manually.
+        // Images / @mention need a brief foreground paste into Gemini.app:
+        // - If Gemini is frontmost OR user is in Cooperation panel -> flash-send immediately.
+        // - If user is actively typing/mousing in another app (idle < 2.5s) -> wait quietly
+        //   without claiming/stealing focus; as soon as they pause 2.5s, flash-send & restore.
         const needsForegroundMedia = Boolean(target.has_image || detectLeadingMention(target.content || ""));
+        const mediaWaitingUserIdle = hasNativeBridge && needsForegroundMedia && !busy.geminiFrontmost && !busy.cooperationKey && busy.userIdleSeconds < 2.5;
+        if (mediaWaitingUserIdle) {
+          st.consecutiveIdle = 0;
+          st.crossIdleSince = 0;
+          st.nextCheckAt = now + 1200;
+          const idleHint = "检测到键鼠操作，停手 2.5 秒后自动闪切发图并切回；点「立即发」可现在发";
+          if (st.waitReason !== idleHint) {
+            st.waitReason = idleHint;
+            renderQueue(true);
+          }
+          continue;
+        }
         st.waitReason = "";
         const res = await sendPayloadToGemini({
           id: target.id,
@@ -2557,17 +2572,18 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           await loadQueueOnly();
           break;
         } else if (res && res.background_deferred) {
-          // Silent background send not possible right now (images/@mention/
-          // hidden window): wait quietly until Gemini is frontmost instead
-          // of stealing focus from the app the user is in.
+          // Silent background send not possible right now (user actively typing/mousing,
+          // or hidden window): wait quietly instead of stealing focus mid-keystroke.
           st.consecutiveIdle = 0;
           st.crossIdleSince = 0;
-          st.nextCheckAt = now + 5000;
+          st.nextCheckAt = now + (res.waiting_user_idle ? 1200 : 5000);
           const isMediaWait = Boolean(target.has_image || detectLeadingMention(target.content || ""));
-          st.waitReason = isMediaWait
-            ? "含图片/@提及，需要切到 Gemini 窗口才会自动发；点「立即发」可现在发"
-            : (res.hint || "现在还不能在后台自动发；点「立即发」，或切到 Gemini 窗口后会自动发");
-          if (st.deferredToastItemId !== target.id) {
+          st.waitReason = res.waiting_user_idle
+            ? (res.hint || "检测到键鼠操作，停手 2.5 秒后自动闪切发图并切回；点「立即发」可现在发")
+            : isMediaWait
+              ? "含图片/@提及，需要切到 Gemini 窗口才会自动发；点「立即发」可现在发"
+              : (res.hint || "现在还不能在后台自动发；点「立即发」，或切到 Gemini 窗口后会自动发");
+          if (!res.waiting_user_idle && st.deferredToastItemId !== target.id) {
             st.deferredToastItemId = target.id;
             toast(st.waitReason);
           }
