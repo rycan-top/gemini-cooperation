@@ -6,8 +6,11 @@ import path from "node:path";
 import { getEffectiveServerName } from "./control.js";
 import { getSavedCustomPublicOrigin } from "./tunnel.js";
 
-const DEFAULT_STATE_PATH = path.join(homeDir(), ".gemini", "mac-mcp-oauth-state.json");
+export const DEFAULT_OAUTH_STATE_PATH = path.join(homeDir(), ".gemini", "mac-mcp-oauth-state.json");
+const DEFAULT_STATE_PATH = DEFAULT_OAUTH_STATE_PATH;
 const DEFAULT_SECRETS_PATH = path.join(homeDir(), ".gemini", "mac-mcp-secrets.json");
+const ACCESS_TOKEN_TTL_SEC = 7 * 24 * 60 * 60; // 7 days
+const REFRESH_TOKEN_TTL_MS = 365 * 24 * 60 * 60 * 1000; // 365 days (sliding on every refresh)
 
 function ensureDir(filePath) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -53,6 +56,55 @@ function randomToken(bytes = 32) {
   return crypto.randomBytes(bytes).toString("base64url");
 }
 
+function ensureSecureMode(filePath) {
+  try {
+    const st = fs.statSync(filePath);
+    if ((st.mode & 0o777) !== 0o600) {
+      fs.chmodSync(filePath, 0o600);
+    }
+  } catch {
+    // ignore if missing or unsupported filesystem
+  }
+}
+
+export function getOAuthPersistenceStatus(
+  statePath = process.env.MAC_MCP_OAUTH_STATE_PATH || DEFAULT_STATE_PATH,
+) {
+  const exists = fs.existsSync(statePath);
+  let mode = null;
+  let secureMode = false;
+  if (exists) {
+    try {
+      const m = fs.statSync(statePath).mode & 0o777;
+      mode = `0${m.toString(8)}`;
+      secureMode = process.platform === "win32" || (m & 0o077) === 0;
+    } catch {
+      // ignore
+    }
+  }
+  const raw = exists ? readJsonSafe(statePath, null) : null;
+  const now = Date.now();
+  const clients = raw?.clients && typeof raw.clients === "object" ? Object.keys(raw.clients).length : 0;
+  const activeAccess =
+    raw?.accessTokens && typeof raw.accessTokens === "object"
+      ? Object.values(raw.accessTokens).filter((v) => !v?.expiresAt || v.expiresAt > now).length
+      : 0;
+  const activeRefresh =
+    raw?.refreshTokens && typeof raw.refreshTokens === "object"
+      ? Object.values(raw.refreshTokens).filter((v) => !v?.expiresAt || v.expiresAt > now).length
+      : 0;
+  return {
+    path: statePath,
+    exists,
+    mode,
+    secure_mode: secureMode,
+    has_signing_key: Boolean(typeof raw?.signingKey === "string" && raw.signingKey.length >= 32),
+    client_count: clients,
+    active_access_tokens: activeAccess,
+    active_refresh_tokens: activeRefresh,
+  };
+}
+
 /**
  * Ensure a persistent approval password exists for the OAuth consent page.
  */
@@ -67,6 +119,7 @@ export function ensureApprovalPassword(secretsPath = DEFAULT_SECRETS_PATH) {
 
   const existing = readJsonSafe(secretsPath, null);
   if (existing?.approvalPassword && typeof existing.approvalPassword === "string") {
+    ensureSecureMode(secretsPath);
     return {
       password: existing.approvalPassword,
       secretsPath,
@@ -124,21 +177,57 @@ export class OAuth21Provider {
     const { password } = ensureApprovalPassword(this.secretsPath);
     this.approvalPassword = options.approvalPassword || password;
     this.authCodes = new Map();
+    this._stateMtimeMs = 0;
     this.state = this._loadState();
+    // Persist initial state (including stable signingKey) and guarantee 0600 permissions immediately
+    if (!fs.existsSync(this.statePath) || this._needsInitialSave) {
+      this._saveState();
+      this._needsInitialSave = false;
+    } else {
+      ensureSecureMode(this.statePath);
+    }
   }
 
   _loadState() {
     const raw = readJsonSafe(this.statePath, null);
+    try {
+      this._stateMtimeMs = fs.statSync(this.statePath).mtimeMs;
+    } catch {
+      this._stateMtimeMs = 0;
+    }
+    const existingKey = typeof raw?.signingKey === "string" && raw.signingKey.length >= 32 ? raw.signingKey : "";
+    if (!existingKey) {
+      this._needsInitialSave = true;
+    }
     return {
+      signingKey: existingKey || randomToken(32),
       clients: raw?.clients && typeof raw.clients === "object" ? raw.clients : {},
       accessTokens: raw?.accessTokens && typeof raw.accessTokens === "object" ? raw.accessTokens : {},
       refreshTokens: raw?.refreshTokens && typeof raw.refreshTokens === "object" ? raw.refreshTokens : {},
     };
   }
 
+  _reloadStateIfChanged() {
+    try {
+      const mtimeMs = fs.statSync(this.statePath).mtimeMs;
+      if (mtimeMs > this._stateMtimeMs) {
+        this.state = this._loadState();
+        return true;
+      }
+    } catch {
+      // file not present
+    }
+    return false;
+  }
+
   _saveState() {
     this._pruneExpiredTokens();
     writeJsonSecure(this.statePath, this.state);
+    try {
+      this._stateMtimeMs = fs.statSync(this.statePath).mtimeMs;
+    } catch {
+      // ignore
+    }
   }
 
   _pruneExpiredTokens() {
@@ -245,7 +334,10 @@ export class OAuth21Provider {
     if (responseType !== "code") {
       return { error: "unsupported_response_type", description: "response_type must be 'code'" };
     }
-    const client = clientId ? this.state.clients[clientId] : null;
+    let client = clientId ? this.state.clients[clientId] : null;
+    if (!client && clientId && this._reloadStateIfChanged()) {
+      client = this.state.clients[clientId] || null;
+    }
     if (!client) {
       return { error: "invalid_client", description: "Unknown client_id. Register via /oauth/register first." };
     }
@@ -482,7 +574,10 @@ export class OAuth21Provider {
       }
     }
 
-    const client = clientId ? this.state.clients[clientId] : null;
+    let client = clientId ? this.state.clients[clientId] : null;
+    if (!client && clientId && this._reloadStateIfChanged()) {
+      client = this.state.clients[clientId] || null;
+    }
     if (!client) {
       return { error: "invalid_client", error_description: "Unknown client_id" };
     }
@@ -553,7 +648,10 @@ export class OAuth21Provider {
 
     if (grantType === "refresh_token") {
       const refreshToken = params.get("refresh_token") || "";
-      const stored = this.state.refreshTokens[refreshToken];
+      let stored = this.state.refreshTokens[refreshToken];
+      if (!stored && refreshToken && this._reloadStateIfChanged()) {
+        stored = this.state.refreshTokens[refreshToken];
+      }
       if (!stored || stored.expiresAt < Date.now()) {
         return { status: 400, json: { error: "invalid_grant", error_description: "Invalid or expired refresh_token" } };
       }
@@ -571,9 +669,11 @@ export class OAuth21Provider {
         return { status: 400, json: { error: "invalid_grant", error_description: "client_id mismatch" } };
       }
 
-      // Keep old refresh token valid for a 10-minute grace window in case of concurrent retries
-      stored.expiresAt = Math.min(stored.expiresAt, Date.now() + 10 * 60 * 1000);
-      return this._issueTokenPair(clientAuth.client.client_id, stored.scope);
+      // Preserve the existing refresh_token with a sliding 365-day TTL so clients that do not
+      // overwrite refresh_token (or concurrent Google OpenAuth shards) never lose authorization.
+      return this._issueTokenPair(clientAuth.client.client_id, stored.scope, {
+        existingRefreshToken: refreshToken,
+      });
     }
 
     return {
@@ -582,11 +682,14 @@ export class OAuth21Provider {
     };
   }
 
-  _issueTokenPair(clientId, scope) {
+  _issueTokenPair(clientId, scope, options = {}) {
     const accessToken = `mcp_at_${randomToken(32)}`;
-    const refreshToken = `mcp_rt_${randomToken(32)}`;
-    const expiresIn = 7 * 24 * 60 * 60; // 7 days
+    const refreshToken = options.existingRefreshToken || `mcp_rt_${randomToken(32)}`;
+    const expiresIn = ACCESS_TOKEN_TTL_SEC;
     const now = Date.now();
+    const prevRefresh = options.existingRefreshToken
+      ? this.state.refreshTokens[options.existingRefreshToken]
+      : null;
 
     this.state.accessTokens[accessToken] = {
       clientId,
@@ -597,8 +700,9 @@ export class OAuth21Provider {
     this.state.refreshTokens[refreshToken] = {
       clientId,
       scope: scope || "mcp:tools",
-      createdAt: now,
-      expiresAt: now + 90 * 24 * 60 * 60 * 1000, // 90 days
+      createdAt: prevRefresh?.createdAt || now,
+      lastRefreshedAt: now,
+      expiresAt: now + REFRESH_TOKEN_TTL_MS,
     };
     this._saveState();
 
@@ -616,7 +720,10 @@ export class OAuth21Provider {
 
   verifyAccessToken(token) {
     if (!token) return null;
-    const record = this.state.accessTokens[token];
+    let record = this.state.accessTokens[token];
+    if (!record && this._reloadStateIfChanged()) {
+      record = this.state.accessTokens[token];
+    }
     if (!record) return null;
     if (record.expiresAt && record.expiresAt < Date.now()) {
       delete this.state.accessTokens[token];

@@ -78,11 +78,11 @@ export function createMacMcpServer() {
     },
     {
       instructions: [
-        `Tool batching best practices for ${serverName}:`,
-        "1. Prefer `project_tree`, `ripgrep_search`, and `batch_read_files` over many sequential single-file reads.",
-        "2. When making multiple edits across one or several files, ALWAYS bundle all changes into a SINGLE `edit_file({ edits: [...] })` call or a single `apply_patch` call instead of calling `edit_file` repeatedly.",
-        "3. Every `edit_file`, `write_file`, and `apply_patch` automatically snapshots touched files for 1-click rollback in the Cooperation Changes tab.",
-        `4. Tool tiers: you are currently in the "${profile}" tier. Call \`switch_tool_profile\` yourself when the task type changes -- "coding" for writing code, "desktop" for operating computer software (apps/clipboard/terminal/screenshot), "all" when you need both. Do not ask the user to switch manually.`,
+        `Efficiency rules for ${serverName} (minimize round-trips & token burn):`,
+        "1. Batch reads & searches: use `batch_read_files`, `search_files`, `find_symbol_refs`, or one compound `run_shell` instead of serial single-file `read_file` or repeated `grep`/`sed` calls.",
+        "2. Batch edits: bundle all changes across one or more files into a SINGLE `edit_file({ edits: [...] })` or `apply_patch` call. Every write auto-snapshots for 1-click rollback.",
+        `3. Tool tiers (current: "${profile}"): call \`switch_tool_profile\` yourself when needed -- "coding" (20 core tools), "desktop" (21 GUI/terminal/browser tools), "all" (69 tools, adds agy/worktree/bg-shell/research).`,
+        "4. Context & verification: decide autonomously when to call `get_repo_map`, `read_handoff`, `diagnose_changes`, or pass `verify_cmd` to write/shell tools; never ask the user to fill them manually.",
       ].join("\n"),
       capabilities: {
         tools: {},
@@ -219,14 +219,14 @@ export function createMacMcpServer() {
   server.tool(
     "switch_tool_profile",
     [
-      "Switch which MCP tools are visible to you, by task type. Call this yourself whenever the task type changes; do not ask the user to switch manually.",
-      '- "coding" (32 tools, default): writing/reading code, shell, git review, research.',
-      '- "desktop" (21 tools): operating computer software -- apps, clipboard, screenshot, AppleScript, terminal sessions, browser page check. No coding tools.',
-      '- "all" (69 tools): both coding and desktop tools, when a task genuinely needs both.',
-      "Prefer the leanest tier that covers the task (fewer tools = less context, sharper tool choice). After switching, a tools/list_changed notification is sent; if the new tools still do not appear in this session, tell the user the switch is saved and takes effect in a new session / after reconnecting MCP.",
+      "Switch visible MCP tools by task type (do not ask user):",
+      '- "coding" (20 tools, default): lean file/search/edit/shell/git/handoff loop.',
+      '- "desktop" (21 tools): apps/clipboard/screenshot/AppleScript/terminal/browser check.',
+      '- "all" (69 tools): everything (adds agy tasks/worktree, background shell, research bridge, desktop).',
+      "Prefer the leanest tier to save context tokens.",
     ].join("\n"),
     {
-      profile: z.enum(["coding", "desktop", "all"]).describe("Target tier: coding = write code, desktop = operate computer software, all = everything"),
+      profile: z.enum(["coding", "desktop", "all"]).describe("Target tier: coding | desktop | all"),
     },
     {
       readOnlyHint: true,

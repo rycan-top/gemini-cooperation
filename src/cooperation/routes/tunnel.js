@@ -1,4 +1,4 @@
-import { getTunnelStatus, switchTunnel } from "../../tunnel.js";
+import { ensureLocalMcpServer, getTunnelStatus, probeLocalMcp, switchTunnel } from "../../tunnel.js";
 import { readJsonBody, sendJson } from "./helpers.js";
 
 /**
@@ -6,8 +6,31 @@ import { readJsonBody, sendJson } from "./helpers.js";
  */
 export async function handleTunnelRoutes(req, res, pathname, _url, ctx) {
   if (pathname === "/api/cooperation/tunnel/status" && req.method === "GET") {
-    const status = await getTunnelStatus();
+    const probePublic = _url?.searchParams?.get("probe") === "1";
+    const forceProbe = _url?.searchParams?.get("force") === "1";
+    const status = await getTunnelStatus({ probePublic, forceProbe });
     sendJson(res, 200, status);
+    return true;
+  }
+
+  if (pathname === "/api/cooperation/tunnel/start-local" && req.method === "POST") {
+    if (!ctx.verifyMutationAuth(req, res)) return true;
+    const body = await readJsonBody(req).catch(() => ({}));
+    const port = Number(body?.port || process.env.MAC_MCP_PORT || 3847);
+    try {
+      await ensureLocalMcpServer(port);
+      const deadline = Date.now() + 1800;
+      while (Date.now() < deadline) {
+        const probed = await probeLocalMcp(port);
+        if (probed.healthy) break;
+        await new Promise((r) => setTimeout(r, 120));
+      }
+      const status = await getTunnelStatus({ port, probePublic: true, forceProbe: true });
+      ctx.broadcastSse?.("tunnel_updated", status);
+      sendJson(res, 200, status);
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: err?.message || String(err) });
+    }
     return true;
   }
 

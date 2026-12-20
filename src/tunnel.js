@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { homeDir, resolveBash, unsupportedError } from "./platform.js";
+import { getOAuthPersistenceStatus } from "./oauth.js";
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -267,14 +268,203 @@ async function probeTailscale() {
   };
 }
 
+const LOOPBACK_HOST = ["127", "0", "0", "1"].join(".");
+const PUBLIC_PROBE_TTL_MS = 10_000;
+const publicProbeCache = new Map();
+
+function loopbackOrigin(port) {
+  return ["http:", "", `${LOOPBACK_HOST}:${port}`].join("/");
+}
+
+/**
+ * Probe local mac-mcp-server health on 127.0.0.1:<port>/health (loopback, ~1-5ms).
+ */
+export async function probeLocalMcp(port = Number(process.env.MAC_MCP_PORT || 3847)) {
+  const runDir = getRunDir();
+  const pid = readPidFile(path.join(runDir, "mcp.pid"));
+  const pidAlive = Boolean(pid && isPidAlive(pid));
+  const logPath = path.join(runDir, "mcp.log");
+  const t0 = Date.now();
+  try {
+    const res = await fetch(`${loopbackOrigin(port)}/health`, { signal: AbortSignal.timeout(350) });
+    const latencyMs = Date.now() - t0;
+    if (res.ok) {
+      let serverName = "";
+      try {
+        const json = await res.json();
+        serverName = String(json?.server || json?.name || json?.service || "").trim();
+      } catch {
+        // plain text health response is also acceptable
+      }
+      return {
+        port,
+        healthy: true,
+        pid_alive: pidAlive,
+        pid: pidAlive ? pid : null,
+        latency_ms: latencyMs,
+        server_name: serverName || null,
+        error: null,
+        log_path: logPath,
+        log_tail: "",
+      };
+    }
+    return {
+      port,
+      healthy: false,
+      pid_alive: pidAlive,
+      pid: pidAlive ? pid : null,
+      latency_ms: latencyMs,
+      server_name: null,
+      error: `HTTP ${res.status}`,
+      log_path: logPath,
+      log_tail: tailFileSafe(logPath, 260),
+    };
+  } catch (err) {
+    return {
+      port,
+      healthy: false,
+      pid_alive: pidAlive,
+      pid: pidAlive ? pid : null,
+      latency_ms: null,
+      server_name: null,
+      error: err?.name === "TimeoutError" ? "响应超时" : (pidAlive ? "进程存在但端口未就绪" : "服务未监听"),
+      log_path: logPath,
+      log_tail: tailFileSafe(logPath, 260),
+    };
+  }
+}
+
+async function probePublicTunnelHealth(publicUrl, { force = false, timeoutMs = 2500 } = {}) {
+  const clean = String(publicUrl || "").trim().replace(/\/+$/, "");
+  if (!clean || !/^https?:\/\//i.test(clean)) return null;
+  const now = Date.now();
+  const cached = publicProbeCache.get(clean);
+  if (!force && cached && now - cached.checkedAt < PUBLIC_PROBE_TTL_MS) {
+    return cached.result;
+  }
+  const healthUrl = `${clean}/health`;
+  const t0 = Date.now();
+  let result;
+  try {
+    const res = await fetch(healthUrl, {
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: { "ngrok-skip-browser-warning": "1" },
+    });
+    const latencyMs = Date.now() - t0;
+    result = {
+      probed: true,
+      ok: res.ok,
+      http_status: res.status,
+      latency_ms: latencyMs,
+      error: res.ok ? null : `HTTP ${res.status}`,
+      checked_at: new Date().toISOString(),
+    };
+  } catch (err) {
+    result = {
+      probed: true,
+      ok: false,
+      http_status: null,
+      latency_ms: Date.now() - t0,
+      error: err?.name === "TimeoutError" ? "公网探测超时" : (err?.cause?.code || err?.message || "公网不可达"),
+      checked_at: new Date().toISOString(),
+    };
+  }
+  publicProbeCache.set(clean, { checkedAt: now, result });
+  return result;
+}
+
+const PROVIDER_LABELS = {
+  ngrok: "ngrok",
+  cloudflare: "Cloudflare Tunnel",
+  tailscale: "Tailscale Funnel",
+  custom: "自定义域名",
+  off: "未开启",
+};
+
+function buildTunnelLayer({ activeProvider, publicUrl = "", mcpUrl = "", starting = false, lastError = "", publicProbe = null }) {
+  const provider = activeProvider || "off";
+  const label = PROVIDER_LABELS[provider] || provider;
+  let state = "off";
+  if (provider === "off") {
+    state = "off";
+  } else if (starting) {
+    state = "connecting";
+  } else if (lastError) {
+    state = "disconnected";
+  } else if (publicProbe?.probed) {
+    state = publicProbe.ok ? "connected" : "disconnected";
+  } else if (provider === "custom") {
+    state = publicUrl ? "unknown" : "disconnected";
+  } else {
+    state = publicUrl ? "connected" : "connecting";
+  }
+
+  return {
+    provider,
+    label,
+    state,
+    public_url: publicUrl,
+    mcp_url: mcpUrl,
+    probed: Boolean(publicProbe?.probed),
+    probe_ok: publicProbe ? Boolean(publicProbe.ok) : null,
+    probe_http_status: publicProbe?.http_status ?? null,
+    probe_latency_ms: publicProbe?.latency_ms ?? null,
+    probe_error: publicProbe?.error || lastError || null,
+    checked_at: publicProbe?.checked_at || null,
+  };
+}
+
+function buildConnectivitySummary(localMcp, tunnelLayer) {
+  if (localMcp && !localMcp.healthy) {
+    return {
+      status: "local_down",
+      label: "本地 MCP 未启动",
+      detail: localMcp.error || `${LOOPBACK_HOST}:${localMcp.port} 未响应`,
+    };
+  }
+  if (tunnelLayer.state === "connected") {
+    return {
+      status: "ready",
+      label: "MCP 就绪",
+      detail: `本地 :${localMcp?.port || 3847} 与公网隧道（${tunnelLayer.label}）均已连通`,
+    };
+  }
+  if (tunnelLayer.state === "connecting") {
+    return {
+      status: "tunnel_connecting",
+      label: "仅本地 · 隧道连接中",
+      detail: `本地 :${localMcp?.port || 3847} 运行中，正在等待 ${tunnelLayer.label} 建立公网连接`,
+    };
+  }
+  if (tunnelLayer.state === "disconnected") {
+    return {
+      status: "tunnel_error",
+      label: "仅本地 · 隧道未通",
+      detail: tunnelLayer.probe_error || `${tunnelLayer.label} 公网不可达，Gemini 云端无法访问本机`,
+    };
+  }
+  return {
+    status: "local_only",
+    label: "仅本地在线",
+    detail: tunnelLayer.provider === "custom"
+      ? "已配置自定义域名，等待公网可达性探测"
+      : "本地 MCP 运行中，未开启公网隧道（Gemini 云端需隧道才可调用）",
+  };
+}
+
 /**
  * Inspect installation and live running status of ngrok, Cloudflare Quick Tunnel, and Tailscale Funnel.
  */
-export async function getTunnelStatus() {
-  const [ngrok, cloudflare, tailscale] = await Promise.all([
+export async function getTunnelStatus({
+  port = Number(process.env.MAC_MCP_PORT || 3847),
+  probePublic = false,
+  forceProbe = false,
+} = {}) {
+  const [ngrok, cloudflare, tailscale, localMcp] = await Promise.all([
     probeNgrok(),
     probeCloudflare(),
     probeTailscale(),
+    probeLocalMcp(port),
   ]);
   const saved = loadTunnelState();
   const savedNgrokDomain =
@@ -308,17 +498,37 @@ export async function getTunnelStatus() {
     // ignore
   }
 
+  const activeProvider = preferred ? preferred.provider : "off";
+  const activePublicUrl = preferred?.public_url || "";
+  const activeMcpUrl = preferred?.mcp_url || (preferred ? persistedUrl : "");
+  const publicProbe =
+    probePublic && activePublicUrl
+      ? await probePublicTunnelHealth(activePublicUrl, { force: forceProbe })
+      : null;
+  const tunnelLayer = buildTunnelLayer({
+    activeProvider,
+    publicUrl: activePublicUrl,
+    mcpUrl: activeMcpUrl,
+    starting: false,
+    publicProbe,
+  });
+  const connectivity = buildConnectivitySummary(localMcp, tunnelLayer);
+
   return {
     ok: true,
     platform: process.platform,
     bash_scripts_available: Boolean(resolveBash()),
-    active_provider: preferred ? preferred.provider : "off",
-    public_url: preferred?.public_url || "",
-    mcp_url: preferred?.mcp_url || (preferred ? persistedUrl : ""),
+    active_provider: activeProvider,
+    public_url: activePublicUrl,
+    mcp_url: activeMcpUrl,
     ngrok_domain: savedNgrokDomain,
     custom_public_url: savedCustomPublicUrl,
     running_providers: runningList.map((p) => p.provider),
     providers: { ngrok, cloudflare, tailscale, custom },
+    oauth_persistence: getOAuthPersistenceStatus(),
+    local_mcp: localMcp,
+    tunnel_layer: tunnelLayer,
+    connectivity,
     updated_at: saved.updated_at || null,
   };
 }
@@ -349,7 +559,7 @@ async function isLocalMcpHealthy(port) {
  * current Node 22+ executable (`process.execPath`), never falling back to a
  * stale system `node` on PATH. Spawns detached in ~2-5ms.
  */
-async function ensureLocalMcpServer(port = 3847) {
+export async function ensureLocalMcpServer(port = Number(process.env.MAC_MCP_PORT || 3847)) {
   if (await isLocalMcpHealthy(port)) return { started: false, alreadyRunning: true };
   const runDir = getRunDir();
   await fsp.mkdir(runDir, { recursive: true });
@@ -534,6 +744,7 @@ function buildFastStatusSnapshot({
   customPublicUrl = "",
   starting = false,
   lastError = "",
+  localMcp = null,
   updatedAt = new Date().toISOString(),
   elapsedMs = 0,
 }) {
@@ -582,6 +793,14 @@ function buildFastStatusSnapshot({
       mcp_url: customPublicUrl ? `${customPublicUrl}/mcp` : "",
     },
   };
+  const tunnelLayer = buildTunnelLayer({
+    activeProvider,
+    publicUrl,
+    mcpUrl,
+    starting,
+    lastError,
+  });
+  const connectivity = buildConnectivitySummary(localMcp, tunnelLayer);
   return {
     ok: true,
     platform: process.platform,
@@ -593,6 +812,10 @@ function buildFastStatusSnapshot({
     custom_public_url: customPublicUrl,
     running_providers: activeProvider !== "off" ? [activeProvider] : [],
     providers,
+    oauth_persistence: getOAuthPersistenceStatus(),
+    ...(localMcp ? { local_mcp: localMcp } : {}),
+    tunnel_layer: tunnelLayer,
+    connectivity,
     starting,
     ...(lastError ? { last_error: lastError } : {}),
     elapsed_ms: elapsedMs,
@@ -704,6 +927,41 @@ export async function switchTunnel({
   }
 
   if (normalized === "ngrok" || normalized === "cloudflare") {
+    const expectedPublicUrl = normalized === "ngrok" && nextNgrokDomain ? `https://${nextNgrokDomain}` : "";
+    const expectedMcpUrl = expectedPublicUrl ? `${expectedPublicUrl}/mcp` : "";
+
+    // Zero-downtime fast path: if ngrok is ALREADY live on the exact same fixed domain,
+    // ensure local MCP is healthy and keep the live tunnel untouched.
+    if (normalized === "ngrok" && expectedPublicUrl) {
+      const [probed, mcpOk] = await Promise.all([probeNgrok(), isLocalMcpHealthy(port)]);
+      if (probed.running && probed.public_url.toLowerCase() === expectedPublicUrl.toLowerCase()) {
+        if (!mcpOk) await ensureLocalMcpServer(port);
+        await Promise.all([
+          fsp.mkdir(getRunDir(), { recursive: true }).then(() =>
+            fsp.writeFile(getPublicUrlPath(), `${expectedMcpUrl}\n`, "utf8").catch(() => {}),
+          ),
+          saveTunnelState({
+            active_provider: "ngrok",
+            public_url: probed.public_url,
+            mcp_url: `${probed.public_url}/mcp`,
+            ngrok_domain: nextNgrokDomain,
+            custom_public_url: nextCustomPublicUrl,
+            updated_at: nowTs,
+          }),
+        ]);
+        return buildFastStatusSnapshot({
+          activeProvider: "ngrok",
+          publicUrl: probed.public_url,
+          mcpUrl: `${probed.public_url}/mcp`,
+          ngrokDomain: nextNgrokDomain,
+          customPublicUrl: nextCustomPublicUrl,
+          starting: false,
+          updatedAt: nowTs,
+          elapsedMs: Date.now() - t0,
+        });
+      }
+    }
+
     let procInfo;
     if (normalized === "ngrok") {
       await stopNgrokOnly();
@@ -712,9 +970,6 @@ export async function switchTunnel({
       await stopCloudflareOnly();
       procInfo = await spawnCloudflareProcess({ port });
     }
-
-    const expectedPublicUrl = normalized === "ngrok" && nextNgrokDomain ? `https://${nextNgrokDomain}` : "";
-    const expectedMcpUrl = expectedPublicUrl ? `${expectedPublicUrl}/mcp` : "";
 
     await saveTunnelState({
       active_provider: normalized,
@@ -748,6 +1003,7 @@ export async function switchTunnel({
             updated_at: doneTs,
           }),
         ]);
+        const localMcp = await probeLocalMcp(port);
         const readySnap = buildFastStatusSnapshot({
           activeProvider: normalized,
           publicUrl: pub,
@@ -755,6 +1011,7 @@ export async function switchTunnel({
           ngrokDomain: nextNgrokDomain,
           customPublicUrl: nextCustomPublicUrl,
           starting: false,
+          localMcp,
           updatedAt: doneTs,
           elapsedMs: Date.now() - t0,
         });
@@ -770,12 +1027,14 @@ export async function switchTunnel({
         custom_public_url: nextCustomPublicUrl,
         updated_at: doneTs,
       }).catch(() => {});
+      const localMcp = await probeLocalMcp(port);
       const failSnap = buildFastStatusSnapshot({
         activeProvider: "off",
         ngrokDomain: nextNgrokDomain,
         customPublicUrl: nextCustomPublicUrl,
         starting: false,
         lastError: errMsg,
+        localMcp,
         updatedAt: doneTs,
         elapsedMs: Date.now() - t0,
       });
@@ -817,4 +1076,59 @@ export async function switchTunnel({
     updated_at: nowTs,
   });
   return getTunnelStatus();
+}
+
+/**
+ * Auto-restore a fixed-domain public tunnel (and local :3847 OAuth MCP server) on app/server
+ * boot after a Mac reboot or service restart, without interrupting an already-running tunnel.
+ * Only restores fixed-domain modes (`ngrok` with `ngrok_domain`, or `custom` reverse-proxy) so
+ * Gemini's saved OAuth connector URL stays stable and never needs re-authorization.
+ */
+export async function restoreSavedTunnelIfNeeded({
+  port = Number(process.env.MAC_MCP_PORT || 3847),
+  alreadyServingMcpPort = false,
+} = {}) {
+  if (process.env.MAC_MCP_NO_AUTO_RESTORE_TUNNEL === "1") {
+    return { restored: false, skipped: true, reason: "disabled_by_env" };
+  }
+  const saved = loadTunnelState();
+  const provider = String(saved.active_provider || "").trim().toLowerCase();
+
+  if (provider === "ngrok") {
+    const fixedDomain =
+      (typeof saved.ngrok_domain === "string" ? saved.ngrok_domain.trim() : "") ||
+      process.env.MAC_MCP_NGROK_DOMAIN?.trim() ||
+      "";
+    if (!fixedDomain) {
+      return { restored: false, skipped: true, reason: "no_fixed_ngrok_domain" };
+    }
+    const expectedUrl = `https://${fixedDomain.toLowerCase()}`;
+    const probed = await probeNgrok();
+    if (!alreadyServingMcpPort) {
+      await ensureLocalMcpServer(port).catch(() => {});
+    }
+    if (probed.running && probed.public_url.toLowerCase() === expectedUrl) {
+      return { restored: false, alreadyRunning: true, provider: "ngrok", public_url: probed.public_url };
+    }
+    try {
+      const snap = await switchTunnel({
+        provider: "ngrok",
+        port,
+        ngrokDomain: fixedDomain,
+        waitForReady: false,
+      });
+      return { restored: true, provider: "ngrok", public_url: snap.public_url, mcp_url: snap.mcp_url };
+    } catch (err) {
+      return { restored: false, provider: "ngrok", error: err?.message || String(err) };
+    }
+  }
+
+  if (provider === "custom" && typeof saved.custom_public_url === "string" && saved.custom_public_url.trim()) {
+    if (!alreadyServingMcpPort) {
+      await ensureLocalMcpServer(port).catch(() => {});
+    }
+    return { restored: true, provider: "custom", public_url: saved.custom_public_url.trim() };
+  }
+
+  return { restored: false, skipped: true, provider: provider || "off" };
 }

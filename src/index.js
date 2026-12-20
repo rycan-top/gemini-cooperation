@@ -12,6 +12,7 @@ import { handleCooperationRequest } from "./cooperation/web.js";
 import { runDoctorCheck } from "./tools/doctor.js";
 import { getControlState } from "./control.js";
 import { appendTransportTrace } from "./audit.js";
+import { restoreSavedTunnelIfNeeded } from "./tunnel.js";
 
 function parseArgs(argv) {
   const envLocalPort = process.env.MAC_MCP_LOCAL_PORT ? Number(process.env.MAC_MCP_LOCAL_PORT) : null;
@@ -252,7 +253,7 @@ async function startHttp({ host, port, oauth, localPort = null }) {
         return;
       }
 
-      if (pathname === "/oauth/token" && req.method === "POST") {
+      if ((pathname === "/oauth/token" || pathname === "/token") && req.method === "POST") {
         try {
           const params = await readFormOrJsonParams(req);
           const result = oauthProvider.handleTokenRequest(req, params);
@@ -278,13 +279,17 @@ async function startHttp({ host, port, oauth, localPort = null }) {
       const staticOk = requiredStaticToken && bearer === requiredStaticToken;
       oauthRecord = staticOk ? { clientId: "static" } : oauthProvider.verifyAccessToken(bearer);
       if (!oauthRecord) {
+        const wwwAuth = bearer
+          ? `Bearer error="invalid_token", error_description="Access token expired or invalid", resource_metadata="${origin}/.well-known/oauth-protected-resource"`
+          : `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`;
         sendJson(
           res,
           401,
-          { error: "unauthorized", error_description: "Valid Bearer token required." },
           {
-            "WWW-Authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`,
+            error: bearer ? "invalid_token" : "unauthorized",
+            error_description: bearer ? "Access token expired or invalid." : "Valid Bearer token required.",
           },
+          { "WWW-Authenticate": wwwAuth },
         );
         return;
       }
@@ -460,9 +465,19 @@ async function startHttp({ host, port, oauth, localPort = null }) {
   console.error(`[mac-mcp-server] Allowed dirs: ${process.env.MAC_MCP_ALLOWED_DIRS || "*"}`);
   if (oauthProvider) {
     console.error(`[mac-mcp-server] OAuth 2.1 + PKCE + Dynamic Registration ENABLED.`);
+    console.error(`[mac-mcp-server] OAuth state persisted at: ${oauthProvider.statePath} (mode 0600)`);
     console.error(`[mac-mcp-server] Approval password stored in: ${oauthProvider.secretsPath}`);
   } else if (requiredStaticToken) {
     console.error("[mac-mcp-server] Bearer token authentication is ENABLED (MAC_MCP_TOKEN).");
+  }
+
+  // Auto-restore saved fixed-domain tunnel (e.g. after Mac reboot) without blocking startup
+  if (oauth && process.env.MAC_MCP_NO_AUTO_RESTORE_TUNNEL !== "1") {
+    const customStatePath = process.env.MAC_MCP_OAUTH_STATE_PATH || "";
+    const isTempTestState = customStatePath && customStatePath.startsWith(os.tmpdir());
+    if (!isTempTestState) {
+      restoreSavedTunnelIfNeeded({ port, alreadyServingMcpPort: true }).catch(() => {});
+    }
   }
 }
 
@@ -523,6 +538,13 @@ async function startCooperationOnly({ port }) {
   });
 
   console.error(`[gemini-cooperation] Cooperation-only mode listening on http://127.0.0.1:${uiPort}/cooperation`);
+
+  // If the user previously enabled a fixed-domain tunnel (ngrok fixed domain or custom reverse proxy),
+  // automatically restore :3847 OAuth MCP + tunnel after Mac reboot so Gemini never loses connection.
+  if (process.env.MAC_MCP_NO_AUTO_RESTORE_TUNNEL !== "1") {
+    const mcpPort = Number(process.env.MAC_MCP_PORT || 3847);
+    restoreSavedTunnelIfNeeded({ port: mcpPort, alreadyServingMcpPort: false }).catch(() => {});
+  }
 }
 
 const config = parseArgs(process.argv.slice(2));
