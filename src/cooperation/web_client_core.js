@@ -405,14 +405,23 @@ export const CLIENT_SCRIPT_PART = `(() => {
   document.addEventListener("scroll", updateQuotaFloatRefresh, { passive: true, capture: true });
   window.addEventListener("resize", updateQuotaFloatRefresh, { passive: true });
   const SECONDARY_TABS = new Set(["prompts", "preview", "news", "mcp"]);
+  // 「更多」横向展开剩余 Tab 一行展示；再次点击收起。状态不持久化，重启恢复 4+更多
+  document.getElementById("navMoreBtn")?.addEventListener("click", (e) => {
+    const btn = e.currentTarget;
+    const secondary = document.getElementById("navSecondaryTabs");
+    const expanded = secondary?.hidden !== false;
+    if (secondary) secondary.hidden = !expanded;
+    btn.setAttribute("aria-expanded", String(expanded));
+    btn.textContent = expanded ? "收起 ◂" : "更多 ▸";
+    btn.title = expanded ? "收起提示词、预览、热点与 MCP" : "展开提示词、预览、热点与 MCP";
+  });
   document.querySelectorAll(".tab-btn[data-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
       document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
       document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
       btn.classList.add("active");
-      // 当前页在次级「更多」里时高亮「更多」入口，并收起下拉
+      // 当前页在次级区时高亮「更多」入口；展开状态不因选页收起
       document.getElementById("navMoreBtn")?.classList.toggle("active", SECONDARY_TABS.has(btn.dataset.tab));
-      btn.closest("details.more-menu")?.removeAttribute("open");
       document.getElementById("view-" + btn.dataset.tab).classList.add("active");
       syncHeaderTabActions(btn.dataset.tab);
       if (btn.dataset.tab === "quota") refreshQuotaPill(false);

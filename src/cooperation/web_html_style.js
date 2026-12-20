@@ -713,19 +713,10 @@ export const COOPERATION_STYLE = `  :root {
     background: linear-gradient(90deg, transparent, var(--text) 18%, var(--text) 82%, transparent);
     border-radius: var(--r-sm);
   }
-  .nav-more-popover { z-index: 60; }
-  .nav-more-popover .tab-btn {
-    width: 100%;
-    text-align: left;
-    padding: 7px 10px;
-    border-radius: var(--r-md);
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .nav-more-popover .tab-btn:hover { background: var(--panel-hover); }
-  .nav-more-popover .tab-btn.active { background: var(--panel-hover); }
-  .nav-more-popover .tab-btn.active::after { display: none; }
+  /* 「更多」展开：剩余 Tab 横向一行展示，再点收起 */
+  button.tab-more-btn { background: none; border: none; font: inherit; }
+  .nav-secondary-tabs { display: inline-flex; align-items: center; gap: inherit; }
+  .nav-secondary-tabs[hidden] { display: none; }
   /* 设置弹窗两段：常用设置 / 高级与更新 */
   .settings-section-title {
     font-size: 15px;

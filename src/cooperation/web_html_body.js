@@ -10,15 +10,13 @@ export function renderCooperationBody() {
       <button class="tab-btn" data-tab="queue" role="tab">队列<span id="queuePendingBadge" class="tab-count-badge"></span></button>
       <button class="tab-btn" data-tab="conversations" role="tab">会话</button>
       <button class="tab-btn" data-tab="changes" role="tab">变更<span id="changesCountBadge" class="tab-count-badge"></span></button>
-      <details class="more-menu nav-more-menu" style="position:relative;">
-        <summary id="navMoreBtn" class="tab-more-btn" aria-haspopup="menu" title="提示词、预览、热点与 MCP 在这里">更多 ▾</summary>
-        <div class="more-popover nav-more-popover" style="top:calc(100% + 2px); bottom:auto; left:0; right:auto; min-width:150px;">
-          <button class="tab-btn" data-tab="prompts" role="tab">提示词</button>
-          <button class="tab-btn" data-tab="preview" role="tab">预览</button>
-          <button class="tab-btn" data-tab="news" role="tab">热点<span id="newsResetDot" class="news-tab-dot" style="display:none;"></span></button>
-          <button class="tab-btn" data-tab="mcp" role="tab" style="display:none;">MCP<span id="mcpPendingBadge" class="tab-count-badge"></span></button>
-        </div>
-      </details>
+      <button id="navMoreBtn" class="tab-more-btn" type="button" aria-expanded="false" title="展开提示词、预览、热点与 MCP">更多 ▸</button>
+      <span id="navSecondaryTabs" class="nav-secondary-tabs" hidden>
+        <button class="tab-btn" data-tab="prompts" role="tab">提示词</button>
+        <button class="tab-btn" data-tab="preview" role="tab">预览</button>
+        <button class="tab-btn" data-tab="news" role="tab">热点<span id="newsResetDot" class="news-tab-dot" style="display:none;"></span></button>
+        <button class="tab-btn" data-tab="mcp" role="tab" style="display:none;">MCP<span id="mcpPendingBadge" class="tab-count-badge"></span></button>
+      </span>
     </div>
   </div>
   <div class="header-right">
