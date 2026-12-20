@@ -78,10 +78,10 @@ for (const opt of TOOL_PROFILE_OPTIONS) {
   assert.equal(catalog.total, opt.tool_count, `${opt.value} tool_count drift: catalog=${catalog.total} option=${opt.tool_count}`);
   assert.equal(catalog.profile, opt.value);
 }
-// unset env -> coding catalog (32)
+// unset env -> coding catalog (20)
 delete process.env.MAC_MCP_TOOL_PROFILE;
 assert.equal(getMcpToolCatalog().profile, "coding");
-assert.equal(getMcpToolCatalog().total, 32);
+assert.equal(getMcpToolCatalog().total, 20);
 if (prev === undefined) delete process.env.MAC_MCP_TOOL_PROFILE;
 else process.env.MAC_MCP_TOOL_PROFILE = prev;
 
@@ -124,7 +124,7 @@ assert.ok(!/<details[^>]*class="[^"]*mcp-fold[^"]*"[^>]*\bopen\b/.test(hudHtml),
     const server = createMacMcpServer();
     const reg = server._registeredTools;
     const enabledNames = () => Object.entries(reg).filter(([, t]) => t.enabled).map(([n]) => n);
-    assert.equal(enabledNames().length, 32);
+    assert.equal(enabledNames().length, 20);
     assert.ok(enabledNames().includes("switch_tool_profile"));
     assert.ok(!enabledNames().includes("take_screenshot"));
 

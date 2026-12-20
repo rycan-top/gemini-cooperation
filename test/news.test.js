@@ -596,6 +596,9 @@ Adds /changelog command.
     const jsTxt = await jsRes.text();
     assert.ok(jsTxt.includes("__COOPERATION_NEWS__"));
     assert.ok(jsTxt.includes("已保留") && jsTxt.includes("论坛") && jsTxt.includes("GitHub"));
+    assert.ok(jsTxt.includes("cooperation_news_day_folds_v1"), "News day fold state should persist");
+    assert.ok(jsTxt.includes("data-toggle-day"), "News day headers should support folding by day");
+    assert.ok(jsTxt.includes("btnToggleAllNewsDays"), "News toolbar should expose collapse/expand all days");
 
     const newsApiRes = await fetch(`${base}/api/cooperation/news?section=all`);
     assert.equal(newsApiRes.status, 200);

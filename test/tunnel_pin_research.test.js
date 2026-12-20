@@ -11,6 +11,7 @@ import {
   getTunnelStatus,
   normalizeCustomPublicUrl,
   normalizeNgrokDomain,
+  restoreSavedTunnelIfNeeded,
   switchTunnel,
 } from "../src/tunnel.js";
 import { getPublicOrigin } from "../src/oauth.js";
@@ -52,6 +53,13 @@ try {
       tunnelStatus.providers.tailscale &&
       tunnelStatus.providers.custom,
   );
+  assert.ok(tunnelStatus.local_mcp && typeof tunnelStatus.local_mcp.healthy === "boolean");
+  assert.ok(
+    tunnelStatus.tunnel_layer &&
+      ["connected", "connecting", "disconnected", "unknown", "off"].includes(tunnelStatus.tunnel_layer.state),
+  );
+  assert.ok(tunnelStatus.connectivity && typeof tunnelStatus.connectivity.status === "string");
+  assert.equal(tunnelStatus.tunnel_layer.probed, false);
 
   // 1a. Domain normalization helpers
   assert.equal(normalizeNgrokDomain("https://Demo-Host.ngrok-free.dev/mcp"), "demo-host.ngrok-free.dev");
@@ -94,6 +102,26 @@ try {
     assert.equal(customStatus.custom_public_url, "https://mcp.user-domain.com");
     assert.equal(customStatus.providers.custom.mcp_url, "https://mcp.user-domain.com/mcp");
 
+    // 1b-2. Active public health probe distinguishes live vs unreachable custom tunnel
+    const mockServer = http.createServer((req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, service: "mock-mcp" }));
+    });
+    await new Promise((resolve) => mockServer.listen(0, "127.0.0.1", resolve));
+    const mockPort = mockServer.address().port;
+    const mockOrigin = ["http:", "", `127.0.0.1:${mockPort}`].join("/");
+    try {
+      await switchTunnel({ provider: "custom", customPublicUrl: mockOrigin, waitForReady: false });
+      const probed = await getTunnelStatus({ port: mockPort, probePublic: true, forceProbe: true });
+      assert.equal(probed.local_mcp.healthy, true);
+      assert.equal(probed.tunnel_layer.probed, true);
+      assert.equal(probed.tunnel_layer.probe_ok, true);
+      assert.equal(probed.tunnel_layer.state, "connected");
+      assert.equal(probed.connectivity.status, "ready");
+    } finally {
+      await new Promise((resolve) => mockServer.close(resolve));
+    }
+
     // 1c. Millisecond-level switch between custom and off (no bash forks)
     const tSwitch0 = Date.now();
     const swCustom = await switchTunnel({ provider: "custom", customPublicUrl: "https://fast.example.com", waitForReady: false });
@@ -104,6 +132,15 @@ try {
     assert.equal(swOff.active_provider, "off");
     assert.equal(swOff.mcp_url, "");
     assert.ok(swElapsed < 250, `custom<->off switch should be ms-level (<250ms), took ${swElapsed}ms`);
+    assert.ok(swCustom.oauth_persistence && typeof swCustom.oauth_persistence.path === "string");
+
+    // 1d. restoreSavedTunnelIfNeeded skips cleanly when active_provider is off or disabled by env
+    const rOff = await restoreSavedTunnelIfNeeded({ alreadyServingMcpPort: true });
+    assert.equal(rOff.restored, false);
+    process.env.MAC_MCP_NO_AUTO_RESTORE_TUNNEL = "1";
+    const rDisabled = await restoreSavedTunnelIfNeeded({ alreadyServingMcpPort: true });
+    assert.equal(rDisabled.skipped, true);
+    delete process.env.MAC_MCP_NO_AUTO_RESTORE_TUNNEL;
   } finally {
     if (prevRunDir === undefined) delete process.env.MAC_MCP_RUN_DIR;
     else process.env.MAC_MCP_RUN_DIR = prevRunDir;
@@ -243,13 +280,13 @@ try {
   const listed = listResearchJobs({ limit: 10 });
   assert.ok(listed.jobs.length >= 2);
 
-  // ===== 4. MCP TOOLS EXPOSURE IN dev-coding PROFILE =====
+  // ===== 4. MCP TOOLS EXPOSURE IN all PROFILE (research tools live in all, omitted from lean coding) =====
   const transport = new StdioClientTransport({
-    command: "bash",
-    args: [binPath],
+    command: binPath,
+    args: [],
     env: {
       ...process.env,
-      MAC_MCP_TOOL_PROFILE: "dev-coding",
+      MAC_MCP_TOOL_PROFILE: "all",
       MAC_MCP_PIN_STATE_PATH: path.join(tmpDir, "pin-stdio.json"),
       MAC_MCP_RESEARCH_DIR: path.join(tmpDir, "research-stdio"),
       MAC_MCP_DISABLE_NOTIFY: "1",
@@ -260,9 +297,9 @@ try {
   try {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name);
-    assert.ok(names.includes("start_gemini_research"), "dev-coding should expose start_gemini_research");
-    assert.ok(names.includes("get_gemini_research_status"), "dev-coding should expose get_gemini_research_status");
-    assert.ok(names.includes("list_gemini_research_jobs"), "dev-coding should expose list_gemini_research_jobs");
+    assert.ok(names.includes("start_gemini_research"), "all should expose start_gemini_research");
+    assert.ok(names.includes("get_gemini_research_status"), "all should expose get_gemini_research_status");
+    assert.ok(names.includes("list_gemini_research_jobs"), "all should expose list_gemini_research_jobs");
   } finally {
     await client.close();
   }
@@ -285,10 +322,15 @@ try {
     assert.ok(html.includes('id="tunnelSelectorRoot"'));
     assert.ok(html.includes('id="pinGateSettingsRoot"'));
     assert.ok(html.includes('id="researchBridgeRoot"'));
+    assert.ok(html.includes('id="mcpInlineLayers"'));
+    assert.ok(!html.includes('id="mcpStatusPopover"'), "MCP status should display inline on top row without a dropdown popover");
     assert.ok(html.includes('/cooperation/hud/ops.js'));
 
     const opsJs = await fetch(`http://127.0.0.1:${port}/cooperation/hud/ops.js`);
     assert.equal(opsJs.status, 200);
+    const opsTxt = await opsJs.text();
+    assert.ok(opsTxt.includes("cooperation_mcp_fold_order_v1"), "MCP folds should persist custom drag order");
+    assert.ok(opsTxt.includes("initMcpFoldSorting"), "MCP folds should initialize drag-to-reorder");
 
     const tunApi = await fetch(`http://127.0.0.1:${port}/api/cooperation/tunnel/status`).then((r) => r.json());
     assert.equal(tunApi.ok, true);

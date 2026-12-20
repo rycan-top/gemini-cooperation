@@ -50,8 +50,8 @@ await new Promise((resolve) => testHtmlServer.listen(0, "127.0.0.1", resolve));
 const htmlPort = testHtmlServer.address().port;
 
 const transport = new StdioClientTransport({
-  command: "bash",
-  args: [binPath],
+  command: binPath,
+  args: [],
   env: {
     ...process.env,
     MAC_MCP_TOOL_PROFILE: "dev-coding",
@@ -61,6 +61,7 @@ const transport = new StdioClientTransport({
     MAC_MCP_CONTROL_STATE_PATH: path.join(tmpRoot, "control.json"),
     MAC_MCP_AUDIT_LOG: path.join(tmpRoot, "audit.jsonl"),
     GEMINI_COOPERATION_LOG_DIR: path.join(tmpRoot, "distilled-logs"),
+    GEMINI_COOPERATION_ENV_FILE: path.join(tmpRoot, ".env"),
   },
 });
 
@@ -68,15 +69,15 @@ const client = new Client({ name: "coding-tools-test", version: "1.0.0" });
 await client.connect(transport);
 
 try {
-  // 1. Verify dev-coding profile tool set
+  // 1. Verify lean dev-coding profile tool set
   const { tools } = await client.listTools();
   const names = tools.map((t) => t.name);
   assert.ok(names.includes("apply_patch"));
   assert.ok(names.includes("project_tree"));
   assert.ok(names.includes("file_outline"));
-  assert.ok(names.includes("run_background_shell"));
-  assert.ok(names.includes("inspect_web_page"));
   assert.ok(names.includes("find_symbol_refs"));
+  assert.ok(!names.includes("run_background_shell"), "lean coding omits heavy bg-shell tools until switched to all");
+  assert.ok(!names.includes("inspect_web_page"), "lean coding omits browser inspect tool (available in desktop/all)");
   assert.ok(!names.includes("prompt_upsert"), "dev-coding should omit cooperation CRUD tools");
   assert.ok(!names.includes("take_screenshot"), "dev-coding should omit macOS GUI tools");
 
@@ -225,7 +226,9 @@ try {
   assert.ok(!rbRes.isError, rbRes.content[0].text);
   assert.ok(fs.readFileSync(path.join(repoDir, "src", "greet.js"), "utf8").includes("Hi "));
 
-  // 6. Background shell jobs lifecycle
+  // 6. Switch mid-session to `all` tier to exercise background shell jobs & inspect_web_page
+  const swAll = await client.callTool({ name: "switch_tool_profile", arguments: { profile: "all" } });
+  assert.ok(!swAll.isError, swAll.content[0].text);
   const bgStart = await client.callTool({
     name: "run_background_shell",
     arguments: { command: "echo bg_ready_marker; sleep 20", label: "demo-bg" },

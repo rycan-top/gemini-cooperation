@@ -17,6 +17,7 @@ const {
   getQueueItemById,
   listQueueItems,
   claimQueueItemForDispatch,
+  reorderQueueItems,
   settleQueueItemClaim,
   updateQueueItem,
 } = await import("../src/cooperation/db.js");
@@ -233,11 +234,73 @@ try {
   assert.ok(!client.includes('refreshLiveGeminiMentions("", false)'), "app load/refresh must not inject @ into Gemini.app");
   const bridge = fs.readFileSync(new URL("../apps/gemini-cooperation-menubar/bridge.swift", import.meta.url), "utf8");
   assert.ok(bridge.includes("background_deferred"), "silent mode defers instead of activating Gemini");
+  assert.ok(bridge.includes("cooperationWasKey"), "accessory FloatingPanel focus is respected and never stolen by Gemini");
   assert.ok(bridge.includes("sendBtnDelays"), "direct AX polls briefly for background send_button readiness");
   assert.ok(bridge.includes("verifyDelays"), "direct AX polls composer clear before deciding failure");
   const ax = fs.readFileSync(new URL("../apps/gemini-cooperation-menubar/gemini_ax.swift", import.meta.url), "utf8");
   assert.ok(ax.includes("silentBackground: Bool = false"), "switch supports silent background");
   assert.ok(ax.includes("hasIdentityHint"), "waitForWindowMatch never falsely matches previous session when convId is set");
+  assert.ok(ax.includes("ax_outline_retry"), "stale cached sidebar handle falls back to live sidebar scan");
+  assert.ok(ax.includes("inComposerArea"), "progress indicators outside composer area never stall image upload wait");
+  assert.ok(ax.includes("imageUploadReady byEnabledSendBtn"), "enabled send button breaks out of lingering spinner wait promptly");
+  assert.ok(ax.includes("pressGeminiNewChatButtonInBackground"), "new chat can be created silently via background AXPress");
+  assert.ok(ax.includes("ax_scan_incomplete"), "truncated AX scan fails safe as busy instead of false idle");
+  assert.ok(ax.includes("hasMicButton"), "empty idle composer with mic_button is never misclassified as ax_scan_incomplete");
+  assert.ok(ax.includes("imageUploadAborted geminiBusy=true"), "image upload wait aborts promptly if Gemini is generating");
+  assert.ok(client.includes("onLateResult"), "late native confirmations still move delivered queue items into 已完成");
+  const pasteSwift = fs.readFileSync(new URL("../apps/gemini-cooperation-menubar/gemini_paste.swift", import.meta.url), "utf8");
+  assert.ok(pasteSwift.includes("AXUIElementSetMessagingTimeout(el, 0.06)"), "every child AX read is bounded to 60ms so no 6s stalls accumulate");
+  assert.ok(pasteSwift.includes('"status_known": item.statusKnown'), "sidebar exposes busy/ready status without switching pages");
+  assert.ok(pasteSwift.includes('"gemini_frontmost": geminiFrontmost'), "native probe reports whether Gemini is frontmost");
+  assert.ok(client.includes("hasCrossSessionPending"), "auto-drain inspects sidebar status before cross-session switching");
+  assert.ok(client.includes("canRestoreFocused"), "auto-drain refuses to switch away from un-restorable pages (e.g. New Chat)");
+  assert.ok(client.includes("verifyAfterSwitch: true"), "restoreViewedSession verifies switching back to the user's page");
+  assert.ok(client.includes("recordSentQueueItem"), "direct sends are recorded into the queue 已完成 history");
+  assert.ok(client.includes("isStuckInProgress"), "stuck in_progress items expose 1-click 重发/已发放行 recovery buttons");
+  assert.ok(client.includes("data-q-send-now"), "pending items expose 1-click 立即发 button");
+  assert.ok(client.includes("waitReasonHint"), "deferred pending items surface exact wait reason inline");
+  assert.ok(bridge.includes("autoSend AXPress sendBtn"), "fallback finishSend logs and supports AXPress send_button");
+  assert.ok(bridge.includes("paste_in_flight"), "checkGeminiBusy skips AX scan while paste is in flight");
+  assert.ok(bridge.includes("if midCheck.isGenerating"), "post-image-paste guard never aborts on our own AXProgressIndicator upload spinner");
+  assert.ok(bridge.includes("wroteTextAfterImage"), "image+text path logs text write after image paste");
+  assert.ok(ax.includes("var isGenerating: Bool = false"), "ComposerSnapshot separates generation busy from image upload spinner");
+  assert.ok(ax.includes("CFAbsoluteTimeGetCurrent() + 0.18"), "detectPendingApprovalInWindow enforces a 180ms hard wall-clock deadline");
+  assert.ok(client.includes("needsForegroundMedia"), "auto-drain pre-defers image/@mention items when Gemini is not frontmost without server claim churn");
+  assert.ok(client.includes("data-q-move-sess"), "pending queue items expose 换会话 target session switcher");
+  assert.ok(client.includes("queueItemSessionPopover"), "queue session switcher uses portaled custom popover (no native select)");
+  assert.ok(client.includes("data-q-unblock-gate"), "Verify Gate blocked items expose 1-click unblock button");
+  assert.ok(client.includes("inFlightNewChatPromise"), "rapid 2nd message during new-chat send binds to the newly created session");
+  assert.ok(client.includes("append_to_tail: true"), "requeue/reassign appends cleanly to tail without Unix timestamp sort_order inflation");
+  assert.ok(client.includes("sidebarTargetBusy"), "explicit session direct send checks cached sidebar busy state before switching");
+  assert.ok(pasteSwift.includes("func axCopyStringWithStatus"), "directAX readback/clear verification distinguishes IPC timeout from genuinely empty composer");
+  assert.ok(pasteSwift.includes("AXUIElementSetMessagingTimeout(hit.el, 0.45)"), "sidebar AXPress restores 450ms timeout so SwiftUI chat switches do not time out at 60ms");
+  assert.ok(bridge.includes("AXUIElementSetMessagingTimeout(sendBtn, 0.45)"), "send_button AXPress restores 450ms timeout so submits never abort at 60ms");
+}
+
+// --- Pending item session reassignment & sort_order stability ---
+{
+  const a1 = addQueueItem({ content: "留在会话A", session_key: "sess_a", session_title: "会话A", sort_order: 100 });
+  const b1 = addQueueItem({ content: "待挪到会话B", session_key: "sess_a", session_title: "会话A", sort_order: 110 });
+  const moved = updateQueueItem(b1.id, {
+    session_key: "sess_b",
+    session_title: "会话B",
+    gemini_conv_id: "c_target_b",
+    append_to_tail: true,
+    updated_by: "User",
+  });
+  assert.equal(moved.session_key, "sess_b");
+  assert.equal(moved.session_title, "会话B");
+  assert.equal(moved.gemini_conv_id, "c_target_b");
+  assert.ok(moved.sort_order > b1.sort_order && moved.sort_order < 1_000_000_000, "append_to_tail uses small monotonic sort_order");
+
+  const b2 = addQueueItem({ content: "会话B第二条", session_key: "sess_b", session_title: "会话B" });
+  const beforeMin = Math.min(moved.sort_order, b2.sort_order);
+  reorderQueueItems([b2.id, moved.id]);
+  const afterB2 = getQueueItemById(b2.id);
+  const afterMoved = getQueueItemById(moved.id);
+  assert.ok(afterB2.sort_order < afterMoved.sort_order, "reordered order applied");
+  assert.equal(afterB2.sort_order, beforeMin, "reorderQueueItems preserves group base sort_order instead of dropping to 10");
+  assert.ok(afterB2.sort_order > a1.sort_order, "reordered Session B does not jump ahead of earlier Session A globally");
 }
 
 console.log("queue_features.test.js passed");

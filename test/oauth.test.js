@@ -23,33 +23,46 @@ const port = await new Promise((resolve, reject) => {
 const testPassword = "test-secret-pass-2026";
 const tmpStateDir = await fs.mkdtemp(path.join(os.tmpdir(), "mac-mcp-oauth-test-"));
 
-const child = spawn("bash", [binPath, "--oauth", "--port", String(port)], {
-  stdio: ["ignore", "pipe", "pipe"],
-  env: {
-    ...process.env,
-    // Pin full: default profile is coding; this test asserts the
-    // complete tool surface (e.g. list_running_apps) over OAuth.
-    MAC_MCP_TOOL_PROFILE: "all",
-    MAC_MCP_APPROVAL_PASSWORD: testPassword,
-    MAC_MCP_OAUTH_STATE_PATH: path.join(tmpStateDir, "oauth-state.json"),
-    MAC_MCP_SECRETS_PATH: path.join(tmpStateDir, "secrets.json"),
-  },
-});
+const statePath = path.join(tmpStateDir, "oauth-state.json");
+const secretsPath = path.join(tmpStateDir, "secrets.json");
 
-try {
-  await new Promise((resolve, reject) => {
+function spawnOAuthServer(listenPort) {
+  return spawn(binPath, ["--oauth", "--port", String(listenPort)], {
+    stdio: ["ignore", "pipe", "pipe"],
+    env: {
+      ...process.env,
+      // Pin full: default profile is coding; this test asserts the
+      // complete tool surface (e.g. list_running_apps) over OAuth.
+      MAC_MCP_TOOL_PROFILE: "all",
+      MAC_MCP_APPROVAL_PASSWORD: testPassword,
+      MAC_MCP_OAUTH_STATE_PATH: statePath,
+      MAC_MCP_SECRETS_PATH: secretsPath,
+      MAC_MCP_NO_AUTO_RESTORE_TUNNEL: "1",
+    },
+  });
+}
+
+function waitServerReady(proc) {
+  return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("OAuth server startup timeout")), 5000);
-    child.stderr.on("data", (d) => {
+    proc.stderr.on("data", (d) => {
       if (d.toString().includes("OAuth 2.1 + PKCE + Dynamic Registration ENABLED")) {
         clearTimeout(timer);
         resolve();
       }
     });
-    child.once("exit", (code) => {
+    proc.once("exit", (code) => {
       clearTimeout(timer);
       reject(new Error(`Server exited early with code ${code}`));
     });
   });
+}
+
+let child = spawnOAuthServer(port);
+let child2 = null;
+
+try {
+  await waitServerReady(child);
 
   const base = `http://127.0.0.1:${port}`;
   const fwdHeaders = {
@@ -235,8 +248,75 @@ try {
   });
   assert.equal(badCrossRes.status, 400);
 
-  console.log("ALL OAUTH 2.1 + PKCE + MCP TESTS PASSED!");
-} finally {
+  // 12. Verify unified OAuth state file exists with 0600 permissions + signingKey + clients + tokens
+  const st = await fs.stat(statePath);
+  if (process.platform !== "win32") {
+    assert.equal(st.mode & 0o777, 0o600, `oauth-state.json must be 0600, got ${(st.mode & 0o777).toString(8)}`);
+  }
+  const persisted = JSON.parse(await fs.readFile(statePath, "utf8"));
+  assert.ok(typeof persisted.signingKey === "string" && persisted.signingKey.length >= 32, "signingKey persisted");
+  assert.ok(persisted.clients[regJson.client_id], "registered client persisted");
+  assert.ok(persisted.accessTokens[refreshJson.access_token], "accessToken persisted");
+  assert.ok(persisted.refreshTokens[tokenJson.refresh_token], "original refreshToken preserved and persisted");
+  assert.equal(refreshJson.refresh_token, tokenJson.refresh_token, "refresh_token stays stable across silent refresh");
+
+  // 13. Full process restart survival: kill server, spawn fresh process on same state file
   child.kill("SIGTERM");
+  await new Promise((r) => child.once("exit", r));
+  child = null;
+
+  child2 = spawnOAuthServer(port);
+  await waitServerReady(child2);
+
+  // 13a. Existing access_token still works immediately after restart
+  const postRestartMcp = await fetch(`${base}/mcp`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${refreshJson.access_token}`,
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+  });
+  assert.equal(postRestartMcp.status, 200, "persisted access_token works after server restart");
+
+  // 13b. Expired/invalid Bearer returns RFC 6750 error="invalid_token" to trigger silent refresh
+  const expiredRes = await fetch(`${base}/mcp`, {
+    method: "POST",
+    headers: {
+      ...fwdHeaders,
+      Authorization: "Bearer mcp_at_expired_dummy_token",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} }),
+  });
+  assert.equal(expiredRes.status, 401);
+  const expiredWwwAuth = expiredRes.headers.get("www-authenticate") || "";
+  assert.ok(expiredWwwAuth.includes('error="invalid_token"'), `Expected invalid_token hint: ${expiredWwwAuth}`);
+  assert.ok(expiredWwwAuth.includes('resource_metadata="https://demo-mac.trycloudflare.com/.well-known/oauth-protected-resource"'));
+
+  // 13c. Silent refresh via both /oauth/token and /token alias works after restart with original refresh_token
+  const postRestartRefresh = await fetch(`${base}/token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "refresh_token",
+      refresh_token: tokenJson.refresh_token,
+      client_id: regJson.client_id,
+    }),
+  });
+  assert.equal(postRestartRefresh.status, 200, "silent /token refresh survives server restart");
+  const postRestartJson = await postRestartRefresh.json();
+  assert.ok(postRestartJson.access_token && postRestartJson.access_token !== refreshJson.access_token);
+  assert.equal(postRestartJson.refresh_token, tokenJson.refresh_token);
+
+  // signingKey must remain unchanged across restarts
+  const persistedAfter = JSON.parse(await fs.readFile(statePath, "utf8"));
+  assert.equal(persistedAfter.signingKey, persisted.signingKey, "signingKey stays stable across restarts");
+
+  console.log("ALL OAUTH 2.1 + PKCE + PERSISTENT RESTART + MCP TESTS PASSED!");
+} finally {
+  child?.kill("SIGTERM");
+  child2?.kill("SIGTERM");
   await fs.rm(tmpStateDir, { recursive: true, force: true });
 }

@@ -47,7 +47,7 @@ assert.equal(resolveUseWorktree({}), true, "edit mode defaults to worktree");
 assert.equal(resolveUseWorktree({ mode: "plan" }), false, "plan defaults to main dir");
 assert.equal(resolveUseWorktree({ use_worktree: false }), false, "explicit false (small task)");
 assert.equal(resolveUseWorktree({ use_worktree: true, mode: "plan" }), true, "explicit true wins");
-assert.ok(CODING_TOOLS.has("manage_antigravity_worktree"), "manage tool in coding tier");
+assert.ok(!CODING_TOOLS.has("manage_antigravity_worktree"), "heavy agy worktree tool moved out of lean coding tier to all");
 assert.ok(!DESKTOP_TOOLS.has("manage_antigravity_worktree"), "manage tool not in desktop tier");
 assert.equal(checkGuardrails("manage_antigravity_worktree", { worktree_path: "/tmp/x" }), null);
 assert.ok(checkGuardrails("get_git_review_summary", { worktree_path: "/tmp/repo/.env" }),
