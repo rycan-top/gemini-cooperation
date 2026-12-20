@@ -284,6 +284,9 @@ export function getDb() {
   if (!queueCols.some((col) => col.name === "verify_fingerprint")) {
     db.exec("ALTER TABLE queue_items ADD COLUMN verify_fingerprint TEXT NOT NULL DEFAULT '';");
   }
+  if (!queueCols.some((col) => col.name === "is_paused")) {
+    db.exec("ALTER TABLE queue_items ADD COLUMN is_paused INTEGER NOT NULL DEFAULT 0;");
+  }
 
   // Safe schema migrations for folders (Folder-as-Project)
   const folderCols = db.prepare("PRAGMA table_info(folders)").all();
@@ -1483,6 +1486,7 @@ function formatQueueRow(row) {
     verify_status: row.verify_status || "",
     verify_snapshot: row.verify_snapshot || "",
     verify_fingerprint: row.verify_fingerprint || "",
+    is_paused: Boolean(row.is_paused),
     sort_order: Number(row.sort_order || 0),
     created_at: row.created_at,
     updated_at: row.updated_at,
@@ -1542,6 +1546,7 @@ export function addQueueItem({
   verify_status = "",
   verify_snapshot = "",
   verify_fingerprint = "",
+  is_paused = false,
   status = "pending",
 }) {
   const db = getDb();
@@ -1587,8 +1592,8 @@ export function addQueueItem({
   const initialVerifyStatus = String(verify_status || "").trim()
     || (initialStatus === "sent" && String(verify_cmd || "").trim() ? "pending" : "");
   db.prepare(
-    `INSERT INTO queue_items (id, content, status, result_summary, updated_by, session_key, session_title, gemini_conv_id, image_path, images_json, attachments_json, plan_file, plan_line_text, folder_id, verify_cmd, verify_cwd, max_retries, retry_count, verify_status, verify_snapshot, verify_fingerprint, sort_order, created_at, updated_at)
-     VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO queue_items (id, content, status, result_summary, updated_by, session_key, session_title, gemini_conv_id, image_path, images_json, attachments_json, plan_file, plan_line_text, folder_id, verify_cmd, verify_cwd, max_retries, retry_count, verify_status, verify_snapshot, verify_fingerprint, is_paused, sort_order, created_at, updated_at)
+     VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     clean,
@@ -1610,6 +1615,7 @@ export function addQueueItem({
     initialVerifyStatus,
     String(verify_snapshot || "").trim(),
     String(verify_fingerprint || "").trim(),
+    is_paused ? 1 : 0,
     order,
     ts,
     ts,
@@ -1679,7 +1685,7 @@ export function reorderQueueItems(orderedIds = []) {
 
 export function updateQueueItem(
   id,
-  { content, status, sort_order, append_to_tail, result_summary, updated_by, session_key, session_title, gemini_conv_id, images, keep_image_indices, attachments, keep_attachment_indices, cleanup_attachments, verify_cmd, verify_cwd, max_retries, retry_count, verify_status, verify_snapshot, verify_fingerprint },
+  { content, status, sort_order, append_to_tail, result_summary, updated_by, session_key, session_title, gemini_conv_id, images, keep_image_indices, attachments, keep_attachment_indices, cleanup_attachments, verify_cmd, verify_cwd, max_retries, retry_count, verify_status, verify_snapshot, verify_fingerprint, is_paused },
 ) {
   const db = getDb();
   const existing = db.prepare("SELECT * FROM queue_items WHERE id = ?").get(id);
@@ -1806,9 +1812,10 @@ export function updateQueueItem(
   const nextVerifyStatus = verify_status !== undefined ? String(verify_status || "").trim() : existing.verify_status || "";
   const nextVerifySnapshot = verify_snapshot !== undefined ? String(verify_snapshot || "").trim() : existing.verify_snapshot || "";
   const nextVerifyFingerprint = verify_fingerprint !== undefined ? String(verify_fingerprint || "").trim() : existing.verify_fingerprint || "";
+  const nextPaused = is_paused !== undefined ? (is_paused ? 1 : 0) : (existing.is_paused ? 1 : 0);
   db.prepare(
     `UPDATE queue_items
-     SET content = ?, status = ?, result_summary = ?, updated_by = ?, session_key = ?, session_title = ?, gemini_conv_id = ?, image_path = ?, images_json = ?, attachments_json = ?, verify_cmd = ?, verify_cwd = ?, max_retries = ?, retry_count = ?, verify_status = ?, verify_snapshot = ?, verify_fingerprint = ?, sort_order = ?, updated_at = ?
+     SET content = ?, status = ?, result_summary = ?, updated_by = ?, session_key = ?, session_title = ?, gemini_conv_id = ?, image_path = ?, images_json = ?, attachments_json = ?, verify_cmd = ?, verify_cwd = ?, max_retries = ?, retry_count = ?, verify_status = ?, verify_snapshot = ?, verify_fingerprint = ?, is_paused = ?, sort_order = ?, updated_at = ?
      WHERE id = ?`,
   ).run(
     nextContent,
@@ -1828,6 +1835,7 @@ export function updateQueueItem(
     nextVerifyStatus,
     nextVerifySnapshot,
     nextVerifyFingerprint,
+    nextPaused,
     nextOrder,
     nowIso(),
     id,
@@ -1848,18 +1856,72 @@ export function deleteQueueItem(id) {
   return { deleted: true, id };
 }
 
+/**
+ * Check whether a pending queue item is blocked by pause:
+ * either the item itself is paused (`is_paused = 1`), or an earlier pending item
+ * in the same session (`session_key`) is paused.
+ * Returns null if allowed to send, or `{ blocked: true, self: boolean, blocker }`.
+ */
+export function getQueuePauseBlocker(id) {
+  const db = getDb();
+  const row = db.prepare("SELECT * FROM queue_items WHERE id = ?").get(id);
+  if (!row || row.status !== "pending") return null;
+  if (row.is_paused) {
+    return { blocked: true, self: true, blocker: formatQueueRow(row) };
+  }
+  const earlier = db
+    .prepare(
+      `SELECT * FROM queue_items
+       WHERE status = 'pending'
+         AND is_paused = 1
+         AND COALESCE(session_key, '') = COALESCE(?, '')
+         AND (
+           sort_order < ?
+           OR (sort_order = ? AND created_at < ?)
+           OR (sort_order = ? AND created_at = ? AND id < ?)
+         )
+       ORDER BY sort_order ASC, created_at ASC, id ASC
+       LIMIT 1`,
+    )
+    .get(
+      row.session_key || "",
+      Number(row.sort_order || 0),
+      Number(row.sort_order || 0),
+      row.created_at || "",
+      Number(row.sort_order || 0),
+      row.created_at || "",
+      row.id,
+    );
+  if (earlier) {
+    return { blocked: true, self: false, blocker: formatQueueRow(earlier) };
+  }
+  return null;
+}
+
 export function popNextQueueItem() {
   const db = getDb();
   const next = db
     .prepare(
-      `SELECT * FROM queue_items
-       WHERE status = 'pending'
-       ORDER BY sort_order ASC, created_at ASC
+      `SELECT q.* FROM queue_items q
+       WHERE q.status = 'pending'
+         AND COALESCE(q.is_paused, 0) = 0
+         AND NOT EXISTS (
+           SELECT 1 FROM queue_items p
+           WHERE p.status = 'pending'
+             AND COALESCE(p.is_paused, 0) = 1
+             AND COALESCE(p.session_key, '') = COALESCE(q.session_key, '')
+             AND (
+               p.sort_order < q.sort_order
+               OR (p.sort_order = q.sort_order AND p.created_at < q.created_at)
+               OR (p.sort_order = q.sort_order AND p.created_at = q.created_at AND p.id < q.id)
+             )
+         )
+       ORDER BY q.sort_order ASC, q.created_at ASC
        LIMIT 1`,
     )
     .get();
   if (!next) return null;
-  const info = db.prepare("UPDATE queue_items SET status = 'sent', updated_by = 'User', updated_at = ? WHERE id = ? AND status = 'pending'").run(
+  const info = db.prepare("UPDATE queue_items SET status = 'sent', updated_by = 'User', updated_at = ? WHERE id = ? AND status = 'pending' AND COALESCE(is_paused, 0) = 0").run(
     nowIso(),
     next.id,
   );
@@ -1878,8 +1940,9 @@ export function claimQueueItemForDispatch(id, claimToken) {
   const db = getDb();
   const token = "dispatch:" + String(claimToken || "").trim();
   if (!id || token === "dispatch:") return null;
+  if (getQueuePauseBlocker(id)) return null;
   const info = db.prepare(
-    "UPDATE queue_items SET status = 'in_progress', updated_by = ?, updated_at = ? WHERE id = ? AND status = 'pending'",
+    "UPDATE queue_items SET status = 'in_progress', updated_by = ?, updated_at = ? WHERE id = ? AND status = 'pending' AND COALESCE(is_paused, 0) = 0",
   ).run(token, nowIso(), id);
   if (!info.changes) return null;
   const updated = formatQueueRow(db.prepare("SELECT * FROM queue_items WHERE id = ?").get(id));
@@ -1909,9 +1972,21 @@ export function claimNextQueueItem(updated_by = "Gemini") {
   const db = getDb();
   const next = db
     .prepare(
-      `SELECT * FROM queue_items
-       WHERE status = 'pending'
-       ORDER BY sort_order ASC, created_at ASC
+      `SELECT q.* FROM queue_items q
+       WHERE q.status = 'pending'
+         AND COALESCE(q.is_paused, 0) = 0
+         AND NOT EXISTS (
+           SELECT 1 FROM queue_items p
+           WHERE p.status = 'pending'
+             AND COALESCE(p.is_paused, 0) = 1
+             AND COALESCE(p.session_key, '') = COALESCE(q.session_key, '')
+             AND (
+               p.sort_order < q.sort_order
+               OR (p.sort_order = q.sort_order AND p.created_at < q.created_at)
+               OR (p.sort_order = q.sort_order AND p.created_at = q.created_at AND p.id < q.id)
+             )
+         )
+       ORDER BY q.sort_order ASC, q.created_at ASC
        LIMIT 1`,
     )
     .get();

@@ -11,15 +11,18 @@ process.env.GEMINI_COOPERATION_SYNC_PATH = path.join(tmpRoot, "sync", "backup.js
 
 const {
   addQueueItem,
+  claimNextQueueItem,
   cleanupQueueItemAttachments,
   composeQueueItemSendText,
   deleteQueueItem,
   getQueueItemById,
+  getQueuePauseBlocker,
   listQueueItems,
   claimQueueItemForDispatch,
   dedupeGhostConversations,
   organizeConversation,
   listConversations,
+  popNextQueueItem,
   reorderQueueItems,
   settleQueueItemClaim,
   updateQueueItem,
@@ -332,6 +335,61 @@ try {
   assert.ok(afterB2.sort_order < afterMoved.sort_order, "reordered order applied");
   assert.equal(afterB2.sort_order, beforeMin, "reorderQueueItems preserves group base sort_order instead of dropping to 10");
   assert.ok(afterB2.sort_order > a1.sort_order, "reordered Session B does not jump ahead of earlier Session A globally");
+}
+
+// --- Per-item pause & downstream blocking within the same session ---
+{
+  // Clear prior pending items from earlier test blocks so pop/claimNext are deterministic
+  for (const it of listQueueItems("pending")) {
+    deleteQueueItem(it.id);
+  }
+  const p1 = addQueueItem({ content: "会话P-第1条", session_key: "sess_pause_p", session_title: "会话P", sort_order: 10 });
+  const p2 = addQueueItem({ content: "会话P-第2条(将暂停)", session_key: "sess_pause_p", session_title: "会话P", sort_order: 20 });
+  const p3 = addQueueItem({ content: "会话P-第3条(后续)", session_key: "sess_pause_p", session_title: "会话P", sort_order: 30 });
+  const q1 = addQueueItem({ content: "会话Q-独立不受影响", session_key: "sess_pause_q", session_title: "会话Q", sort_order: 40 });
+
+  const pausedP2 = updateQueueItem(p2.id, { is_paused: true, updated_by: "User" });
+  assert.equal(pausedP2.is_paused, true);
+
+  // p1 (before p2) is not blocked; p2 (self) and p3 (after p2) are blocked; q1 (other session) is not blocked
+  assert.equal(getQueuePauseBlocker(p1.id), null, "item before paused item is not blocked");
+  const blkP2 = getQueuePauseBlocker(p2.id);
+  assert.equal(blkP2?.blocked, true);
+  assert.equal(blkP2?.self, true);
+  const blkP3 = getQueuePauseBlocker(p3.id);
+  assert.equal(blkP3?.blocked, true);
+  assert.equal(blkP3?.self, false);
+  assert.equal(blkP3?.blocker?.id, p2.id);
+  assert.equal(getQueuePauseBlocker(q1.id), null, "other session is unaffected by session P pause");
+
+  // Direct dispatch claim rejects paused item and downstream item, allows item before pause
+  assert.equal(claimQueueItemForDispatch(p2.id, "tok_p2"), null, "paused item cannot be claimed");
+  assert.equal(claimQueueItemForDispatch(p3.id, "tok_p3"), null, "item after paused item cannot be claimed");
+  const claimedP1 = claimQueueItemForDispatch(p1.id, "tok_p1");
+  assert.equal(claimedP1?.id, p1.id, "item before paused item can be claimed");
+  assert.equal(settleQueueItemClaim(p1.id, "tok_p1", "sent")?.status, "sent");
+
+  // Once p1 is sent, popNextQueueItem & claimNextQueueItem skip paused p2 & blocked p3 and pick q1
+  const popped = popNextQueueItem();
+  assert.equal(popped?.id, q1.id, "popNextQueueItem skips paused/downstream items and pops unblocked session Q");
+  assert.equal(claimNextQueueItem("Gemini"), null, "no remaining unblocked items while p2 is paused");
+
+  // Unpause p2 -> p2 and p3 are immediately unblocked and claimable
+  const resumedP2 = updateQueueItem(p2.id, { is_paused: false, updated_by: "User" });
+  assert.equal(resumedP2.is_paused, false);
+  assert.equal(getQueuePauseBlocker(p2.id), null);
+  assert.equal(getQueuePauseBlocker(p3.id), null);
+  const claimedP2 = claimQueueItemForDispatch(p2.id, "tok_p2_ok");
+  assert.equal(claimedP2?.id, p2.id);
+  assert.equal(settleQueueItemClaim(p2.id, "tok_p2_ok", "sent")?.status, "sent");
+  const claimedP3 = claimQueueItemForDispatch(p3.id, "tok_p3_ok");
+  assert.equal(claimedP3?.id, p3.id);
+  assert.equal(settleQueueItemClaim(p3.id, "tok_p3_ok", "sent")?.status, "sent");
+
+  // UI/client wiring guard
+  const client = fs.readFileSync(new URL("../src/cooperation/web_client_send.js", import.meta.url), "utf8");
+  assert.ok(client.includes("data-q-pause"), "queue UI renders per-item pause/resume button");
+  assert.ok(client.includes("paused_blocked"), "client handles server paused_blocked response");
 }
 
 console.log("queue_features.test.js passed");

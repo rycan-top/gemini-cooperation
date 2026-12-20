@@ -1434,7 +1434,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       [...collapsedQueueGroups].sort().join(","),
       openSig,
       waitSig,
-      items.map((x) => x.id + "|" + x.status + "|" + (x.sort_order ?? "") + "|" + (x.updated_at || "") + "|" + (x.image_count || 0) + "|" + (x.attachment_count || 0) + "|" + (x.session_key || "") + "|" + (x.content || "").length + "|" + (x.verify_cmd || "") + "|" + (x.max_retries ?? "") + "|" + (x.verify_status || "")).join(";"),
+      items.map((x) => x.id + "|" + x.status + "|" + (x.is_paused ? "P" : "") + "|" + (x.sort_order ?? "") + "|" + (x.updated_at || "") + "|" + (x.image_count || 0) + "|" + (x.attachment_count || 0) + "|" + (x.session_key || "") + "|" + (x.content || "").length + "|" + (x.verify_cmd || "") + "|" + (x.max_retries ?? "") + "|" + (x.verify_status || "")).join(";"),
     ].join("#");
     if (!forceRender && renderSig === _lastQueueRenderSig) {
       return;
@@ -1472,10 +1472,14 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       const doneItems = g.items.filter((x) => x.status === "done" || x.status === "sent");
       const pendingInGroup = activeItems.filter((x) => x.status === "pending").length;
       let pendingIdx = 0;
+      let pausedBarrierHit = false;
 
       const activeRowsHtml = activeItems.map((item) => {
         const st = item.status || "pending";
         const isPending = st === "pending";
+        const isPausedSelf = isPending && Boolean(item.is_paused);
+        const isBlockedByPause = isPending && !isPausedSelf && pausedBarrierHit;
+        if (isPausedSelf) pausedBarrierHit = true;
         const isEditable = st === "pending" || st === "failed";
         const isEditing = editingQueueItemId === item.id;
         if (isPending) pendingIdx += 1;
@@ -1528,10 +1532,11 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         const isStuckInProgress = st === "in_progress" && !isActivelySending && !String(item.id || "").startsWith("opt_");
         const isGateBlocked = item.verify_status === "blocked";
         const drainStForGroup = sessionDrainState.get(g.key);
-        const waitReasonHint = (isPending && pendingIdx === 1 && drainStForGroup?.waitReason) ? drainStForGroup.waitReason : "";
+        const waitReasonHint = (isPending && !isPausedSelf && !isBlockedByPause && pendingIdx === 1 && drainStForGroup?.waitReason) ? drainStForGroup.waitReason : "";
+        const pauseCls = isPausedSelf ? " is-paused" : (isBlockedByPause ? " is-pause-blocked" : "");
         return \`
-          <div class="queue-item \${esc(st)}" \${canDrag ? 'draggable="true" data-q-drag-id="' + esc(item.id) + '" data-q-drag-group="' + esc(g.key) + '"' : ''}>
-            <span class="queue-num" \${canDrag ? 'title="按住拖动可上下调整顺序"' : ''}>\${badgeNum}</span>
+          <div class="queue-item \${esc(st)}\${pauseCls}" \${canDrag ? 'draggable="true" data-q-drag-id="' + esc(item.id) + '" data-q-drag-group="' + esc(g.key) + '"' : ''}>
+            <span class="queue-num" \${canDrag ? 'title="按住拖动可上下调整顺序"' : ''}>\${isPausedSelf ? "⏸" : badgeNum}</span>
             <div class="queue-body">
               \${ctxBadgesHtml ? '<div class="card-meta" style="margin-bottom:3px;">' + ctxBadgesHtml + '</div>' : ''}
               <div class="queue-text clamp-2" data-q-expand="\${esc(item.id)}" \${isEditable ? 'data-q-dbl-edit="' + esc(item.id) + '" title="点击展开/收起，双击直接编辑"' : 'title="点击展开/收起全文"'}>\${esc(parsed.displayText || (item.has_image ? "[图片附件]" : ""))}</div>
@@ -1540,11 +1545,16 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
               \${isActivelySending ? '<div class="card-meta" style="color:var(--accent);margin-top:3px;">⏳ 正在发送到 Gemini…</div>' : ''}
               \${isStuckInProgress ? '<div class="card-meta" style="color:var(--warn,#b56700);margin-top:3px;">⚠ 不确定这条发出去没有（先暂停后面的，避免重复发）；没发出点「重发」，已发出点「已发出，继续」</div>' : ''}
               \${isGateBlocked ? '<div class="card-meta" style="color:var(--warn,#b56700);margin-top:3px;">⛔ 上一条的自动检查没通过，已暂停本会话后面的发送；核对报错后点「继续发送」</div>' : ''}
+              \${isPausedSelf ? '<div class="card-meta queue-pause-hint">⏸ 已暂停（本条及后续消息均暂不发送，取消暂停后恢复）</div>' : ''}
+              \${isBlockedByPause ? '<div class="card-meta queue-pause-hint muted">⏸ 前面有已暂停项，暂不发送</div>' : ''}
               \${waitReasonHint ? '<div class="card-meta" style="color:var(--warn,#b56700);margin-top:3px;">⏳ ' + esc(waitReasonHint) + '</div>' : ''}
               \${item.result_summary ? '<div class="queue-result">' + esc(item.result_summary) + '</div>' : ''}
             </div>
             <div class="queue-row-actions">
-              \${isPending ? '<button class="btn xs primary" type="button" data-q-send-now="' + esc(item.id) + '" title="立即发送此条消息到目标会话">立即发</button>' : ''}
+              \${isPending ? (isPausedSelf
+                ? '<button class="btn xs primary" type="button" data-q-pause="' + esc(item.id) + '" data-paused="1" title="取消暂停，恢复本条及后续消息发送">取消暂停</button>'
+                : '<button class="btn xs" type="button" data-q-pause="' + esc(item.id) + '" data-paused="0" title="暂停此条及后续消息发送">暂停</button>' + (!isBlockedByPause ? '<button class="btn xs primary" type="button" data-q-send-now="' + esc(item.id) + '" title="立即发送此条消息到目标会话">立即发</button>' : '')
+              ) : ''}
               \${isGateBlocked ? '<button class="btn xs primary" type="button" data-q-unblock-gate="' + esc(item.id) + '" title="核对报错后继续发送本会话后面的队列">继续发送</button>' : ''}
               \${isStuckInProgress ? '<button class="btn xs primary" type="button" data-q-requeue="' + esc(item.id) + '" title="确认未发出，重新放回待发队列立即发送">重发</button><button class="btn xs" type="button" data-q-toggle="' + esc(item.id) + '" title="确认已在 Gemini 发出，标为完成并继续发本会话后面的消息">已发出，继续</button>' : ''}
               <details class="more-menu" style="position:relative;">
@@ -2109,13 +2119,44 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         loadState();
       };
     });
+    container.querySelectorAll("[data-q-pause]").forEach((btn) => {
+      btn.onclick = async () => {
+        const qId = btn.dataset.qPause;
+        const item = items.find((x) => x.id === qId);
+        if (!item) return;
+        const nextPaused = !Boolean(item.is_paused);
+        btn.disabled = true;
+        try {
+          await api("/api/cooperation/queue/" + encodeURIComponent(item.id), {
+            method: "PATCH",
+            body: JSON.stringify({ is_paused: nextPaused, updated_by: "User" }),
+          });
+          toast(nextPaused ? "⏸ 已暂停此条及后续消息发送" : "▶ 已取消暂停，恢复队列发送");
+          await loadQueueOnly();
+          if (!nextPaused) {
+            if (!autoDrainEnabled) startAutoDrainLoop();
+            else autoDrainStep();
+          }
+        } catch (err) {
+          toast("更新暂停状态失败：" + (err?.message || err));
+          btn.disabled = false;
+        }
+      };
+    });
     container.querySelectorAll("[data-q-send-now]").forEach((btn) => {
       btn.onclick = async () => {
         const qId = btn.dataset.qSendNow;
         const item = items.find((x) => x.id === qId);
         if (!item) return;
-        btn.disabled = true;
         const sKey = item.session_key || "sess_default";
+        const sessionPending = items.filter((x) => x.status === "pending" && (x.session_key || "sess_default") === sKey);
+        const idxInSession = sessionPending.findIndex((x) => x.id === item.id);
+        const blockedByEarlierPause = idxInSession >= 0 && sessionPending.slice(0, idxInSession + 1).some((x) => x.is_paused);
+        if (item.is_paused || blockedByEarlierPause) {
+          toast(item.is_paused ? "该消息已暂停，请先取消暂停后再发送" : "前面有已暂停的消息，请先取消前面的暂停后再发送");
+          return;
+        }
+        btn.disabled = true;
         const isDefaultFallback = sKey === "sess_default";
         const meta = findConversationMetaForSession(sKey, item.session_title);
         const canSilent = !item.has_image && !detectLeadingMention(item.content || "");
@@ -2164,6 +2205,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         try {
           const patchBody = {
             status: "pending",
+            is_paused: false,
             updated_by: "User",
           };
           // Preserve original queue order when resuming a stuck in_progress item; append cleanly to tail when requeuing from 已完成.
@@ -2439,6 +2481,12 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         }
         if (!matching.length) continue;
         const target = matching[0];
+        if (target.is_paused) {
+          st.waitReason = "";
+          st.consecutiveIdle = 0;
+          st.crossIdleSince = 0;
+          continue;
+        }
         const meta = findConversationMetaForSession(sKey, target.session_title);
         if (isCrossSession) {
           // NEVER visibly yank Gemini.app away from Session A while the user is actively reading Gemini.app!
@@ -2742,6 +2790,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         body: JSON.stringify({ ...payload, skip_paste: true }),
       });
       item = prep.item || null;
+      if (prep.paused_blocked) {
+        return { ok: true, item, paused_blocked: true, paused_self: Boolean(prep.paused_self), copied: false, pasted: false, hint: prep.hint || "该消息或前置消息已暂停" };
+      }
       if (prep.already_claimed) return { ok: true, item, already_claimed: true, copied: false, pasted: false };
       claimToken = prep.claim_token || "";
       textToSend = prep.text || "";

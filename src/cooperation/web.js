@@ -27,6 +27,7 @@ import {
   getDbDataVersion,
   getQueueItemById,
   getQueueItemImageFile,
+  getQueuePauseBlocker,
   getSetting,
   getSyncInfo,
   importBundle,
@@ -1051,6 +1052,24 @@ export async function handleCooperationRequest(req, res, pathname, url) {
         const existing = getQueueItemById(String(body.id));
         if (!existing) {
           sendJson(res, 404, { ok: false, error: "Queue item not found" });
+          return true;
+        }
+        const pauseBlocker = getQueuePauseBlocker(existing.id);
+        if (pauseBlocker) {
+          sendJson(res, 200, {
+            ok: true,
+            item: existing,
+            claimed: false,
+            paused_blocked: true,
+            paused_self: pauseBlocker.self,
+            blocker_id: pauseBlocker.blocker?.id || "",
+            copied: false,
+            pasted: false,
+            text: "",
+            hint: pauseBlocker.self
+              ? "该消息已暂停，请先取消暂停后再发送"
+              : "前面有已暂停的消息，本条及后续消息均已暂停发送，请先取消前面的暂停",
+          });
           return true;
         }
         // Atomic claim BEFORE handing out the text: a second HUD window /

@@ -1024,6 +1024,21 @@ export const COOPERATION_STYLE = `  :root {
     border-color: var(--danger-border);
     background: var(--danger-soft);
   }
+  .queue-item.is-paused {
+    border-style: dashed;
+    border-color: var(--warn, #b56700);
+    background: color-mix(in srgb, var(--warn, #b56700) 7%, var(--panel-solid));
+  }
+  .queue-item.is-pause-blocked {
+    opacity: 0.72;
+  }
+  .queue-pause-hint {
+    color: var(--warn, #b56700);
+    margin-top: 3px;
+  }
+  .queue-pause-hint.muted {
+    color: var(--muted);
+  }
   .queue-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
   .queue-result {
     font-size: var(--fs-xs);
