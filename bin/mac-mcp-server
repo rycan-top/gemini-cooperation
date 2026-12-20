@@ -4,12 +4,35 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-NODE_BIN="${MAC_MCP_NODE_BIN:-}"
-if [[ -z "$NODE_BIN" || ! -x "$NODE_BIN" ]]; then
-  NODE_BIN="$(command -v node || true)"
+is_node22_plus() {
+  local bin="$1"
+  [[ -n "$bin" && -x "$bin" ]] || return 1
+  local ver major
+  ver="$("$bin" -p 'process.versions.node' 2>/dev/null || true)"
+  major="${ver%%.*}"
+  [[ "$major" =~ ^[0-9]+$ ]] && [[ "$major" -ge 22 ]]
+}
+
+NODE_BIN=""
+if is_node22_plus "${MAC_MCP_NODE_BIN:-}"; then
+  NODE_BIN="${MAC_MCP_NODE_BIN}"
+else
+  candidates=()
+  if [[ -d "${HOME}/.nvm/versions/node" ]]; then
+    while IFS= read -r p; do candidates+=("$p"); done < <(ls -1d "${HOME}/.nvm/versions/node"/v2[2-9]*/bin/node 2>/dev/null | sort -Vr || true)
+  fi
+  candidates+=("/opt/homebrew/opt/node@22/bin/node" "/opt/homebrew/bin/node" "/usr/local/opt/node@22/bin/node" "/usr/local/bin/node")
+  command -v node >/dev/null 2>&1 && candidates+=("$(command -v node)")
+  for cand in "${candidates[@]}"; do
+    if is_node22_plus "$cand"; then
+      NODE_BIN="$cand"
+      break
+    fi
+  done
 fi
-if [[ -z "$NODE_BIN" || ! -x "$NODE_BIN" ]]; then
-  echo "Error: node binary not found. Set MAC_MCP_NODE_BIN or install Node.js." >&2
+
+if [[ -z "$NODE_BIN" ]]; then
+  echo "Error: Node.js >= 22 not found. Set MAC_MCP_NODE_BIN or install Node 22+." >&2
   exit 1
 fi
 
