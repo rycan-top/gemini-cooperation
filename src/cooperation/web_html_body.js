@@ -270,13 +270,24 @@ flowchart LR
       </div>
     </div>
 
+    <details class="settings-advanced-details mcp-fold" id="mcpGuideBanner">
+      <summary class="settings-advanced-summary">第一次接入？三步把这台 Mac 交给 AI 工具（已接入可收起）</summary>
+      <div class="settings-advanced-body" style="padding:10px 14px 12px;">
+        <div class="card-meta" style="line-height:1.7;">
+          ① <strong>开启</strong>：设置 → 可选功能 → 打开「启用 Mac MCP Server」；<br />
+          ② <strong>选域名</strong>：在本页「公网隧道与域名选择器」里选一个隧道（推荐 ngrok 固定域名，重启不变），状态条两个绿点即就绪；<br />
+          ③ <strong>发提示词</strong>：点设置里开关旁的「接入说明」，复制提示词发给你的 AI 工具（Gemini / Muse / agy 等）照着配；它来连接时，授权页填本机审批密码（在 <code>~/.gemini/mac-mcp-secrets.json</code> 里，固定不变，不要发给任何人）。
+        </div>
+      </div>
+    </details>
+
     <details class="settings-advanced-details mcp-fold" id="mcpFoldProfile">
       <summary class="settings-advanced-summary">模型能用的工具范围 <span id="toolProfileSummaryMeta" class="card-meta" style="margin-left:8px;font-weight:500;">coding · 工具数加载中</span></summary>
       <div class="settings-advanced-body" style="padding:4px 14px 8px;">
     <div class="settings-row">
       <div class="settings-row-info">
         <div class="settings-row-label">模型能用的工具范围</div>
-        <div class="settings-row-desc">三档：写代码 coding（20 个，默认精简省额度）/ 操作电脑 desktop（21 个）/ 全部 all（69 个）。一般不用手动选——模型会按任务类型自己切换，这里只是手动覆盖，显示的是当前实际档位。切换后 Gemini 若未刷新工具列表，开新会话或重连 MCP 即可。</div>
+        <div class="settings-row-desc">什么时候用：模型能看到多少工具，平时不用管，模型自己选；想临时限制或放开时才手动覆盖。三档：写代码 coding（20 个，默认精简省额度）/ 操作电脑 desktop（21 个）/ 全部 all（69 个）。一般不用手动选——模型会按任务类型自己切换，这里只是手动覆盖，显示的是当前实际档位。切换后 Gemini 若未刷新工具列表，开新会话或重连 MCP 即可。</div>
       </div>
       <div class="settings-row-actions">
         <div class="profile-dropdown" id="toolProfileDropdown">
@@ -297,6 +308,7 @@ flowchart LR
         <span id="mcpCatalogCountMeta" class="card-meta" style="margin-left:8px;font-weight:500;">加载中…</span>
       </summary>
       <div class="settings-advanced-body" style="padding:12px 14px 14px;">
+        <div class="card-meta" style="margin-bottom:8px;">什么时候用：想确认 AI 工具到底能调用哪些能力时翻一翻，日常不用打开。</div>
         <div id="mcpToolCatalogRoot"><div class="card-meta">正在读取已注册 MCP 工具分类…</div></div>
       </div>
     </details>
@@ -304,6 +316,7 @@ flowchart LR
     <details class="settings-advanced-details mcp-fold" id="mcpFoldTunnel">
       <summary class="settings-advanced-summary">公网隧道与域名选择器（ngrok / Cloudflare / Tailscale / 自定义）</summary>
       <div class="settings-advanced-body" style="padding:12px 14px 14px;">
+        <div class="card-meta" style="margin-bottom:8px;">什么时候用：第一次接入、或换域名时来这里选隧道；选好后状态条「公网隧道」变绿即可，之后不用再动。</div>
         <div id="tunnelSelectorRoot"><div class="card-meta">切换到 MCP 标签时自动检测隧道状态…</div></div>
       </div>
     </details>
@@ -311,6 +324,7 @@ flowchart LR
     <details class="settings-advanced-details mcp-fold" id="mcpFoldIdentity">
       <summary class="settings-advanced-summary">MCP 服务名称与标识（<span id="mcpServerNameBadge">mac-mcp-server</span>）</summary>
       <div class="settings-advanced-body" style="padding:12px 14px 14px;">
+        <div class="card-meta" style="margin-bottom:8px;">什么时候用：有多台电脑时给这台起个名字（如 ry-mac），在 AI 工具里一眼分清连的是哪台。</div>
         <div id="mcpIdentityRoot">
           <div style="display:flex; gap:6px; align-items:center;">
             <input id="mcpServerNameInput" type="text" maxlength="80" placeholder="mac-mcp-server" style="flex:1; min-width:0;" />
@@ -327,6 +341,7 @@ flowchart LR
     <details class="settings-advanced-details mcp-fold" id="mcpFoldPin">
       <summary class="settings-advanced-summary">首次写操作本地 PIN 授权（Gemination 安全门禁）</summary>
       <div class="settings-advanced-body" style="padding:12px 14px 14px;">
+        <div class="card-meta" style="margin-bottom:8px;">什么时候用：AI 第一次要改文件或跑命令时，会让你在本机输 PIN 确认，防误操作；这里可开关或重置 PIN。</div>
         <div id="pinGateSettingsRoot"><div class="card-meta">读取 PIN 门禁配置…</div></div>
       </div>
     </details>
@@ -334,6 +349,7 @@ flowchart LR
     <details class="settings-advanced-details mcp-fold" id="mcpFoldResearch">
       <summary class="settings-advanced-summary">让 Gemini 帮忙调研（省额度）</summary>
       <div class="settings-advanced-body" style="padding:12px 14px 14px;">
+        <div class="card-meta" style="margin-bottom:8px;">怎么触发：这里不用手动点。在 agy / Claude Code / Muse 里说一句「让 Gemini 调研 X」，它们会把查资料的活交给 Gemini 做，不耗它们的额度，结果自动回传到这里。</div>
         <div id="researchBridgeRoot"><div class="card-meta">读取调研状态…</div></div>
       </div>
     </details>
@@ -348,6 +364,7 @@ flowchart LR
         <span id="mcpToolsCountMeta" class="card-meta" style="white-space:nowrap;font-variant-numeric:tabular-nums;">近 5 分钟 · 0 条</span>
       </summary>
       <div class="settings-advanced-body" style="padding:10px 14px 12px;">
+        <div class="card-meta" style="margin-bottom:8px;">什么时候看：想知道 AI 刚刚在这台 Mac 上做了什么、是谁调用的，看这里的实时记录。</div>
         <div id="hudDrawerTools" class="mcp-tools-list"></div>
       </div>
     </details>
@@ -650,19 +667,11 @@ flowchart LR
         <div class="settings-row-desc">让 AI 工具（Gemini、Muse 等）能操作这台 Mac：读写文件、跑命令。开启后显示「MCP」标签页。</div>
       </div>
       <div class="settings-row-actions">
+        <button id="btnOpenMcpGuide" class="btn xs" type="button" title="把这台 Mac 接入 AI 工具的步骤，可一键复制提示词发给 AI 照着配">接入说明</button>
         <label class="hig-switch" aria-label="启用 Mac MCP Server 扩展">
           <input id="chkMcpFeatureEnabled" type="checkbox" />
           <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
         </label>
-      </div>
-    </div>
-    <div class="settings-row">
-      <div class="settings-row-info">
-        <div class="settings-row-label">接入说明与 AI 配置提示词</div>
-        <div class="settings-row-desc">把这台 Mac 接入 AI 工具的步骤，可一键复制提示词发给 AI 照着配。</div>
-      </div>
-      <div class="settings-row-actions">
-        <button id="btnOpenMcpGuide" class="btn xs" type="button">查看提示词</button>
       </div>
     </div>
   </div>
@@ -803,7 +812,7 @@ flowchart LR
     <div class="settings-row">
       <div class="settings-row-info">
         <div class="settings-row-label">首次启动引导弹窗预览</div>
-        <div class="settings-row-desc">查看或重新核对「概览」「辅助功能」「Gemini App 额度 A/B 双通道」「系统通知与合规使用提示」。</div>
+        <div class="settings-row-desc">查看或重新核对「概览」「辅助功能」「额度通道」「通知与合规」「接入 AI 工具」五步。</div>
       </div>
       <div class="settings-row-actions">
         <button id="btnReopenOnboarding" class="btn xs" type="button">预览引导弹窗</button>
@@ -934,13 +943,13 @@ flowchart LR
   </div>
 
   <div class="mcp-guide-notices">
-    <div class="mcp-guide-notice warn">
-      <div class="mcp-guide-notice-title">1. 本地使用限制：仅在「任务（Task）」模式中生效</div>
-      <div>在本地 Gemini 桌面端中，自定义 MCP 连接器<strong>仅在「任务」模式下</strong>才会调用本机文件读写、终端与桌面操控工具，普通「对话（Chat）」模式不会自动触发；建议配合工作区白名单（<code>MAC_MCP_ALLOWED_DIRS</code>）与首次写操作 6 位 PIN 门禁使用。</div>
-    </div>
     <div class="mcp-guide-notice">
-      <div class="mcp-guide-notice-title">2. 远程网络使用前置：需先配置公网 HTTPS 域名 / 隧道</div>
-      <div>若需通过网页版 <code>gemini.google.com</code> 或外部网络访问本机 MCP，<strong>必须先配置公网 HTTPS 域名</strong>（如 ngrok 固定域名、Cloudflare Tunnel 或 Tailscale Funnel）并以双端口 OAuth 模式启动（<code>:3847</code> 对外 MCP，<code>:3848</code> 本地协作界面物理隔离绝不暴露公网）。</div>
+      <div class="mcp-guide-notice-title">三步接入（和引导弹窗第 5 步一致）</div>
+      <div>① 打开本页开关开启 MCP；② 到「MCP」标签页选一个公网隧道域名（推荐 ngrok 固定域名），状态条两个绿点即就绪；③ 复制下方提示词发给你的 AI 工具照着配，它连接时在授权页填本机审批密码（<code>~/.gemini/mac-mcp-secrets.json</code> 里的 <code>approvalPassword</code>，不要发给任何人）。</div>
+    </div>
+    <div class="mcp-guide-notice warn">
+      <div class="mcp-guide-notice-title">注意：Gemini 桌面端要在「任务」模式里用</div>
+      <div>本地 Gemini 只有「任务」模式才会调用这台 Mac 的文件/命令工具，普通「对话」模式不会触发。AI 第一次改文件或跑命令要输本机 PIN 确认，不对劲可在「MCP」标签页点「急停」。</div>
     </div>
   </div>
 
@@ -958,7 +967,7 @@ flowchart LR
   <div class="onb-header">
     <div>
       <h3 id="onbDialogTitle" style="margin:0;">欢迎使用 Gemini Cooperation</h3>
-      <p class="onb-subtitle">4 步完成初始配置，了解权限、额度双通道与安全规范</p>
+      <p class="onb-subtitle">5 步完成初始配置，了解权限、额度双通道、接入 AI 工具与安全规范</p>
     </div>
     <button type="button" id="btnOnbSkipTop" class="btn xs">稍后配置</button>
   </div>
@@ -979,6 +988,10 @@ flowchart LR
     <button type="button" class="onb-step-pill" data-onb-step="4" role="tab">
       <span class="onb-step-num"><span>4</span></span>
       <span>通知与合规</span>
+    </button>
+    <button type="button" class="onb-step-pill" data-onb-step="5" role="tab">
+      <span class="onb-step-num"><span>5</span></span>
+      <span>接入 AI 工具</span>
     </button>
   </div>
 
@@ -1088,6 +1101,26 @@ flowchart LR
       <div class="onb-card-desc">
         本工具仅用于<strong>个人本地效率辅助</strong>（提示词队列、会话归档与额度观测）。请按正常人工节奏使用，<strong>切勿用于</strong>多账号批量刷量、无人值守高频并发抓取或将个人订阅账号二次转售/中转给第三方；所有本地数据仅保存在 <code>~/.gemini-cooperation/</code>，绝不上传第三方服务器。
       </div>
+    </div>
+  </div>
+
+  <!-- Step 5: Connect AI tools via Mac MCP (optional) -->
+  <div class="onb-panel" data-onb-panel="5">
+    <div class="onb-card">
+      <div class="onb-card-title">让 AI 工具操作这台 Mac（可选，不用可跳过）</div>
+      <div class="onb-card-desc">开启后，Gemini、Muse、agy 等 AI 工具能在这台 Mac 上读写文件、跑命令、改代码。只在本机用不需要这步；想让外面的 AI 工具连进来，按下面三步配。</div>
+    </div>
+    <div class="onb-card">
+      <div class="onb-card-title">三步接入</div>
+      <div class="onb-card-desc">
+        ① <strong>开启</strong>：设置 → 可选功能 → 打开「启用 Mac MCP Server」，顶部会出现「MCP」标签页；<br />
+        ② <strong>选域名</strong>：到「MCP」标签页的「公网隧道与域名选择器」选一个隧道（推荐 ngrok 固定域名，重启不变），顶部状态条两个绿点即就绪；<br />
+        ③ <strong>发提示词</strong>：点设置里开关旁的「接入说明」，复制提示词发给你的 AI 工具照着配。它来连接时会弹授权页，填本机审批密码即可（在 <code>~/.gemini/mac-mcp-secrets.json</code> 的 <code>approvalPassword</code>，固定不变，不要发给任何人）。
+      </div>
+    </div>
+    <div class="onb-card">
+      <div class="onb-card-title">安全提醒</div>
+      <div class="onb-card-desc">AI 第一次改文件或跑命令时要输本机 PIN 确认；「MCP」标签页能实时看到是谁调用了什么，不对劲可点「急停」。不用时在设置里关掉开关即可断开。</div>
     </div>
   </div>
 

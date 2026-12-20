@@ -775,7 +775,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
   }
 
   function setOnboardingStep(step) {
-    const MAX_ONB_STEP = 4;
+    const MAX_ONB_STEP = 5;
     onbCurrentStep = Math.max(1, Math.min(MAX_ONB_STEP, Number(step) || 1));
     document.querySelectorAll(".onb-step-pill").forEach((pill) => {
       const s = Number(pill.dataset.onbStep);
@@ -1129,6 +1129,44 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     if (n <= 40) return "warn";
     return "ok";
   }
+
+  // Reset labels arrive as text like "12月23日18:58" (no year); parse to the next occurrence.
+  function resetCountdownText(resetLabel, now = Date.now()) {
+    const s = String(resetLabel || "").trim();
+    if (!s) return "";
+    let target = null;
+    const m = s.match(/(\d{1,2})月(\d{1,2})日\s*(\d{1,2}):(\d{2})/);
+    if (m) {
+      const d = new Date(now);
+      target = new Date(d.getFullYear(), Number(m[1]) - 1, Number(m[2]), Number(m[3]), Number(m[4]));
+      if (target.getTime() <= now) target.setFullYear(target.getFullYear() + 1);
+    } else {
+      const t = Date.parse(s.split("/").join("-"));
+      if (Number.isFinite(t)) target = new Date(t);
+    }
+    if (!target) return "";
+    let mins = Math.max(0, Math.round((target.getTime() - now) / 60000));
+    if (mins <= 0) return "即将重置";
+    const days = Math.floor(mins / 1440); mins %= 1440;
+    const hours = Math.floor(mins / 60); const minutes = mins % 60;
+    if (days > 0) return "还剩 " + days + " 天 " + hours + " 小时";
+    if (hours > 0) return "还剩 " + hours + " 小时 " + minutes + " 分钟";
+    return "还剩 " + minutes + " 分钟";
+  }
+
+  function resetLineHtml(resetLabel) {
+    const cd = resetCountdownText(resetLabel);
+    return '<div class="card-meta" style="margin-top:2px;">重置时间：' + esc(resetLabel) +
+      (cd ? ' <span class="quota-reset-countdown" data-reset-label="' + esc(resetLabel) + '" style="font-variant-numeric:tabular-nums;">· ' + cd + '</span>' : '') + '</div>';
+  }
+
+  // Minute tick keeps countdowns fresh between quota refreshes.
+  setInterval(() => {
+    document.querySelectorAll(".quota-reset-countdown[data-reset-label]").forEach((el) => {
+      const cd = resetCountdownText(el.getAttribute("data-reset-label"));
+      if (cd) el.textContent = "· " + cd;
+    });
+  }, 60000);
 
   function renderQuotaPopover(data) {
     const pop = document.getElementById("quotaPopover");
@@ -1641,7 +1679,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
                 '<strong class="quota-pct-num ' + curTone + '">剩余 ' + curRem + '% <span class="card-meta" style="font-weight:500;">(已用 ' + curUsed + '%)</span></strong>' +
               '</div>' +
               renderBar(curRem) +
-              (gemApp.current_reset ? '<div class="card-meta" style="margin-top:2px;">重置时间：' + esc(gemApp.current_reset) + '</div>' : '') +
+              (gemApp.current_reset ? resetLineHtml(gemApp.current_reset) : '') +
             '</div>';
         }
         if (hasWk) {
@@ -1655,7 +1693,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
                 '<strong class="quota-pct-num ' + wkTone + '">剩余 ' + wkRem + '% <span class="card-meta" style="font-weight:500;">(已用 ' + wkUsed + '%)</span></strong>' +
               '</div>' +
               renderBar(wkRem) +
-              (gemApp.weekly_reset ? '<div class="card-meta" style="margin-top:2px;">重置时间：' + esc(gemApp.weekly_reset) + '</div>' : '') +
+              (gemApp.weekly_reset ? resetLineHtml(gemApp.weekly_reset) : '') +
             '</div>';
         }
         if (gemApp.ai_credits_remaining !== null && gemApp.ai_credits_remaining !== undefined) {

@@ -768,7 +768,7 @@
         '</div>' +
         '<button id="btnRefreshResearchBridge" class="btn xs" type="button">刷新</button>' +
       '</div>' +
-      '<div class="card-meta" style="margin-top:4px;">不用装浏览器扩展也能用：没装时自动改走 Gemini.app 排队执行，结论自动回传。装了扩展则可走网页版 Gemini。</div>' +
+      '<div class="card-meta" style="margin-top:4px;">不用装浏览器扩展也能用：没装时自动改走 Gemini.app 排队执行，结论自动回传。装了扩展则可走网页版 Gemini。触发方式：在 agy / Claude Code / Muse 里说「让 Gemini 调研 …」即可，这里只看进度和结论。</div>' +
       jobsHtml;
 
     const refBtn = document.getElementById("btnRefreshResearchBridge");
@@ -1339,6 +1339,16 @@
   }
 
   initMcpFoldSorting();
+  // MCP guide banner: remember collapsed state so it stops taking space once connected.
+  const mcpGuideBanner = document.getElementById("mcpGuideBanner");
+  if (mcpGuideBanner) {
+    try {
+      mcpGuideBanner.open = localStorage.getItem("cooperation_mcp_guide_collapsed") !== "1";
+      mcpGuideBanner.addEventListener("toggle", () => {
+        try { localStorage.setItem("cooperation_mcp_guide_collapsed", mcpGuideBanner.open ? "0" : "1"); } catch {}
+      });
+    } catch {}
+  }
 
   // Initial lightweight checks
   setTimeout(() => {
