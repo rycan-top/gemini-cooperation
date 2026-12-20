@@ -384,6 +384,7 @@ export function getAllSettings() {
     // Queue automation (Phase 4) defaults ON; explicit "0" disables.
     auto_repo_map: map.auto_repo_map !== "0",
     auto_handoff: map.auto_handoff !== "0",
+    auto_write_handoff: map.auto_write_handoff !== "0",
     auto_verify_gate: map.auto_verify_gate !== "0",
     queue_automation_enabled: map.queue_automation_enabled !== "0",
     verify_max_retries: Math.max(0, Math.min(10, Number(map.verify_max_retries ?? 3) || 0)),

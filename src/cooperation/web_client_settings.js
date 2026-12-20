@@ -1,6 +1,14 @@
 // Cooperation Panel client script part: sync, updates, quota, SSE (extracted from web_html.js, P1-2).
 // Concatenated verbatim inside a single <script> by web_html.js; order matters.
 export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTINGS =====
+  function refreshSyncStatusLine() {
+    const line = document.getElementById("syncStatusLine");
+    if (!line) return;
+    const live = document.getElementById("syncLiveAlert");
+    const cloud = document.getElementById("syncCloudLine");
+    const show = (live && live.style.display !== "none") || (cloud && cloud.style.display !== "none");
+    line.style.display = show ? "block" : "none";
+  }
   function updateLiveSyncUi(connected) {
     sseConnected = Boolean(connected);
     const pill = document.getElementById("btnSyncPill");
@@ -15,7 +23,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     if (dot) dot.classList.toggle("live", sseConnected);
     if (pillText) pillText.textContent = sseConnected ? "已连接" : "已断开 · 重连中";
     if (dlgDot) dlgDot.classList.toggle("live", sseConnected);
-    if (dlgVal) dlgVal.textContent = sseConnected ? "已连接（本机实时生效）" : "连接中断，正在重连…";
+    if (dlgVal) dlgVal.textContent = sseConnected ? "已连接（本机实时生效）" : "本地实时同步连接中断，正在重连…";
+    const liveAlert = document.getElementById("syncLiveAlert");
+    if (liveAlert) liveAlert.style.display = sseConnected ? "none" : "inline";
+    refreshSyncStatusLine();
     const mcpPill = document.getElementById("mcpTabLivePill");
     const mcpDot = document.getElementById("mcpTabLiveDot");
     const mcpText = document.getElementById("mcpTabLiveText");
@@ -122,8 +133,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
 
   // Queue automation toggles (Phase 4): default ON, stored server-side.
   const QUEUE_AUTO_TOGGLES = [
-    ["chkAutoRepoMap", "auto_repo_map", "自动 RepoMap"],
-    ["chkAutoHandoff", "auto_handoff", "自动 HANDOFF"],
+    ["chkAutoRepoMap", "auto_repo_map", "自动附带项目结构图"],
+    ["chkAutoHandoff", "auto_handoff", "自动附带交接进度"],
+    ["chkAutoWriteHandoff", "auto_write_handoff", "自动写交接进度"],
     ["chkAutoVerifyGate", "auto_verify_gate", "自动 Verify Gate"],
   ];
   function applyQueueAutomationSettingsUi(settings) {
@@ -136,6 +148,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       auto_enabled: settings.queue_automation_enabled !== false,
       auto_repo_map: settings.auto_repo_map !== false,
       auto_handoff: settings.auto_handoff !== false,
+      auto_write_handoff: settings.auto_write_handoff !== false,
       auto_verify_gate: settings.auto_verify_gate !== false,
       verify_max_retries: Number(settings.verify_max_retries ?? 3),
     };
@@ -314,6 +327,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     const menu = document.getElementById("toolProfileMenu");
     const cur = toolProfileOptions.find((o) => o.value === toolProfileCurrent) || toolProfileOptions[0];
     if (labelEl && cur) labelEl.textContent = cur.value + " · " + cur.tool_count + " 个工具";
+    const summaryMeta = document.getElementById("toolProfileSummaryMeta");
+    if (summaryMeta && cur) summaryMeta.textContent = cur.value + " · " + cur.tool_count + " 个工具（模型自选，点开可手动覆盖）";
     if (!menu) return;
     menu.innerHTML = toolProfileOptions.map((o) =>
       '<button type="button" role="option" aria-selected="' + (o.value === toolProfileCurrent) + '" class="profile-dropdown-item' +
@@ -1011,11 +1026,14 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
           cloudVal.textContent = "Git 仓库未配置 · 尚未推送";
         }
       }
+      const cloudLine = document.getElementById("syncCloudLine");
+      if (cloudLine) cloudLine.style.display = isGitMode ? "inline" : "none";
       document.getElementById("syncStatusText").textContent = isGitMode
         ? (info.exists
-            ? ("上次同步：" + new Date(info.last_modified).toLocaleString() + " · " + gitUrl)
-            : ("仓库：" + gitUrl + " · 展开「高级与数据维护」推送快照"))
-        : "展开下方「高级与数据维护」填入 GitHub / Gitee 仓库地址后推送";
+            ? ("上次推送：" + new Date(info.last_modified).toLocaleString())
+            : "尚未推送，展开「数据备份与导入」推送快照")
+        : "";
+      refreshSyncStatusLine();
     } catch (err) {
       const cloudVal = document.getElementById("syncCloudStatusVal");
       if (cloudVal) cloudVal.textContent = "状态检测失败";

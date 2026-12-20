@@ -799,7 +799,7 @@ export async function handleCooperationRequest(req, res, pathname, url) {
       if (body.auto_hot_update !== undefined) {
         setSetting("auto_hot_update", body.auto_hot_update ? "1" : "0");
       }
-      for (const key of ["auto_repo_map", "auto_handoff", "auto_verify_gate", "queue_automation_enabled"]) {
+      for (const key of ["auto_repo_map", "auto_handoff", "auto_write_handoff", "auto_verify_gate", "queue_automation_enabled"]) {
         if (body[key] !== undefined) setSetting(key, body[key] ? "1" : "0");
       }
       if (body.verify_max_retries !== undefined) {

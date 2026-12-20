@@ -623,6 +623,7 @@ export class OAuth21Provider {
       this._saveState();
       return null;
     }
-    return record;
+    const client = record.clientId ? this.state.clients[record.clientId] : null;
+    return { ...record, client_name: client?.client_name || null };
   }
 }

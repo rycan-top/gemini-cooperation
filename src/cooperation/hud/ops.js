@@ -416,7 +416,7 @@
             method: "POST",
             body: JSON.stringify({}),
           });
-          toast("已取消反向调研任务");
+          toast("已取消调研任务");
           await refreshResearchJobs();
         } catch (err) {
           toast("取消失败：" + (err?.message || ""));
@@ -459,7 +459,7 @@
     slot.innerHTML =
       '<div class="ops-research-strip">' +
         '<div class="ops-research-strip-head">' +
-          '<strong>反向调研任务（宿主 0 Token 等待中 · ' + active.length + ' 条）</strong>' +
+          '<strong>调研任务（宿主 0 Token 等待中 · ' + active.length + ' 条）</strong>' +
           '<span class="card-meta">' + (researchState?.web_bridge?.online ? '<span class="ink-dot ok"></span>Web 扩展在线' : '<span class="ink-dot accent"></span>Gemini.app 队列模式') + '</span>' +
         '</div>' +
         active.slice(0, 3).map((j) => (
@@ -486,7 +486,7 @@
     const root = document.getElementById("researchBridgeRoot");
     if (!root) return;
     if (!researchState) {
-      root.innerHTML = '<div class="card-meta">正在读取反向调研桥状态…</div>';
+      root.innerHTML = '<div class="card-meta">正在读取调研状态…</div>';
       return;
     }
 
@@ -513,7 +513,7 @@
             '</div>'
           )).join("") +
         '</div>'
-      : '<div class="card-meta" style="margin-top:6px;">暂无反向调研记录。Antigravity / Claude Code 可调用 MCP 工具 <code>start_gemini_research</code> 零 Token 外包任务。</div>';
+      : '<div class="card-meta" style="margin-top:6px;">暂无调研记录。Antigravity / Claude Code 可调用 MCP 工具 <code>start_gemini_research</code> 零 Token 外包任务。</div>';
 
     root.innerHTML =
       '<div class="ops-inline-row">' +

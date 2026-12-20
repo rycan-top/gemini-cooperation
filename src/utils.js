@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { appendAuditLog, emitToolEvent, emitWorkspaceChange, redactSecrets } from "./audit.js";
+import { currentCaller, callerLabel } from "./caller_context.js";
 import { expandTilde, homeDir, splitPathList } from "./platform.js";
 
 /**
@@ -210,7 +211,9 @@ export function withAudit(toolName, handler) {
   return async (args, extra) => {
     const start = Date.now();
     const eventId = `${start}-${Math.random().toString(36).slice(2, 7)}`;
-    emitToolEvent({ id: eventId, tool: toolName, args, status: "running", elapsed_ms: 0 });
+    const caller = currentCaller();
+    const callerName = callerLabel(caller);
+    emitToolEvent({ id: eventId, tool: toolName, args, status: "running", elapsed_ms: 0, caller: callerName, client_id: caller.clientId || null });
     try {
       const result = await handler(args, extra);
       const durationMs = Date.now() - start;
@@ -220,11 +223,15 @@ export function withAudit(toolName, handler) {
         args,
         ok,
         durationMs,
+        caller: callerName,
+        client_id: caller.clientId || null,
       });
       emitToolEvent({
         id: eventId,
         tool: toolName,
         args,
+        caller: callerName,
+        client_id: caller.clientId || null,
         status: ok ? "ok" : "error",
         elapsed_ms: durationMs,
         error: ok ? null : result?.content?.[0]?.text?.slice?.(0, 200) || null,
@@ -240,12 +247,16 @@ export function withAudit(toolName, handler) {
         args,
         ok: false,
         durationMs,
+        caller: callerName,
+        client_id: caller.clientId || null,
         error: err?.message || String(err),
       });
       emitToolEvent({
         id: eventId,
         tool: toolName,
         args,
+        caller: callerName,
+        client_id: caller.clientId || null,
         status: "error",
         elapsed_ms: durationMs,
         error: err?.message || String(err),

@@ -18,7 +18,8 @@ import { listTerminalSessions, readTerminalOutput, sendTerminalCommand } from ".
 import { getEffectiveWorkspaceDir } from "../../tools/workspace.js";
 import { assertPathAllowed, resolvePath } from "../../utils.js";
 import { readFileIfExists, readJsonBody, runGit, sendJson, sendMacNotification } from "./helpers.js";
-import { computeGitSnapshot, errorFingerprint } from "../queue_automation.js";
+import { computeGitSnapshot, errorFingerprint, appendHandoffProgress } from "../queue_automation.js";
+import { getSetting } from "../db_sync.js";
 
 function parsePlanCheckboxes(markdown) {
   const lines = String(markdown || "").split("\n");
@@ -304,6 +305,18 @@ export async function handleVerifyGateRoutes(req, res, pathname, url, ctx) {
               }
             }
           }
+          try {
+            if (getSetting("auto_write_handoff", "1") !== "0" && getSetting("queue_automation_enabled", "1") !== "0") {
+              const { stdout: statusOut } = await runGit(verifyCwd, ["status", "--porcelain"], 5000);
+              const changedFiles = statusOut.split("\n").map((l) => l.slice(3).trim()).filter(Boolean);
+              const item = queueItemId ? getQueueItemById(queueItemId) : null;
+              await appendHandoffProgress(verifyCwd, {
+                task: item?.content || verifyCmd,
+                changedFiles,
+                verifyResult: `通过（${verifyCmd}，${(elapsedMs / 1000).toFixed(1)}s）`,
+              });
+            }
+          } catch { /* handoff write must never break the gate */ }
           const run = upsertQueueRun(sKey, {
             retry_count: 0,
             gate_status: "passed",

@@ -1,4 +1,5 @@
 import { homeDir } from "./platform.js";
+import { runWithCaller } from "./caller_context.js";
 import "./env.js";
 import http from "node:http";
 import os from "node:os";
@@ -272,9 +273,10 @@ async function startHttp({ host, port, oauth, localPort = null }) {
     const authHeader = req.headers.authorization || "";
     const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
 
+    let oauthRecord = null;
     if (oauthProvider) {
       const staticOk = requiredStaticToken && bearer === requiredStaticToken;
-      const oauthRecord = staticOk ? { clientId: "static" } : oauthProvider.verifyAccessToken(bearer);
+      oauthRecord = staticOk ? { clientId: "static" } : oauthProvider.verifyAccessToken(bearer);
       if (!oauthRecord) {
         sendJson(
           res,
@@ -358,7 +360,10 @@ async function startHttp({ host, port, oauth, localPort = null }) {
       res.on("finish", writeTraceOnce);
 
       await server.connect(transport);
-      await transport.handleRequest(req, res, body);
+      const caller = oauthRecord
+        ? { clientId: oauthRecord.clientId || "oauth", clientName: oauthRecord.client_name || (oauthRecord.clientId === "static" ? "本地" : oauthRecord.clientId) }
+        : { clientId: "local", clientName: "本地" };
+      await runWithCaller(caller, () => transport.handleRequest(req, res, body));
     } catch (err) {
       traceError = err?.message || String(err);
       console.error("[mac-mcp-server] /mcp request error:", err?.stack || err?.message || err);

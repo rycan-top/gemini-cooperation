@@ -286,11 +286,11 @@ flowchart LR
     </div>
 
     <details class="settings-advanced-details mcp-fold" id="mcpFoldProfile">
-      <summary class="settings-advanced-summary">模型可见工具档位（Profile）</summary>
+      <summary class="settings-advanced-summary">模型能用的工具范围 <span id="toolProfileSummaryMeta" class="card-meta" style="margin-left:8px;font-weight:500;">coding · 工具数加载中</span></summary>
       <div class="settings-advanced-body" style="padding:4px 14px 8px;">
     <div class="settings-row">
       <div class="settings-row-info">
-        <div class="settings-row-label">模型可见工具档位（Profile）</div>
+        <div class="settings-row-label">模型能用的工具范围</div>
         <div class="settings-row-desc">三档：写代码 coding（30 个，默认）/ 操作电脑 desktop（21 个）/ 全部 all（67 个）。一般不用手动选——模型会按任务类型自己切换，这里只是手动覆盖，显示的是当前实际档位。切换后 Gemini 若未刷新工具列表，开新会话或重连 MCP 即可。</div>
       </div>
       <div class="settings-row-actions">
@@ -299,7 +299,7 @@ flowchart LR
             <span id="toolProfileBtnLabel">coding · 30 个工具</span>
             <span class="profile-dropdown-caret" aria-hidden="true">▾</span>
           </button>
-          <div id="toolProfileMenu" class="profile-dropdown-menu" role="listbox" aria-label="模型可见工具档位" hidden></div>
+          <div id="toolProfileMenu" class="profile-dropdown-menu" role="listbox" aria-label="模型能用的工具范围" hidden></div>
         </div>
       </div>
     </div>
@@ -347,9 +347,9 @@ flowchart LR
     </details>
 
     <details class="settings-advanced-details mcp-fold" id="mcpFoldResearch">
-      <summary class="settings-advanced-summary">反向调研 / 视觉子 Agent 桥（兼容 Gemini Web & Gemini.app）</summary>
+      <summary class="settings-advanced-summary">让 Gemini 帮忙调研（省额度）</summary>
       <div class="settings-advanced-body" style="padding:12px 14px 14px;">
-        <div id="researchBridgeRoot"><div class="card-meta">读取反向调研桥状态…</div></div>
+        <div id="researchBridgeRoot"><div class="card-meta">读取调研状态…</div></div>
       </div>
     </details>
 
@@ -587,17 +587,9 @@ flowchart LR
   </div>
   <div class="dialog-scroll-body">
 
-  <div class="status-banner">
-    <div class="status-card">
-      <div class="status-card-title"><span id="syncLiveDot" class="dot"></span>本地实时同步 (SSE)</div>
-      <div id="syncLiveStatusVal" class="status-card-val">检测中…</div>
-      <div class="status-card-sub">与 Gemini.app / MCP 工具的本机实时联动</div>
-    </div>
-    <div class="status-card">
-      <div class="status-card-title">跨设备快照 (GitHub / Gitee)</div>
-      <div id="syncCloudStatusVal" class="status-card-val">检测中…</div>
-      <div id="syncStatusText" class="status-card-sub">填写 GitHub 或 Gitee 仓库地址后可一键推送/拉取跨设备快照</div>
-    </div>
+  <div id="syncStatusLine" class="card-meta" style="display:none;padding:2px 4px 10px;">
+    <span id="syncLiveAlert" style="display:none;"><span id="syncLiveDot" class="dot"></span> <span id="syncLiveStatusVal">连接中断，正在重连…</span></span>
+    <span id="syncCloudLine" style="display:none;"><span id="syncCloudStatusVal"></span> · <span id="syncStatusText"></span></span>
   </div>
 
   <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;padding-right:4px;">
@@ -699,7 +691,7 @@ flowchart LR
     <div class="settings-row">
       <div class="settings-row-info">
         <div class="settings-row-label">自动附带项目结构图</div>
-        <div class="settings-row-desc">新会话首条、或切换工作区后的首条消息自动附带源码地图胶囊；同一会话不重复附带，Git HEAD 变化（地图过期）时才重新附带。胶囊在发送前可见、可点 × 移除。</div>
+        <div class="settings-row-desc">新会话第一条自动带上，帮 Gemini 快速看懂项目；发送前可点 × 移除。</div>
       </div>
       <div class="settings-row-actions">
         <label class="hig-switch" aria-label="自动附带项目结构图">
@@ -711,11 +703,23 @@ flowchart LR
     <div class="settings-row">
       <div class="settings-row-info">
         <div class="settings-row-label">自动附带交接进度</div>
-        <div class="settings-row-desc">工作区有 HANDOFF.md 且本会话还没附带过当前内容时，新会话首条自动附带摘要；没有或已附带过则不附带。</div>
+        <div class="settings-row-desc">有交接文件时新会话自动带上，接着上次继续。</div>
       </div>
       <div class="settings-row-actions">
         <label class="hig-switch" aria-label="自动附带交接进度">
           <input id="chkAutoHandoff" type="checkbox" checked />
+          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+        </label>
+      </div>
+    </div>
+    <div class="settings-row">
+      <div class="settings-row-info">
+        <div class="settings-row-label">自动写交接进度</div>
+        <div class="settings-row-desc">任务完成且有代码改动时，自动把进度追加进交接文件，下次新会话接着做。</div>
+      </div>
+      <div class="settings-row-actions">
+        <label class="hig-switch" aria-label="自动写交接进度">
+          <input id="chkAutoWriteHandoff" type="checkbox" checked />
           <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
         </label>
       </div>
@@ -842,7 +846,7 @@ flowchart LR
   </div>
 
   <details class="settings-advanced-details" id="settingsAdvancedDetails">
-    <summary class="settings-advanced-summary">高级与数据维护（GitHub / Gitee 快照、JSON 备份、本地目录与历史导入）</summary>
+    <summary class="settings-advanced-summary">数据备份与导入（GitHub / Gitee 快照、JSON 备份、本地目录与历史导入）</summary>
     <div class="settings-advanced-body">
       <div class="settings-group-title">跨设备快照与备份（GitHub / Gitee）</div>
       <div class="settings-group">

@@ -533,3 +533,32 @@ export async function computeGitSnapshot(ws) {
     return "";
   }
 }
+
+// Auto-write handoff progress: append a timestamped section to HANDOFF.md
+// after a queue task completes with code changes. Never overwrites manual
+// content; no changes -> no write. Returns true when written.
+export function buildHandoffSection({ task = "", changedFiles = [], verifyResult = "", now = new Date() } = {}) {
+  const ts = now.toISOString().replace("T", " ").slice(0, 16);
+  const files = changedFiles.filter(Boolean).slice(0, 30);
+  return [
+    "",
+    `## 自动交接 · ${ts}`,
+    "",
+    `- 任务：${String(task || "(未记录)").replace(/\s+/g, " ").slice(0, 300)}`,
+    files.length ? `- 改动文件：${files.join("、")}` : "- 改动文件：(无)",
+    verifyResult ? `- 验证：${verifyResult}` : "- 验证：(未记录)",
+    "- 下一步：(待补充)",
+    "",
+  ].join("\n");
+}
+
+export async function appendHandoffProgress(workspaceDir, opts = {}) {
+  if (!workspaceDir || !opts.changedFiles?.length) return false;
+  const { default: fsp } = await import("node:fs/promises");
+  const { default: path } = await import("node:path");
+  const file = path.join(workspaceDir, "HANDOFF.md");
+  let existing = "";
+  try { existing = await fsp.readFile(file, "utf8"); } catch { existing = "# 交接进度\n"; }
+  await fsp.writeFile(file, existing.replace(/\s*$/, "\n") + buildHandoffSection(opts), "utf8");
+  return true;
+}
