@@ -1284,7 +1284,7 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
   const cliCap = isUltra ? 2000 : 1000;
   const drCap = isUltra ? 200 : (isFree ? 5 : 20);
   const drPeriod = isFree ? "month" : "day";
-  const colabCap = isUltra ? 400 : (isFree ? 0 : 100);
+  const colabCap = isUltra ? 400 : (isFree ? 0 : 200);
   const julesCap = isUltra ? 300 : (isFree ? 15 : 100);
   const julesConcurrency = isUltra ? 60 : (isFree ? 3 : 15);
   const storageCapGb = isUltra ? 30720 : (isFree ? 15 : 2048);
