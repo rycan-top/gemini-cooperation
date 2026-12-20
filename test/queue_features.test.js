@@ -17,6 +17,9 @@ const {
   getQueueItemById,
   listQueueItems,
   claimQueueItemForDispatch,
+  dedupeGhostConversations,
+  organizeConversation,
+  listConversations,
   reorderQueueItems,
   settleQueueItemClaim,
   updateQueueItem,
@@ -273,8 +276,36 @@ try {
   assert.ok(client.includes("append_to_tail: true"), "requeue/reassign appends cleanly to tail without Unix timestamp sort_order inflation");
   assert.ok(client.includes("sidebarTargetBusy"), "explicit session direct send checks cached sidebar busy state before switching");
   assert.ok(pasteSwift.includes("func axCopyStringWithStatus"), "directAX readback/clear verification distinguishes IPC timeout from genuinely empty composer");
-  assert.ok(pasteSwift.includes("AXUIElementSetMessagingTimeout(hit.el, 0.45)"), "sidebar AXPress restores 450ms timeout so SwiftUI chat switches do not time out at 60ms");
+  assert.ok(pasteSwift.includes("AXUIElementSetMessagingTimeout(el, 0.45)"), "sidebar AXPress restores 450ms timeout so SwiftUI chat switches do not time out at 60ms");
+  assert.ok(ax.includes('joined.contains("speak")'), "Gemini Speak to Window / Live voice button is recognized as idle, never misclassified as stop button");
   assert.ok(bridge.includes("AXUIElementSetMessagingTimeout(sendBtn, 0.45)"), "send_button AXPress restores 450ms timeout so submits never abort at 60ms");
+  assert.ok(ax.includes("isTargetStillInSidebar"), "deleteRemote exits immediately once target disappears from sidebar without burning 6s hunting for confirm dialog");
+  assert.ok(ax.includes("deadline: CFAbsoluteTime = CFAbsoluteTimeGetCurrent() + 1.2"), "waitForWindowMatch enforces a 1.2s wall-clock cap");
+  assert.ok(client.includes("onLateResult = null"), "callNativeDeleteConversation supports late remote delete confirmation");
+  const auditSrc = fs.readFileSync(new URL("../src/audit.js", import.meta.url), "utf8");
+  assert.ok(auditSrc.includes("readRecentDiskAuditEvents"), "getRecentToolEvents merges cross-process audit.jsonl entries (:3847 -> :3848)");
+}
+
+// --- Ghost conversation deduplication (empty conv_id merged into real conv_id; distinct real IDs kept) ---
+{
+  const real1 = organizeConversation({ title: "Muse 额度接入方案", gemini_conv_id: "c_muse_real_1", session_key: "sess_muse_1" });
+  organizeConversation({ title: "Muse 额度接入方案", session_key: "sess_muse_1", is_starred: true, tags: ["vip"] });
+  // Ensure even if a legacy ghost row already exists in SQLite alongside a real conv_id row, dedupeGhostConversations merges it cleanly
+  const real2a = organizeConversation({ title: "Same Title Chat", gemini_conv_id: "c_same_a" });
+  const real2b = organizeConversation({ title: "Same Title Chat", gemini_conv_id: "c_same_b" });
+  // Simulate a legacy ghost row (created before sidebar-title cleaning with a different temp session_key)
+  const ghost = organizeConversation({ title: "Temp Ghost", session_key: "sess_legacy_ghost", summary: "ghost note" });
+  organizeConversation({ id: ghost.id, title: "Muse 额度接入方案", session_key: "sess_muse_1" });
+  const res = dedupeGhostConversations();
+  assert.ok(res.merged >= 1, "ghost duplicate merged into real conv_id row");
+  const allConvs = listConversations({ limit: 50 });
+  const museRows = allConvs.filter((c) => c.title === "Muse 额度接入方案");
+  assert.equal(museRows.length, 1, "only 1 Muse 额度接入方案 remains after dedupe");
+  assert.equal(museRows[0].gemini_conv_id, real1.gemini_conv_id);
+  assert.equal(museRows[0].summary, "ghost note", "ghost metadata preserved on real row");
+  const sameRows = allConvs.filter((c) => c.title === "Same Title Chat");
+  assert.equal(sameRows.length, 2, "two distinct real gemini_conv_ids are never merged");
+  assert.ok(sameRows.some((c) => c.id === real2a.id) && sameRows.some((c) => c.id === real2b.id));
 }
 
 // --- Pending item session reassignment & sort_order stability ---

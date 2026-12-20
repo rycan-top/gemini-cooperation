@@ -27,8 +27,8 @@ export const DEFAULT_VERIFY_MAX_RETRIES = 3;
 export function autoSettingsFromMap(map = {}) {
   return {
     auto_enabled: map.queue_automation_enabled !== "0",
-    auto_repo_map: map.auto_repo_map !== "0",
-    auto_handoff: map.auto_handoff !== "0",
+    auto_repo_map: map.auto_repo_map === "1",
+    auto_handoff: map.auto_handoff === "1",
     auto_verify_gate: map.auto_verify_gate !== "0",
     verify_max_retries: Math.max(0, Math.min(10, Number(map.verify_max_retries ?? DEFAULT_VERIFY_MAX_RETRIES) || 0)),
   };
@@ -525,40 +525,110 @@ export async function computeGitSnapshot(ws) {
     const opts = { timeout: 8000, maxBuffer: 16 * 1024 * 1024 };
     const [status, diff, staged] = await Promise.all([
       execFileAsync(git, ["-C", ws, "status", "--porcelain"], opts),
-      execFileAsync(git, ["-C", ws, "diff"], opts).catch(() => ({ stdout: "" })),
-      execFileAsync(git, ["-C", ws, "diff", "--cached"], opts).catch(() => ({ stdout: "" })),
+      execFileAsync(git, ["-C", ws, "diff", "--", ".", ":(exclude)HANDOFF.md"], opts).catch(() => ({ stdout: "" })),
+      execFileAsync(git, ["-C", ws, "diff", "--cached", "--", ".", ":(exclude)HANDOFF.md"], opts).catch(() => ({ stdout: "" })),
     ]);
-    return hashText([status.stdout, diff.stdout, staged.stdout].join("\n--\n"));
+    const filteredStatus = status.stdout
+      .split("\n")
+      .filter((line) => {
+        const p = line.slice(3).trim().replace(/^"|"$/g, "");
+        return p && p !== "HANDOFF.md" && !p.endsWith(" -> HANDOFF.md");
+      })
+      .join("\n");
+    return hashText([filteredStatus, diff.stdout, staged.stdout].join("\n--\n"));
   } catch {
     return "";
   }
 }
 
-// Auto-write handoff progress: append a timestamped section to HANDOFF.md
-// after a queue task completes with code changes. Never overwrites manual
-// content; no changes -> no write. Returns true when written.
-export function buildHandoffSection({ task = "", changedFiles = [], verifyResult = "", now = new Date() } = {}) {
+export const AUTO_HANDOFF_START = "<!-- COOPERATION_AUTO_HANDOFF_START -->";
+export const AUTO_HANDOFF_END = "<!-- COOPERATION_AUTO_HANDOFF_END -->";
+export const AUTO_HANDOFF_MAX_ENTRIES = 5;
+
+function filterNonHandoffFiles(changedFiles = []) {
+  return (Array.isArray(changedFiles) ? changedFiles : [])
+    .map((f) => String(f || "").trim().replace(/^"|"$/g, ""))
+    .filter((f) => f && f !== "HANDOFF.md" && !f.endsWith(" -> HANDOFF.md"));
+}
+
+// Auto-write handoff progress: maintain a bounded rolling window (default 5 entries)
+// inside fenced markers at the bottom of HANDOFF.md. Never overwrites manual content;
+// no real code changes -> no write. Returns true when written.
+export function buildHandoffSection({ task = "", sessionTitle = "", branch = "", changedFiles = [], verifyResult = "", now = new Date() } = {}) {
   const ts = now.toISOString().replace("T", " ").slice(0, 16);
-  const files = changedFiles.filter(Boolean).slice(0, 30);
+  const files = filterNonHandoffFiles(changedFiles).slice(0, 30);
+  const headerSuffix = [ts, sessionTitle ? String(sessionTitle).trim().slice(0, 48) : "", branch ? `branch:${branch}` : ""]
+    .filter(Boolean)
+    .join(" · ");
   return [
-    "",
-    `## 自动交接 · ${ts}`,
-    "",
-    `- 任务：${String(task || "(未记录)").replace(/\s+/g, " ").slice(0, 300)}`,
+    `### ${headerSuffix}`,
+    `- 任务：${String(task || "(未记录)").replace(/\s+/g, " ").trim().slice(0, 240)}`,
     files.length ? `- 改动文件：${files.join("、")}` : "- 改动文件：(无)",
     verifyResult ? `- 验证：${verifyResult}` : "- 验证：(未记录)",
-    "- 下一步：(待补充)",
-    "",
   ].join("\n");
 }
 
+function parseAutoHandoffEntries(blockBody) {
+  const normalized = String(blockBody || "").replace(/\r\n/g, "\n").trim();
+  if (!normalized) return [];
+  const parts = normalized.split(/(?=^###\s+)/m).map((s) => s.trim()).filter((s) => s.startsWith("### "));
+  return parts;
+}
+
+function entryDedupeFingerprint(entry) {
+  // Strip timestamp line prefix (`### YYYY-MM-DD HH:MM`) so identical consecutive records dedupe cleanly.
+  return String(entry || "")
+    .replace(/^###\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/, "### <ts>")
+    .trim();
+}
+
 export async function appendHandoffProgress(workspaceDir, opts = {}) {
-  if (!workspaceDir || !opts.changedFiles?.length) return false;
+  const files = filterNonHandoffFiles(opts.changedFiles);
+  if (!workspaceDir || !files.length) return false;
+  const maxEntries = Math.max(1, Math.min(20, Number(opts.maxEntries) || AUTO_HANDOFF_MAX_ENTRIES));
   const { default: fsp } = await import("node:fs/promises");
   const { default: path } = await import("node:path");
   const file = path.join(workspaceDir, "HANDOFF.md");
   let existing = "";
   try { existing = await fsp.readFile(file, "utf8"); } catch { existing = "# 交接进度\n"; }
-  await fsp.writeFile(file, existing.replace(/\s*$/, "\n") + buildHandoffSection(opts), "utf8");
+
+  const newEntry = buildHandoffSection({ ...opts, changedFiles: files });
+  const startIdx = existing.indexOf(AUTO_HANDOFF_START);
+  const endIdx = startIdx >= 0 ? existing.indexOf(AUTO_HANDOFF_END, startIdx + AUTO_HANDOFF_START.length) : -1;
+
+  let manualBefore = existing;
+  let manualAfter = "";
+  let prevEntries = [];
+  if (startIdx >= 0 && endIdx > startIdx) {
+    manualBefore = existing.slice(0, startIdx);
+    manualAfter = existing.slice(endIdx + AUTO_HANDOFF_END.length);
+    const inner = existing.slice(startIdx + AUTO_HANDOFF_START.length, endIdx);
+    prevEntries = parseAutoHandoffEntries(inner);
+  }
+
+  // Dedupe consecutive identical record (ignoring timestamp)
+  if (prevEntries.length && entryDedupeFingerprint(prevEntries[0]) === entryDedupeFingerprint(newEntry)) {
+    return false;
+  }
+
+  const nextEntries = [newEntry, ...prevEntries].slice(0, maxEntries);
+  const fencedBlock = [
+    AUTO_HANDOFF_START,
+    `## 自动进度记录（滚动保留最近 ${maxEntries} 条）`,
+    "",
+    nextEntries.join("\n\n"),
+    AUTO_HANDOFF_END,
+  ].join("\n");
+
+  const beforeTrimmed = manualBefore.replace(/\s*$/, "");
+  const afterTrimmed = manualAfter.replace(/^\s*/, "");
+  const finalContent = [
+    beforeTrimmed || "# 交接进度",
+    "",
+    fencedBlock,
+    afterTrimmed ? `\n${afterTrimmed}` : "",
+  ].join("\n").replace(/\n{3,}/g, "\n\n").replace(/\s*$/, "\n");
+
+  await fsp.writeFile(file, finalContent, "utf8");
   return true;
 }

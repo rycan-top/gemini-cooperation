@@ -125,23 +125,24 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       + " · " + (tiers[0] ?? 20) + "% / " + (tiers[1] ?? 10) + "% 两档";
   }
 
-  // Queue automation toggles (Phase 4): default ON, stored server-side.
+  // Queue automation toggles (Phase 4): auto_repo_map / auto_handoff default OFF
+  // (model fetches them via MCP on demand without polluting Q&A); write-handoff & verify default ON.
   const QUEUE_AUTO_TOGGLES = [
-    ["chkAutoRepoMap", "auto_repo_map", "自动附带项目结构图"],
-    ["chkAutoHandoff", "auto_handoff", "自动附带交接进度"],
-    ["chkAutoWriteHandoff", "auto_write_handoff", "自动写交接进度"],
-    ["chkAutoVerifyGate", "auto_verify_gate", "答完自动检查改动"],
+    ["chkAutoRepoMap", "auto_repo_map", "自动附带项目结构图", false],
+    ["chkAutoHandoff", "auto_handoff", "自动附带交接进度", false],
+    ["chkAutoWriteHandoff", "auto_write_handoff", "自动写交接进度", true],
+    ["chkAutoVerifyGate", "auto_verify_gate", "答完自动检查改动", true],
   ];
   function applyQueueAutomationSettingsUi(settings) {
     if (!settings) return;
-    for (const [id, key] of QUEUE_AUTO_TOGGLES) {
+    for (const [id, key, , defaultOn] of QUEUE_AUTO_TOGGLES) {
       const chk = document.getElementById(id);
-      if (chk) chk.checked = settings[key] !== false;
+      if (chk) chk.checked = defaultOn ? settings[key] !== false : settings[key] === true;
     }
     window.__QUEUE_AUTOMATION_SETTINGS__ = {
       auto_enabled: settings.queue_automation_enabled !== false,
-      auto_repo_map: settings.auto_repo_map !== false,
-      auto_handoff: settings.auto_handoff !== false,
+      auto_repo_map: settings.auto_repo_map === true,
+      auto_handoff: settings.auto_handoff === true,
       auto_write_handoff: settings.auto_write_handoff !== false,
       auto_verify_gate: settings.auto_verify_gate !== false,
       verify_max_retries: Number(settings.verify_max_retries ?? 3),

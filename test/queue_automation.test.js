@@ -39,6 +39,8 @@ process.env.MAC_MCP_WORKSPACE_STATE_PATH = path.join(tmpRoot, "workspace.json");
 process.env.GEMINI_COOPERATION_LOG_DIR = path.join(tmpRoot, "logs");
 
 const {
+  AUTO_HANDOFF_END, AUTO_HANDOFF_MAX_ENTRIES, AUTO_HANDOFF_START,
+  appendHandoffProgress,
   decideAutoChips, hashText, inferVerifyCommand, isCodingTask,
   extractVerifyCommandFromText, extractVerifyCommandFromPlan,
   isShortConfirm, isChatMessage, contextEligible, shouldResendRepoMap,
@@ -232,11 +234,26 @@ async function reqJson(method, pathname, body = undefined) {
 }
 
 try {
-  // Settings default ON
+  // Settings defaults: auto RepoMap & HANDOFF prompt chips default OFF (model pulls via MCP on demand);
+  // silent Verify Gate defaults ON.
   let r = await reqJson("GET", "/api/cooperation/settings");
-  assert.equal(r.data.auto_repo_map, true, "auto RepoMap defaults on");
-  assert.equal(r.data.auto_handoff, true, "auto HANDOFF defaults on");
+  assert.equal(r.data.auto_repo_map, false, "auto RepoMap chip defaults off");
+  assert.equal(r.data.auto_handoff, false, "auto HANDOFF chip defaults off");
   assert.equal(r.data.auto_verify_gate, true, "auto Verify Gate defaults on");
+
+  // Default state: no auto chips injected into user Q&A, while Verify Gate still infers silently
+  r = await reqJson("POST", "/api/cooperation/queue/automation/prepare", {
+    session_key: "sess_auto_default", is_new_session: true,
+    text: "帮我实现队列自动化功能",
+  });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.data.chips, [], "default settings do not inject auto chips into Q&A");
+  assert.equal(r.data.verify.cmd, "npm run test:core", "PLAN.md command still inferred by default");
+
+  // Opt-in auto chips: enable both to verify full chip-attachment lifecycle
+  await reqJson("POST", "/api/cooperation/settings", {
+    auto_repo_map: true, auto_handoff: true,
+  });
 
   // New session first prepare: both chips + verify for coding task
   r = await reqJson("POST", "/api/cooperation/queue/automation/prepare", {
@@ -404,6 +421,69 @@ try {
   r = await reqJson("POST", "/api/cooperation/verify-gate/run", { session_key: "sess_fp_1", queue_item_id: r.data.item.id });
   assert.equal(r.data.action, "blocked", "same fingerprint early-breaks");
   assert.equal(r.data.early_break, "same_fingerprint");
+
+  // Rolling-window auto HANDOFF.md unit + HTTP tests
+  {
+    const hDir = path.join(tmpRoot, "handoff-rolling");
+    fs.mkdirSync(hDir, { recursive: true });
+    fs.writeFileSync(path.join(hDir, "HANDOFF.md"), "# 人工标题\n\n这里是人工写的核心架构说明。\n");
+
+    // Writing only HANDOFF.md itself is ignored
+    assert.equal(await appendHandoffProgress(hDir, { task: "noop", changedFiles: ["HANDOFF.md"] }), false);
+
+    // 7 distinct updates -> rolling window keeps only the latest 5, manual content intact
+    for (let i = 1; i <= 7; i += 1) {
+      const ok = await appendHandoffProgress(hDir, {
+        task: `任务 ${i}`,
+        sessionTitle: "测试会话",
+        branch: "main",
+        changedFiles: [`src/f${i}.js`],
+        verifyResult: `通过 #${i}`,
+        now: new Date(Date.UTC(2026, 11, 20, 10, i)),
+      });
+      assert.equal(ok, true);
+    }
+    // Consecutive identical update dedupes
+    assert.equal(
+      await appendHandoffProgress(hDir, {
+        task: "任务 7",
+        sessionTitle: "测试会话",
+        branch: "main",
+        changedFiles: ["src/f7.js"],
+        verifyResult: "通过 #7",
+        now: new Date(Date.UTC(2026, 11, 20, 10, 59)),
+      }),
+      false,
+      "consecutive identical entry deduped",
+    );
+    const md = fs.readFileSync(path.join(hDir, "HANDOFF.md"), "utf8");
+    assert.ok(md.includes("这里是人工写的核心架构说明。"), "manual HANDOFF content preserved");
+    assert.ok(md.includes(AUTO_HANDOFF_START) && md.includes(AUTO_HANDOFF_END), "fenced markers present");
+    const entryCount = (md.match(/^### /gm) || []).length;
+    assert.equal(entryCount, AUTO_HANDOFF_MAX_ENTRIES, "rolling window caps entries at 5");
+    assert.ok(md.includes("任务 7") && md.includes("任务 3"), "latest 5 entries kept");
+    assert.ok(!md.includes("任务 1") && !md.includes("任务 2"), "oldest entries rolled off");
+
+    // HTTP /api/cooperation/handoff/auto-record on git repo: clean -> skip; dirty -> write; unchanged -> skip; new change -> write
+    r = await reqJson("POST", "/api/cooperation/handoff/auto-record", { session_title: "闲聊", task: "你好" });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.written, false, "clean repo skips auto-record");
+    assert.equal(r.data.reason, "no_changes");
+
+    fs.writeFileSync(path.join(repoDir, "src", "app.js"), "export const a = 42;\n");
+    r = await reqJson("POST", "/api/cooperation/handoff/auto-record", { session_title: "开发会话", task: "更新 app.js" });
+    assert.equal(r.data.written, true, "dirty repo records progress");
+    r = await reqJson("POST", "/api/cooperation/handoff/auto-record", { session_title: "开发会话", task: "接着纯聊两句" });
+    assert.equal(r.data.written, false, "unchanged dirty repo skips duplicate write on chat turn");
+    assert.equal(r.data.reason, "unchanged_since_last_record");
+
+    await reqJson("POST", "/api/cooperation/settings", { auto_write_handoff: false });
+    fs.writeFileSync(path.join(repoDir, "src", "app.js"), "export const a = 99;\n");
+    r = await reqJson("POST", "/api/cooperation/handoff/auto-record", { session_title: "开发会话", task: "再改一次" });
+    assert.equal(r.data.written, false, "respects auto_write_handoff=false");
+    assert.equal(r.data.reason, "disabled");
+    await reqJson("POST", "/api/cooperation/settings", { auto_write_handoff: true });
+  }
 
   console.log("queue_automation: all assertions passed");
 } finally {

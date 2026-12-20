@@ -19,6 +19,29 @@ import { getEffectiveWorkspaceDir } from "../../tools/workspace.js";
 import { assertPathAllowed, resolvePath } from "../../utils.js";
 import { readFileIfExists, readJsonBody, runGit, sendJson, sendMacNotification } from "./helpers.js";
 import { computeGitSnapshot, errorFingerprint, appendHandoffProgress } from "../queue_automation.js";
+
+// Remember last auto-recorded git snapshot per workspace so pure chat turns
+// on an already-dirty repo never write duplicate HANDOFF.md entries.
+const lastAutoHandoffSnapshot = new Map();
+
+async function getGitChangedFilesAndBranch(cwd) {
+  let changedFiles = [];
+  let branch = "";
+  try {
+    const { stdout: statusOut } = await runGit(cwd, ["status", "--porcelain"], 5000);
+    changedFiles = statusOut
+      .split("\n")
+      .map((l) => l.slice(3).trim().replace(/^"|"$/g, ""))
+      .filter((f) => f && f !== "HANDOFF.md" && !f.endsWith(" -> HANDOFF.md"));
+  } catch {
+    return { changedFiles: [], branch: "" };
+  }
+  try {
+    const { stdout: bOut } = await runGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"], 3000);
+    branch = bOut.trim();
+  } catch { /* detached or empty repo */ }
+  return { changedFiles, branch };
+}
 import { getSetting } from "../db_sync.js";
 
 function parsePlanCheckboxes(markdown) {
@@ -150,6 +173,7 @@ export async function handleVerifyGateRoutes(req, res, pathname, url, ctx) {
   if (
     pathname === "/api/cooperation/verify-gate" ||
     pathname === "/api/cooperation/verify-gate/run" ||
+    pathname === "/api/cooperation/handoff/auto-record" ||
     pathname === "/api/cooperation/queue/import-plan" ||
     pathname === "/api/cooperation/control/estop" ||
     pathname === "/api/cooperation/control/resume" ||
@@ -161,6 +185,44 @@ export async function handleVerifyGateRoutes(req, res, pathname, url, ctx) {
     if (!ctx.verifyMutationAuth(req, res)) return true;
 
     try {
+      if (pathname === "/api/cooperation/handoff/auto-record" && req.method === "POST") {
+        if (getSetting("auto_write_handoff", "1") === "0" || getSetting("queue_automation_enabled", "1") === "0") {
+          sendJson(res, 200, { ok: true, written: false, reason: "disabled" });
+          return true;
+        }
+        const body = await readJsonBody(req);
+        let ws = String(body.workspace_dir || "").trim();
+        if (!ws) {
+          try { ws = getEffectiveWorkspaceDir(""); } catch { ws = ""; }
+        } else {
+          ws = resolvePath(ws);
+        }
+        if (!ws) {
+          sendJson(res, 200, { ok: true, written: false, reason: "no_workspace" });
+          return true;
+        }
+        assertPathAllowed(ws);
+        const { changedFiles, branch } = await getGitChangedFilesAndBranch(ws);
+        if (!changedFiles.length) {
+          sendJson(res, 200, { ok: true, written: false, reason: "no_changes" });
+          return true;
+        }
+        const snapshot = await computeGitSnapshot(ws);
+        if (snapshot && lastAutoHandoffSnapshot.get(ws) === snapshot) {
+          sendJson(res, 200, { ok: true, written: false, reason: "unchanged_since_last_record" });
+          return true;
+        }
+        const written = await appendHandoffProgress(ws, {
+          task: String(body.task || body.session_title || "本轮代码改动").trim(),
+          sessionTitle: String(body.session_title || "").trim(),
+          branch,
+          changedFiles,
+          verifyResult: String(body.verify_result || "本轮回复已完成（未绑定自动验证）").trim(),
+        });
+        if (snapshot) lastAutoHandoffSnapshot.set(ws, snapshot);
+        sendJson(res, 200, { ok: true, written, changed_count: changedFiles.length, branch });
+        return true;
+      }
       if (pathname === "/api/cooperation/verify-gate" && req.method === "PUT") {
         const body = await readJsonBody(req);
         const sKey = String(body.session_key || "sess_default").trim() || "sess_default";
@@ -306,17 +368,20 @@ export async function handleVerifyGateRoutes(req, res, pathname, url, ctx) {
             }
           }
           // Auto-write handoff progress (closed loop with auto-attach):
-          // only when this round actually changed code.
+          // only when this round actually changed code; uses rolling 5-entry block.
           try {
             if (getSetting("auto_write_handoff", "1") !== "0" && getSetting("queue_automation_enabled", "1") !== "0") {
-              const { stdout: statusOut } = await runGit(verifyCwd, ["status", "--porcelain"], 5000);
-              const changedFiles = statusOut.split("\n").map((l) => l.slice(3).trim()).filter(Boolean);
+              const { changedFiles, branch } = await getGitChangedFilesAndBranch(verifyCwd);
               const item = queueItemId ? getQueueItemById(queueItemId) : null;
               await appendHandoffProgress(verifyCwd, {
                 task: item?.content || verifyCmd,
+                sessionTitle: item?.session_title || "",
+                branch,
                 changedFiles,
                 verifyResult: `通过（${verifyCmd}，${(elapsedMs / 1000).toFixed(1)}s）`,
               });
+              const postSnap = await computeGitSnapshot(verifyCwd);
+              if (postSnap) lastAutoHandoffSnapshot.set(verifyCwd, postSnap);
             }
           } catch { /* handoff write must never break the gate */ }
           const run = upsertQueueRun(sKey, {

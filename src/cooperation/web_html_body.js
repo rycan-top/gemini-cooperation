@@ -712,11 +712,11 @@ flowchart LR
     <div class="settings-row">
       <div class="settings-row-info">
         <div class="settings-row-label">自动附带项目结构图</div>
-        <div class="settings-row-desc">新会话第一条自动带上，帮 Gemini 快速看懂项目；发送前可点 × 移除。</div>
+        <div class="settings-row-desc">默认关闭（推荐）：模型会按需通过 MCP 自主读取项目结构，不污染问答内容；仅在未接 MCP 时开启。</div>
       </div>
       <div class="settings-row-actions">
         <label class="hig-switch" aria-label="自动附带项目结构图">
-          <input id="chkAutoRepoMap" type="checkbox" checked />
+          <input id="chkAutoRepoMap" type="checkbox" />
           <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
         </label>
       </div>
@@ -724,11 +724,11 @@ flowchart LR
     <div class="settings-row">
       <div class="settings-row-info">
         <div class="settings-row-label">自动附带交接进度</div>
-        <div class="settings-row-desc">有交接文件时新会话自动带上，接着上次继续。</div>
+        <div class="settings-row-desc">默认关闭（推荐）：模型会按需通过 MCP 自主读取交接文件，不把大段文本塞进提问气泡。</div>
       </div>
       <div class="settings-row-actions">
         <label class="hig-switch" aria-label="自动附带交接进度">
-          <input id="chkAutoHandoff" type="checkbox" checked />
+          <input id="chkAutoHandoff" type="checkbox" />
           <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
         </label>
       </div>

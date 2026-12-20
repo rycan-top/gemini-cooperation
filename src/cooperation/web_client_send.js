@@ -597,7 +597,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     const k = sessionKey || "sess_default";
     let st = sessionDrainState.get(k);
     if (!st) {
-      st = { lastSentAt: 0, seenBusyAfterSend: false, consecutiveIdle: 0, nextCheckAt: 0, crossIdleSince: 0, mismatchCount: 0, targetBusyCount: 0, waitReason: "", deferredToastItemId: "" };
+      st = { lastSentAt: 0, lastSentContent: "", seenBusyAfterSend: false, consecutiveIdle: 0, nextCheckAt: 0, crossIdleSince: 0, mismatchCount: 0, targetBusyCount: 0, waitReason: "", deferredToastItemId: "" };
       sessionDrainState.set(k, st);
     }
     return st;
@@ -924,17 +924,29 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     });
   }
 
-  function callNativeDeleteConversation({ targetSessionKey = "", targetSessionTitle = "", targetConvId = "" } = {}) {
+  function callNativeDeleteConversation({ targetSessionKey = "", targetSessionTitle = "", targetConvId = "", onLateResult = null } = {}) {
     if (!window.webkit?.messageHandlers?.deleteGeminiConversation) {
       return Promise.resolve({ ok: false, deleted_remote: false, hint: "需要在原生协作浮窗中执行" });
     }
     return new Promise((resolve) => {
       const reqId = "del_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
+      let settled = false;
       const timer = setTimeout(() => {
-        nativeDeleteConvWaitersGlobal.delete(reqId);
-        resolve({ ok: false, deleted_remote: false, hint: "远程删除超时，请检查 Gemini.app 是否有弹窗待确认" });
-      }, 6000);
+        settled = true;
+        if (typeof onLateResult === "function") {
+          const lateExpire = setTimeout(() => { nativeDeleteConvWaitersGlobal.delete(reqId); }, 30000);
+          nativeDeleteConvWaitersGlobal.set(reqId, (lateRes) => {
+            clearTimeout(lateExpire);
+            try { onLateResult(lateRes); } catch {}
+          });
+        } else {
+          nativeDeleteConvWaitersGlobal.delete(reqId);
+        }
+        resolve({ ok: false, deleted_remote: false, timeout: true, hint: "远程删除超时，请检查 Gemini.app 是否有弹窗待确认" });
+      }, 14000);
       nativeDeleteConvWaitersGlobal.set(reqId, (res) => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
         resolve(res || { ok: false, deleted_remote: false });
       });
@@ -1061,7 +1073,33 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         is_focused: true,
       });
     }
+    const prevOpen = openGeminiSessions;
     openGeminiSessions = nextOpen;
+
+    // Detect busy -> idle transition on any visible Gemini session so normal
+    // non-Verify-Gate queue items & free-form coding turns auto-record progress
+    // into HANDOFF.md (change-aware rolling 5-entry block; 0 tokens, no-op if no git changes).
+    if (nativeRes?.reason !== "paste_in_flight" && nativeRes?.reason !== "timeout") {
+      for (const [k, cur] of nextOpen.entries()) {
+        const prev = prevOpen.get(k);
+        if (prev?.busy && !cur.busy && !cur.awaiting_approval) {
+          const hasPendingVerify = (state.queue || []).some(
+            (x) => x.status === "sent" && x.verify_cmd && x.verify_status === "pending" && (x.session_key || "sess_default") === k,
+          );
+          if (!hasPendingVerify) {
+            const st = sessionDrainState.get(k);
+            api("/api/cooperation/handoff/auto-record", {
+              method: "POST",
+              body: JSON.stringify({
+                session_key: k,
+                session_title: cur.session_title || "",
+                task: st?.lastSentContent || cur.session_title || "",
+              }),
+            }).catch(() => {});
+          }
+        }
+      }
+    }
 
     const prevKey = currentGeminiSession.key;
     const prevTitle = currentGeminiSession.title;
@@ -2082,6 +2120,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           if (res && res.pasted) {
             lastDispatchedSessionKey = sKey;
             st.lastSentAt = Date.now();
+            st.lastSentContent = String(item.content || "").trim().slice(0, 240);
             st.seenBusyAfterSend = false;
             st.consecutiveIdle = 0;
             st.nextCheckAt = 0;
@@ -2485,6 +2524,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         if (res && res.pasted) {
           lastDispatchedSessionKey = sKey;
           st.lastSentAt = Date.now();
+          st.lastSentContent = String(target.content || "").trim().slice(0, 240);
           st.lastSentItemId = target.id;
           st.seenBusyAfterSend = false;
           st.consecutiveIdle = 0;
@@ -2981,6 +3021,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         if (res && res.pasted) {
           lastDispatchedSessionKey = target.session_key;
           st.lastSentAt = Date.now();
+          st.lastSentContent = String(rawVal || "").trim().slice(0, 240);
           st.seenBusyAfterSend = false;
           st.consecutiveIdle = 0;
           if (canSilentBg && prevViewedKey && prevViewedKey !== target.session_key && prevViewedTitle && !["默认会话", "当前会话", "Gemini", "Google Gemini", "新会话", "新对话"].includes(prevViewedTitle)) {
@@ -3064,6 +3105,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       if (res && res.pasted && sentKey) {
         const st = getOrCreateDrainState(sentKey);
         st.lastSentAt = Date.now();
+        st.lastSentContent = String(rawVal || "").trim().slice(0, 240);
         st.seenBusyAfterSend = false;
         st.consecutiveIdle = 0;
         const sentTitle = res.session_title || currentGeminiSession.title || "默认会话";
