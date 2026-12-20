@@ -217,5 +217,5 @@ test("entitlement cards honestly distinguish real/estimated/manual vs static ref
   assert.equal(flow3.data_mode, "reference");
   assert.equal(flow3.pct, null);
 
-  fs.rmSync(tmpRoot, { recursive: true, force: true });
+  try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch {}
 });

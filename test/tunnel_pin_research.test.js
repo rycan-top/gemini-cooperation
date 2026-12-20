@@ -373,7 +373,7 @@ try {
     assert.equal(quotaAfterWeb.gemini_app.weekly_used_pct, 8);
     const gOne = quotaAfterWeb.entitlements.find((e) => e.key === "google_one_storage");
     assert.equal(gOne.badge, "🟢 网页自动同步");
-    assert.equal(gOne.trackable, false);
+    assert.equal(gOne.trackable, true);
     assert.equal(gOne.primary, "已用 320 GB / 2 TB");
   } finally {
     await new Promise((resolve) => server.close(resolve));
