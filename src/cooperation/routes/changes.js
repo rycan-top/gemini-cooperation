@@ -531,6 +531,7 @@ export async function handleChangesRoutes(req, res, pathname, url, ctx) {
           sendJson(res, 400, { ok: false, error: "commit message is required" });
           return true;
         }
+        const shouldPush = body.push !== false;
         if (Array.isArray(body.files) && body.files.length > 0) {
           await runGit(ws, ["add", "--", ...body.files.map((f) => String(f))]);
         } else {
@@ -538,7 +539,52 @@ export async function handleChangesRoutes(req, res, pathname, url, ctx) {
         }
         const { stdout } = await runGit(ws, ["commit", "-m", message]);
         emitWorkspaceChange({ tool: "git_commit", workspace: ws });
-        sendJson(res, 200, { ok: true, output: stdout.trim() });
+
+        let pushed = false;
+        let pushSkipped = false;
+        let pushOutput = "";
+        let pushError = "";
+        let pushMessage = "";
+
+        if (shouldPush) {
+          const remotesRaw = await runGit(ws, ["remote"]).then((r) => r.stdout.trim()).catch(() => "");
+          const remotes = remotesRaw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+          if (!remotes.length) {
+            pushSkipped = true;
+            pushMessage = "本地已提交（该仓库未配置远程仓库，已跳过推送）";
+          } else {
+            try {
+              const hasUpstream = await runGit(ws, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
+                .then(() => true)
+                .catch(() => false);
+              let pushRes;
+              if (hasUpstream) {
+                pushRes = await runGit(ws, ["push"], 35_000);
+              } else {
+                const branch = (await runGit(ws, ["rev-parse", "--abbrev-ref", "HEAD"])).stdout.trim();
+                const remoteName = remotes.includes("origin") ? "origin" : remotes[0];
+                pushRes = await runGit(ws, ["push", "-u", remoteName, branch], 35_000);
+              }
+              pushed = true;
+              pushOutput = String(pushRes.stdout || pushRes.stderr || "").trim();
+              emitWorkspaceChange({ tool: "git_push", workspace: ws });
+            } catch (err) {
+              const detail = String(err?.stderr || err?.stdout || err?.message || "推送失败").trim();
+              pushError = detail.split(/\r?\n/).slice(-3).join(" ").slice(0, 220);
+            }
+          }
+        }
+
+        sendJson(res, 200, {
+          ok: true,
+          committed: true,
+          pushed,
+          push_skipped: pushSkipped,
+          push_message: pushMessage,
+          push_output: pushOutput,
+          push_error: pushError,
+          output: stdout.trim(),
+        });
         return true;
       }
 

@@ -185,7 +185,7 @@ export function renderCooperationBody() {
       </div>
       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
         <button id="btnReviewDiffGemini" class="btn xs primary" type="button" title="把这次改动发给 Gemini，让它帮你检查有没有问题">让 AI 检查改动</button>
-        <button id="btnCommitChanges" class="btn xs ok" type="button" title="把改动保存成一个版本记录">提交代码</button>
+        <button id="btnCommitChanges" class="btn xs ok" type="button" title="把改动提交成一个版本并自动推送到远程仓库">提交并推送</button>
         <details class="more-menu" style="position:relative;">
           <summary class="btn xs" title="回滚、存档点与交给其他 AI">回滚 / 存档 ▾</summary>
           <div class="more-popover" style="top:calc(100% + 6px); bottom:auto; right:0; min-width:250px; padding:10px; gap:8px;">

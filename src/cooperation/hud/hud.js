@@ -1667,18 +1667,31 @@
       document.querySelector('.tab-btn[data-tab="queue"]')?.click();
     });
     document.getElementById("btnCommitChanges")?.addEventListener("click", async () => {
-      const msg = prompt("给这次提交写一句话说明（留空取消）：", "");
+      const btn = document.getElementById("btnCommitChanges");
+      const msg = prompt("给这次提交写一句话说明（提交后会自动推送，留空取消）：", "");
       if (!msg || !msg.trim()) return;
+      const origText = btn ? btn.textContent : "提交并推送";
+      if (btn) { btn.disabled = true; btn.textContent = "提交推送中…"; }
       try {
-        await api("/api/cooperation/changes/commit", {
+        const res = await api("/api/cooperation/changes/commit", {
           method: "POST",
-          body: JSON.stringify({ message: msg.trim() }),
+          body: JSON.stringify({ message: msg.trim(), push: true }),
         });
-        toast("代码已提交");
+        if (res?.pushed) {
+          toast("✓ 已提交并推送到远程仓库");
+        } else if (res?.push_skipped) {
+          toast(res.push_message || "本地已提交（未配置远程仓库，已跳过推送）");
+        } else if (res?.push_error) {
+          toast("本地已提交，但推送失败：" + res.push_error);
+        } else {
+          toast("代码已提交");
+        }
         refreshChangesTab();
         refreshWorkspaceBar();
       } catch (err) {
         toast("提交失败：" + err.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = origText; }
       }
     });
 
