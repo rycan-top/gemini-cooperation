@@ -1818,6 +1818,69 @@ button.mcp-layer-chip:focus-visible {
   border-style: dashed;
 }
 
+.quota-ent-card.is-reference {
+  border-style: dashed;
+  background: color-mix(in srgb, var(--panel) 84%, var(--panel-2));
+}
+
+.quota-benefits-compact {
+  margin-top: 10px;
+  padding: 11px 13px;
+  border-radius: var(--r-lg);
+  background: color-mix(in srgb, var(--panel) 84%, var(--panel-2));
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.quota-benefits-compact-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.quota-benefits-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.quota-benefit-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  text-decoration: none;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.3;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.quota-benefit-chip:hover {
+  border-color: var(--border-strong);
+  background: var(--panel-solid);
+}
+
+.quota-benefit-chip-name {
+  font-weight: 600;
+}
+
+.quota-benefit-chip-val {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.quota-benefit-chip.is-more {
+  border-style: dashed;
+  color: var(--accent);
+}
+
 .quota-exclusive-fold > summary::-webkit-details-marker {
   display: none;
 }

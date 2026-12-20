@@ -1126,7 +1126,7 @@ extension AppDelegate {
             return
         }
 
-        // Fast path: if Settings -> Usage is ALREADY open, read it without touching UI
+        // Fast zero-UI path: if Settings -> Usage is ALREADY open, read it silently without touching any UI!
         if let direct = readMuseUsageSnapshotFromWindow(win) {
             postMuseQuotaToServer(direct, accountId: accountId)
             logPaste("syncMuseAppQuota directHit used=\(direct["used_pct"] ?? "?") plan=\(direct["plan"] ?? "")")
@@ -1134,20 +1134,30 @@ extension AppDelegate {
             return
         }
 
-        // Never interrupt the user while they are actively using Muse.app in foreground during passive ticks
-        if silentOnly && museApp.isActive {
-            completion(["ok": false, "silent_skip": true, "hint": "Muse.app 正在前台使用，已跳过后台读取"])
+        // Strict silent mode: NEVER click Muse's menu bar or pop Muse out in the background!
+        // Muse's Settings is an in-window modal sheet; pressing it raises Muse's main window.
+        // Passive background ticks strictly wait for directHit so the user is NEVER interrupted.
+        if silentOnly {
+            completion(["ok": false, "silent_skip": true, "hint": "无感模式：后台仅静默监听，不弹出 Muse 窗口"])
             return
         }
 
-        // Open Muse -> 设置 via menu bar AXPress (zero focus steal!), read usage, then close Settings overlay cleanly
+        // Explicit user-triggered sync: record current window/focus state, read fast, and restore immediately
+        let prevFrontApp = NSWorkspace.shared.frontmostApplication
+        let wasMuseHidden = museApp.isHidden
+        let wasMuseMinimized = axBoolAttr(win, kAXMinimizedAttribute as String, defaultValue: false)
+        var wasCoopVisible = false
+        DispatchQueue.main.sync { [weak self] in
+            wasCoopVisible = self?.panel?.isVisible ?? false
+        }
+
         guard openMuseSettingsViaMenuBar(appEl) else {
             completion(["ok": false, "hint": "未能通过菜单栏打开 Muse.app 设置"])
             return
         }
         var found: [String: Any]? = nil
-        for _ in 0..<12 {
-            Thread.sleep(forTimeInterval: 0.12)
+        for _ in 0..<24 {
+            Thread.sleep(forTimeInterval: 0.045)
             if let snap = readMuseUsageSnapshotFromWindow(win) {
                 found = snap
                 break
@@ -1155,9 +1165,26 @@ extension AppDelegate {
         }
         closeMuseSettingsOverlay(win)
 
+        // Restore Muse hidden/minimized state and previous foreground app focus immediately
+        if wasMuseMinimized {
+            _ = AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
+        }
+        if wasMuseHidden {
+            _ = museApp.hide()
+        }
+        DispatchQueue.main.async { [weak self] in
+            if wasCoopVisible {
+                self?.showPanel()
+            } else if let prev = prevFrontApp,
+                      prev.bundleIdentifier != "com.meta.endo",
+                      prev.bundleIdentifier != Bundle.main.bundleIdentifier {
+                prev.activate(options: [])
+            }
+        }
+
         if let snap = found {
             postMuseQuotaToServer(snap, accountId: accountId)
-            logPaste("syncMuseAppQuota menuSyncOk used=\(snap["used_pct"] ?? "?") plan=\(snap["plan"] ?? "") reset=\(snap["reset_label"] ?? "")")
+            logPaste("syncMuseAppQuota manualSyncOk used=\(snap["used_pct"] ?? "?") plan=\(snap["plan"] ?? "") reset=\(snap["reset_label"] ?? "")")
             completion(snap)
         } else {
             completion(["ok": false, "hint": "已打开 Muse 设置但未读到使用情况数据，请确认 Muse 已登录"])
@@ -1166,7 +1193,8 @@ extension AppDelegate {
 
     func maybePassiveReadMuseQuota() {
         let now = Date().timeIntervalSince1970
-        if now - lastPassiveMuseQuotaTime < 180.0 { return }
+        // Pure read-only AX check (<5ms, zero clicks, zero popups): captures usage silently whenever user opens Muse Settings
+        if now - lastPassiveMuseQuotaTime < 10.0 { return }
         lastPassiveMuseQuotaTime = now
         syncMuseAppQuota(silentOnly: true) { _ in }
     }

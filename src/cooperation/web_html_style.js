@@ -1711,6 +1711,7 @@ export const COOPERATION_STYLE = `  :root {
     width: min(560px, 94vw);
     max-height: 90vh;
     overflow-y: auto;
+    margin: auto;
   }
   dialog h3 {
     font-family: var(--font-title);

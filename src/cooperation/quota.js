@@ -9,6 +9,16 @@ import { readGeminiAppUsageStats } from "./gemini_store.js";
 import { probeAntigravityNativeTelemetry } from "./agy_probe.js";
 import { getWebBridgeStatus } from "../research_bridge.js";
 import { normalizeQuotaAlertConfig } from "./quota_alerts.js";
+import {
+  clearAiStudioApiKey,
+  getCachedAiStudioProbe,
+  getCachedGcpBillingProbe,
+  probeAiStudioLive,
+  probeGcpBillingLive,
+  resetEntitlementTelemetryCaches,
+  resolveAiStudioApiKey,
+  saveAiStudioApiKey,
+} from "./entitlement_telemetry.js";
 
 const execFileAsync = promisify(execFile);
 const MANUAL_USAGE_SETTING_KEY = "pro_entitlement_usage_v1";
@@ -114,11 +124,22 @@ function readFleetSecretsSummary() {
     const v = Number(raw[k] ?? process.env[k] ?? def);
     return Number.isFinite(v) && v >= 0 ? v : def;
   };
+  const aiKey = resolveAiStudioApiKey(raw);
   return {
     deepseek_key_configured: Boolean(String(raw.DEEPSEEK_API_KEY || process.env.DEEPSEEK_API_KEY || "").trim()),
     deepseek_base_url: String(raw.DEEPSEEK_BASE_URL || process.env.DEEPSEEK_BASE_URL || "https://api.deepseek.com").trim(),
     paid_api_monthly_usd: num("PAID_API_MONTHLY_USD", 0),
     paid_api_external_used_usd: num("PAID_API_EXTERNAL_USED_USD", 0),
+    gemini_api_key_configured: Boolean(aiKey.apiKey),
+    gemini_api_key_bound: aiKey.source === "cooperation_vault" || aiKey.source === "secrets_env",
+    gemini_api_key_source: aiKey.source || "",
+    gemini_api_key_source_label: aiKey.source_label || "",
+    gemini_api_key_hint: aiKey.key_hint || "",
+    gemini_api_key_type: aiKey.key_type || "",
+    gcp_project_id: String(raw.GCP_PROJECT_ID || process.env.GCP_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT || "").trim(),
+    gcp_billing_account_id: String(raw.GCP_BILLING_ACCOUNT_ID || process.env.GCP_BILLING_ACCOUNT_ID || "").trim(),
+    ai_studio_monthly_usd: num("AI_STUDIO_MONTHLY_USD", 0),
+    ai_studio_used_usd: num("AI_STUDIO_USED_USD", 0),
   };
 }
 
@@ -295,6 +316,12 @@ export function updateFleetQuotaConfig({
   deepseek_api_key,
   deepseek_base_url,
   clear_deepseek_key = false,
+  gemini_api_key,
+  clear_gemini_api_key = false,
+  gcp_project_id,
+  gcp_billing_account_id,
+  ai_studio_monthly_usd,
+  ai_studio_used_usd,
   paid_api_monthly_usd,
   paid_api_external_used_usd,
   low_quota_notify_enabled,
@@ -306,6 +333,7 @@ export function updateFleetQuotaConfig({
   low_quota_hysteresis_pct,
 } = {}) {
   const patch = {};
+  let touchedAiStudioKey = false;
   if (clear_deepseek_key) {
     patch.DEEPSEEK_API_KEY = "";
     saveDeepSeekBalanceSnapshot(null);
@@ -314,6 +342,39 @@ export function updateFleetQuotaConfig({
   }
   if (typeof deepseek_base_url === "string" && deepseek_base_url.trim()) {
     patch.DEEPSEEK_BASE_URL = deepseek_base_url.trim().replace(/\/+$/, "");
+  }
+  if (clear_gemini_api_key) {
+    clearAiStudioApiKey();
+    patch.GEMINI_API_KEY = "";
+    patch.GOOGLE_API_KEY = "";
+    touchedAiStudioKey = true;
+  } else if (typeof gemini_api_key === "string" && gemini_api_key.trim()) {
+    saveAiStudioApiKey(gemini_api_key.trim());
+    touchedAiStudioKey = true;
+  }
+  if (typeof gcp_project_id === "string") {
+    patch.GCP_PROJECT_ID = gcp_project_id.trim();
+  }
+  if (typeof gcp_billing_account_id === "string") {
+    patch.GCP_BILLING_ACCOUNT_ID = gcp_billing_account_id.trim();
+  }
+  if (ai_studio_monthly_usd !== undefined) {
+    if (ai_studio_monthly_usd === "" || ai_studio_monthly_usd === null) {
+      patch.AI_STUDIO_MONTHLY_USD = "";
+    } else {
+      const n = Number(ai_studio_monthly_usd);
+      if (!Number.isFinite(n) || n < 0) throw new Error("AI Studio 月度预算必须为非负数字");
+      patch.AI_STUDIO_MONTHLY_USD = String(n);
+    }
+  }
+  if (ai_studio_used_usd !== undefined) {
+    if (ai_studio_used_usd === "" || ai_studio_used_usd === null) {
+      patch.AI_STUDIO_USED_USD = "";
+    } else {
+      const n = Number(ai_studio_used_usd);
+      if (!Number.isFinite(n) || n < 0) throw new Error("AI Studio 已用支出必须为非负数字");
+      patch.AI_STUDIO_USED_USD = String(n);
+    }
   }
   if (paid_api_monthly_usd !== undefined && paid_api_monthly_usd !== "") {
     const n = Number(paid_api_monthly_usd);
@@ -325,8 +386,8 @@ export function updateFleetQuotaConfig({
     if (!Number.isFinite(n) || n < 0) throw new Error("GCP 已用校准必须为非负数字");
     patch.PAID_API_EXTERNAL_USED_USD = String(n);
   }
-  if (Object.keys(patch).length > 0) {
-    saveFleetSecretsPatch(patch);
+  if (Object.keys(patch).length > 0 || touchedAiStudioKey) {
+    if (Object.keys(patch).length > 0) saveFleetSecretsPatch(patch);
     resetQuotaCache();
   }
 
@@ -375,10 +436,40 @@ export function updateFleetQuotaConfig({
   };
 }
 
-export async function syncGcpCreditsLive() {
+export async function refreshAiStudioStatusLive({ force = true, fetchImpl = fetch, baseUrl } = {}) {
+  const secretsMap = readFleetSecretsRawMap();
+  const probe = await probeAiStudioLive({ secretsMap, force, fetchImpl, ...(baseUrl ? { baseUrl } : {}) });
+  return {
+    ok: Boolean(probe.key_valid || probe.monitoring_synced),
+    ai_studio: probe,
+    message: !probe.configured
+      ? "未检测到 Gemini API Key，请先配置 Key"
+      : (probe.error
+          ? probe.error
+          : (probe.monitoring_synced
+              ? `AI Studio 已连通（今日 ${probe.requests_today ?? 0} 次请求 · 本月 ${probe.requests_month ?? 0} 次）`
+              : `AI Studio API Key 已连通（可用 ${probe.model_count ?? 0} 个模型；0 Token 探测）`)),
+  };
+}
+
+export async function syncGcpCreditsLive({ fetchImpl = fetch } = {}) {
+  const secretsMap = readFleetSecretsRawMap();
+  const billing = await probeGcpBillingLive({ secretsMap, force: true, fetchImpl });
+  if (billing.ok) {
+    // If Cloud Billing returned a budget cap and user hasn't set one manually, save it cleanly.
+    const summary = readFleetSecretsSummary();
+    if (billing.budget_limit_usd && billing.budget_limit_usd > 0 && !summary.paid_api_monthly_usd) {
+      saveFleetSecretsPatch({ PAID_API_MONTHLY_USD: String(billing.budget_limit_usd) });
+    }
+    resetQuotaCache();
+    // Preserve fresh billing probe right after cache reset
+    await probeGcpBillingLive({ secretsMap: readFleetSecretsRawMap(), force: true, fetchImpl }).catch(() => null);
+    return { ok: true, message: billing.message, gcp_billing: billing };
+  }
+
   const fleetCli = resolveFleetCliPath();
   if (!fleetCli) {
-    return { ok: false, message: "未找到本地 google-pool CLI（bin/fleet）" };
+    return { ok: false, message: billing.message || "未检测到 gcloud 登录；请点「设预算/校准」手动记录赠金余量", gcp_billing: billing };
   }
   const pythonBin = resolvePythonBin();
   try {
@@ -389,14 +480,15 @@ export async function syncGcpCreditsLive() {
     });
     resetQuotaCache();
     const out = String(stdout || stderr || "").trim();
-    return { ok: true, message: out || "已触发 GCP 赠金账单同步" };
+    return { ok: true, message: out || "已触发 GCP 赠金账单同步", gcp_billing: billing };
   } catch (err) {
     const detail = String(err?.stdout || err?.stderr || err?.message || "").trim();
     return {
       ok: false,
       message: detail
         ? detail.split(/\r?\n/).slice(-2).join(" ")
-        : "GCP 账单同步未成功（可点「设预算」手动设置美元总额）",
+        : (billing.message || "GCP 账单同步未成功（可点「设预算/校准」手动设置美元总额）"),
+      gcp_billing: billing,
     };
   }
 }
@@ -865,28 +957,100 @@ export function deleteQuotaAccount(accountId) {
   return { ok: true, deleted: true, active_account_id: store.active_account_id };
 }
 
-export function updateManualEntitlementUsage({ key, used, period = "month", account_id = "" }) {
+export function updateManualEntitlementUsage({
+  key,
+  used,
+  remaining = undefined,
+  cap = undefined,
+  clear = false,
+  period = "month",
+  account_id = "",
+}) {
   const cleanKey = String(key || "").trim();
   if (!cleanKey) throw new Error("entitlement key is required");
-  const numUsed = Math.max(0, Number(used) || 0);
   const clocks = computeResetClocks();
   const periodStamp = period === "day" ? clocks.dayPeriod : (period === "static" ? "static" : clocks.monthPeriod);
   const store = loadAccountsStore();
   const targetId = resolveTargetAccountId(store, account_id);
   const rec = ensureAccountRecord(store, targetId);
   if (!rec.manual_usage || typeof rec.manual_usage !== "object") rec.manual_usage = {};
-  rec.manual_usage[cleanKey] = { used: numUsed, period: periodStamp, updated_at: new Date().toISOString() };
+
+  if (clear) {
+    delete rec.manual_usage[cleanKey];
+    rec.updated_at = new Date().toISOString();
+    saveAccountsStore(store);
+    return { ok: true, cleared: true, account_id: targetId, key: cleanKey };
+  }
+
+  const parsedCap = cap !== undefined && cap !== null && cap !== "" && Number.isFinite(Number(cap)) && Number(cap) > 0
+    ? Math.round(Number(cap) * 100) / 100
+    : null;
+  const hasRemaining = remaining !== undefined && remaining !== null && remaining !== "" && Number.isFinite(Number(remaining));
+  let numUsed = Math.max(0, Math.round((Number(used) || 0) * 100) / 100);
+  let numRemaining = null;
+  if (hasRemaining) {
+    numRemaining = Math.max(0, Math.round(Number(remaining) * 100) / 100);
+    if (parsedCap !== null) {
+      numUsed = Math.max(0, Math.round((parsedCap - numRemaining) * 100) / 100);
+    } else if (used === undefined || used === null || used === "") {
+      numUsed = 0;
+    }
+  }
+
+  rec.manual_usage[cleanKey] = {
+    used: numUsed,
+    ...(numRemaining !== null ? { remaining: numRemaining } : {}),
+    ...(parsedCap !== null ? { cap: parsedCap } : {}),
+    period: periodStamp,
+    updated_at: new Date().toISOString(),
+  };
   rec.updated_at = new Date().toISOString();
   saveAccountsStore(store);
-  return { ok: true, account_id: targetId, key: cleanKey, used: numUsed, period: periodStamp };
+  return {
+    ok: true,
+    account_id: targetId,
+    key: cleanKey,
+    used: numUsed,
+    remaining: numRemaining,
+    cap: parsedCap,
+    period: periodStamp,
+  };
 }
 
-function getManualUsedForPeriod(manualMap, key, expectedPeriod) {
+function getManualRecordForPeriod(manualMap, key, expectedPeriod) {
   const rec = manualMap?.[key];
   if (!rec || typeof rec !== "object") return null;
   if (expectedPeriod !== "static" && rec.period !== expectedPeriod) return null;
-  const val = Number(rec.used);
-  return Number.isFinite(val) && val >= 0 ? val : null;
+  const usedVal = Number(rec.used);
+  const remVal = rec.remaining !== undefined && rec.remaining !== null ? Number(rec.remaining) : null;
+  const capVal = rec.cap !== undefined && rec.cap !== null ? Number(rec.cap) : null;
+  if (!Number.isFinite(usedVal) && !Number.isFinite(remVal)) return null;
+  return {
+    used: Number.isFinite(usedVal) && usedVal >= 0 ? usedVal : 0,
+    remaining: remVal !== null && Number.isFinite(remVal) && remVal >= 0 ? remVal : null,
+    cap: capVal !== null && Number.isFinite(capVal) && capVal > 0 ? capVal : null,
+    updated_at: String(rec.updated_at || ""),
+  };
+}
+
+function getManualUsedForPeriod(manualMap, key, expectedPeriod) {
+  const rec = getManualRecordForPeriod(manualMap, key, expectedPeriod);
+  return rec ? rec.used : null;
+}
+
+function formatShortCalibratedTime(iso) {
+  if (!iso) return "";
+  try {
+    return new Date(iso).toLocaleString("zh-CN", {
+      month: "numeric",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    });
+  } catch {
+    return "";
+  }
 }
 
 export function saveGeminiAppOfficialQuota({
@@ -1281,7 +1445,6 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
 
   // Tier-specific concrete caps for shared Google AI entitlements
   const flowCap = isUltra ? 25000 : (isFree ? 100 : 1000);
-  const cliCap = isUltra ? 2000 : 1000;
   const drCap = isUltra ? 200 : (isFree ? 5 : 20);
   const drPeriod = isFree ? "month" : "day";
   const colabCap = isUltra ? 400 : (isFree ? 0 : 200);
@@ -1289,6 +1452,8 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
   const julesConcurrency = isUltra ? 60 : (isFree ? 3 : 15);
   const storageCapGb = isUltra ? 30720 : (isFree ? 15 : 5120);
   const storageCapLabel = isUltra ? "30 TB" : (isFree ? "15 GB" : "5 TB");
+  const aiStudioDefaultCreditUsd = isUltra ? 100 : (isFree ? 0 : 10);
+  const benefitsMoreUrl = "https://one.google.com/benefits?g1_landing_page=2";
 
   // Gemini.app official dual-window quota (per-account) + local turn stats + A/B silent channel priority status
   const officialGem = activeRec?.gemini_app_official || null;
@@ -1362,6 +1527,10 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
     reset_text: clocks.dailyResetText,
   };
 
+  const secretsSummary = readFleetSecretsSummary();
+  const aiStudioProbe = getCachedAiStudioProbe();
+  const gcpBillingProbe = getCachedGcpBillingProbe();
+
   // Pull raw statuses for adjacent pools from fleet telemetry
   const rawFlow = rawPools.find((p) => p?.pool === "flow_credits");
   const rawColab = rawPools.find((p) => p?.pool === "colab_cu");
@@ -1376,222 +1545,400 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
     return rec && typeof rec === "object" ? rec : null;
   };
 
+  const fmtRemainingCap = (rem, cap, unit) => {
+    const r = Math.max(0, Math.round(Number(rem) * 100) / 100);
+    const c = Math.max(0, Math.round(Number(cap) * 100) / 100);
+    return `剩余 ${r.toLocaleString()} / ${c.toLocaleString()} ${unit}`;
+  };
+
+  // Flow / Whisk / Veo
   const flowWeb = webEnt("flow_credits");
-  const flowManualUsed = getManualUsedForPeriod(manualMap, "flow_credits", clocks.monthPeriod);
+  const flowManual = getManualRecordForPeriod(manualMap, "flow_credits", clocks.monthPeriod);
+  const flowEffCap = flowWeb?.cap || flowManual?.cap || flowCap;
   const flowLivePct =
     rawFlow?.pct !== null && rawFlow?.pct !== undefined && Number.isFinite(Number(rawFlow.pct))
       ? Number(rawFlow.pct)
       : (flowWeb?.pct ?? null);
-  const flowUsed = flowWeb?.used ?? flowManualUsed ?? 0;
-  const flowPct = flowLivePct !== null ? flowLivePct : Math.max(0, Math.round(((flowCap - flowUsed) / flowCap) * 1000) / 10);
+  const flowUsed = flowWeb?.used ?? flowManual?.used ?? null;
+  const flowRem = flowWeb?.remaining
+    ?? (flowManual?.remaining !== null && flowManual?.remaining !== undefined ? flowManual.remaining : (flowUsed !== null ? Math.max(0, flowEffCap - flowUsed) : null));
+  const flowPct = flowLivePct !== null
+    ? flowLivePct
+    : (flowRem !== null && flowEffCap > 0 ? Math.max(0, Math.min(100, Math.round((flowRem / flowEffCap) * 1000) / 10)) : null);
+  const flowMode = (flowWeb || rawFlow?.pct != null) ? "live" : (flowManual ? "manual" : "reference");
 
+  // Colab Compute Units
   const colabWeb = webEnt("colab_cu");
-  const colabManualUsed = getManualUsedForPeriod(manualMap, "colab_cu", clocks.monthPeriod);
+  const colabManual = getManualRecordForPeriod(manualMap, "colab_cu", clocks.monthPeriod);
+  const colabEffCap = colabWeb?.cap || colabManual?.cap || colabCap;
   const colabLivePct =
     rawColab?.pct !== null && rawColab?.pct !== undefined && Number.isFinite(Number(rawColab.pct))
       ? Number(rawColab.pct)
       : (colabWeb?.pct ?? null);
-  const colabUsed = colabWeb?.used ?? colabManualUsed ?? 0;
+  const colabUsed = colabWeb?.used ?? colabManual?.used ?? null;
+  const colabRem = colabWeb?.remaining
+    ?? (colabManual?.remaining !== null && colabManual?.remaining !== undefined ? colabManual.remaining : (colabUsed !== null && colabEffCap > 0 ? Math.max(0, colabEffCap - colabUsed) : null));
   const colabPct = colabLivePct !== null
     ? colabLivePct
-    : (colabCap > 0 ? Math.max(0, Math.round(((colabCap - colabUsed) / colabCap) * 1000) / 10) : null);
+    : (colabRem !== null && colabEffCap > 0 ? Math.max(0, Math.min(100, Math.round((colabRem / colabEffCap) * 1000) / 10)) : null);
+  const colabMode = (colabWeb || rawColab?.pct != null) ? "live" : (colabManual ? "manual" : "reference");
 
+  // Deep Research
   const drWeb = webEnt("deep_research");
-  const drUsed = drWeb?.used ?? getManualUsedForPeriod(manualMap, "deep_research", drPeriod === "month" ? clocks.monthPeriod : clocks.dayPeriod) ?? 0;
-  const drPct = drWeb?.pct ?? Math.max(0, Math.round(((drCap - drUsed) / drCap) * 1000) / 10);
+  const drManual = getManualRecordForPeriod(manualMap, "deep_research", drPeriod === "month" ? clocks.monthPeriod : clocks.dayPeriod);
+  const drEffCap = drWeb?.cap || drManual?.cap || drCap;
+  const drUsed = drWeb?.used ?? drManual?.used ?? null;
+  const drRem = drWeb?.remaining
+    ?? (drManual?.remaining !== null && drManual?.remaining !== undefined ? drManual.remaining : (drUsed !== null ? Math.max(0, drEffCap - drUsed) : null));
+  const drPct = drWeb?.pct ?? (drRem !== null && drEffCap > 0 ? Math.max(0, Math.min(100, Math.round((drRem / drEffCap) * 1000) / 10)) : null);
+  const drMode = drWeb ? "live" : (drManual ? "manual" : "reference");
 
-  const cliWeb = webEnt("gemini_cli");
-  const cliUsed = cliWeb?.used ?? getManualUsedForPeriod(manualMap, "gemini_cli", clocks.dayPeriod) ?? 0;
-  const cliPct = cliWeb?.pct ?? Math.max(0, Math.round(((cliCap - cliUsed) / cliCap) * 1000) / 10);
-
+  // Jules Agent
   const julesWeb = webEnt("jules_agent");
-  const julesUsed = julesWeb?.used ?? getManualUsedForPeriod(manualMap, "jules_agent", clocks.dayPeriod) ?? 0;
-  const julesPct = julesWeb?.pct ?? Math.max(0, Math.round(((julesCap - julesUsed) / julesCap) * 1000) / 10);
+  const julesManual = getManualRecordForPeriod(manualMap, "jules_agent", clocks.dayPeriod);
+  const julesEffCap = julesWeb?.cap || julesManual?.cap || julesCap;
+  const julesUsed = julesWeb?.used ?? julesManual?.used ?? null;
+  const julesRem = julesWeb?.remaining
+    ?? (julesManual?.remaining !== null && julesManual?.remaining !== undefined ? julesManual.remaining : (julesUsed !== null ? Math.max(0, julesEffCap - julesUsed) : null));
+  const julesPct = julesWeb?.pct !== undefined && julesWeb?.pct !== null
+    ? julesWeb.pct
+    : (julesRem !== null && julesEffCap > 0 ? Math.max(0, Math.min(100, Math.round((julesRem / julesEffCap) * 1000) / 10)) : null);
+  const julesMode = julesWeb ? "live" : (julesManual ? "manual" : "reference");
 
+  // Google One Storage
   const storageWeb = webEnt("google_one_storage");
-  const storageUsedGb = storageWeb?.used ?? getManualUsedForPeriod(manualMap, "google_one_storage", "static");
+  const storageManual = getManualRecordForPeriod(manualMap, "google_one_storage", "static");
+  const storageEffCap = storageWeb?.cap || storageManual?.cap || storageCapGb;
+  const storageUsedGb = storageWeb?.used ?? storageManual?.used ?? null;
+  const storageRemGb = storageWeb?.remaining
+    ?? (storageManual?.remaining !== null && storageManual?.remaining !== undefined ? storageManual.remaining : (storageUsedGb !== null ? Math.max(0, storageEffCap - storageUsedGb) : null));
   const storagePct = storageWeb?.pct !== null && storageWeb?.pct !== undefined
     ? storageWeb.pct
-    : (storageUsedGb !== null
-        ? Math.max(0, Math.round(((storageCapGb - storageUsedGb) / storageCapGb) * 1000) / 10)
+    : (storageRemGb !== null && storageEffCap > 0
+        ? Math.max(0, Math.min(100, Math.round((storageRemGb / storageEffCap) * 1000) / 10))
         : null);
+  const storageMode = storageWeb ? "live" : (storageManual ? "manual" : "reference");
 
-  // Common entitlements shared across plans (100% automatic telemetry; zero manual entry prompts)
+  // AI Studio + Monthly $10 Credit / GCP Billing (merged into one clear balance card; top-level gcp_credits kept for backward compatibility)
+  const gcpRaw = rawGcp || (Array.isArray(rawData?.pools) ? rawData.pools : []).find((p) => p?.pool === "paid_gemini_api") || null;
+  const gcpMeta = gcpRaw?.meta || {};
+  const gcpBudget = Number(gcpMeta.budget_usd || secretsSummary.paid_api_monthly_usd || gcpBillingProbe?.budget_limit_usd || 0);
+  const gcpExternalUsed = Number(gcpMeta.external_used_usd ?? secretsSummary.paid_api_external_used_usd ?? 0);
+  const gcpLocalUsed = Number(gcpMeta.local_used_usd || 0);
+  const gcpTotalUsed = Math.round((gcpExternalUsed + gcpLocalUsed) * 100) / 100;
+  const gcpRemUsd = gcpBudget > 0 ? Math.max(0, Math.round((gcpBudget - gcpTotalUsed) * 100) / 100) : null;
+  const gcpRemPct = gcpRaw?.pct !== null && gcpRaw?.pct !== undefined && Number.isFinite(Number(gcpRaw.pct))
+    ? Number(gcpRaw.pct)
+    : (gcpBudget > 0 ? Math.max(0, Math.min(100, Math.round(((gcpBudget - gcpTotalUsed) / gcpBudget) * 1000) / 10)) : null);
+  const gcpLiveSynced = Boolean(gcpMeta.gcp_synced || gcpBillingProbe?.ok);
+  const gcpCardPrimary = gcpRaw?.primary && gcpRaw.primary !== "待同步 GCP 账单"
+    ? String(gcpRaw.primary)
+    : (gcpBudget > 0
+        ? `剩余 $${gcpRemUsd.toFixed(2)} / $${gcpBudget.toFixed(gcpBudget % 1 ? 2 : 0)}${gcpTotalUsed > 0 ? `（已用 $${gcpTotalUsed.toFixed(2)}）` : ""}`
+        : (gcpBillingProbe?.ok
+            ? `结算账户已连通：${gcpBillingProbe.billing_account_name}`
+            : (aiStudioDefaultCreditUsd > 0 ? `套餐参考：$${aiStudioDefaultCreditUsd} 赠金 / 月` : "未校准赠金余量")));
+  const gcpCardBadge = gcpLiveSynced
+    ? (gcpBudget > 0 ? "🟢 结算账户已连 · 已设预算" : "🟢 结算账户已连")
+    : (gcpBudget > 0 ? "🔵 手动校准" : "⚪ 套餐参考 · 可校准");
+  const gcpCardDetail = gcpBillingProbe?.message
+    || String(gcpRaw?.detail || "官网 AI Studio 账单页可查精确余量；支持 gcloud 同步结算账户或点「校准」记录");
+
+  const aiStudioConfigured = Boolean(secretsSummary.gemini_api_key_configured || aiStudioProbe?.configured);
+  const aiStudioBudgetUsd = Number(secretsSummary.ai_studio_monthly_usd || gcpBudget || 0);
+  const aiStudioUsedUsd = Number(secretsSummary.ai_studio_monthly_usd > 0 ? secretsSummary.ai_studio_used_usd : (gcpBudget > 0 ? gcpTotalUsed : 0));
+  const aiStudioHasBudget = aiStudioBudgetUsd > 0;
+  const aiStudioRemUsd = aiStudioHasBudget ? Math.max(0, Math.round((aiStudioBudgetUsd - aiStudioUsedUsd) * 100) / 100) : null;
+  const aiStudioPct = aiStudioHasBudget
+    ? Math.max(0, Math.min(100, Math.round((aiStudioRemUsd / aiStudioBudgetUsd) * 1000) / 10))
+    : null;
+  const aiStudioMonSynced = Boolean(aiStudioProbe?.monitoring_synced);
+  const aiStudioKeyValid = Boolean(aiStudioProbe?.key_valid);
+  const aiStudioMode = (aiStudioMonSynced || gcpLiveSynced)
+    ? "live"
+    : (aiStudioHasBudget ? "manual" : (aiStudioKeyValid ? "live" : "reference"));
+  let aiStudioPrimary = aiStudioDefaultCreditUsd > 0
+    ? `套餐参考：$${aiStudioDefaultCreditUsd} 赠金 / 月`
+    : "未绑定 API Key";
+  let aiStudioBadge = "⚪ 套餐参考 · 官网可查";
+  let aiStudioDetail = "官网 AI Studio 账单页可看精确赠金余量；点「配置」可绑 Key（0-Token 探测）或录入本月已用";
+  if (aiStudioMonSynced) {
+    aiStudioPrimary = `今日 ${Number(aiStudioProbe.requests_today || 0).toLocaleString()} 次 · 本月 ${Number(aiStudioProbe.requests_month || 0).toLocaleString()} 次`
+      + (aiStudioHasBudget ? ` · 剩余 $${aiStudioRemUsd.toFixed(2)}` : "");
+    aiStudioBadge = "🟢 Cloud Monitoring 实测";
+    aiStudioDetail = `项目 ${aiStudioProbe.project_id}${aiStudioProbe.model_count != null ? ` · Key 可用（${aiStudioProbe.model_count} 模型）` : ""} · 太平洋午夜重置`;
+  } else if (aiStudioHasBudget) {
+    aiStudioPrimary = `剩余 $${aiStudioRemUsd.toFixed(2)} / $${aiStudioBudgetUsd.toFixed(2)}`
+      + (aiStudioUsedUsd > 0 ? `（已用 $${aiStudioUsedUsd.toFixed(2)}）` : "");
+    aiStudioBadge = aiStudioKeyValid ? "🟢 Key 已连通 · 已校准余额" : "🔵 手动校准";
+    aiStudioDetail = aiStudioConfigured
+      ? `${secretsSummary.gemini_api_key_source_label || "已绑定 Key"}${secretsSummary.gemini_api_key_hint ? `（${secretsSummary.gemini_api_key_hint}）` : ""}${aiStudioProbe?.model_count != null ? ` · ${aiStudioProbe.model_count} 个可用模型` : ""}`
+      : "已按 AI Studio 账单页手动校准，可点「账单 ↗」随时核对";
+  } else if (aiStudioConfigured) {
+    if (aiStudioProbe?.rate_limited) {
+      aiStudioPrimary = "API Key 触发限流（HTTP 429）";
+      aiStudioBadge = "🟠 触发限流";
+      aiStudioDetail = `${secretsSummary.gemini_api_key_source_label}（${secretsSummary.gemini_api_key_hint}）· 点「用量 ↗ / 账单 ↗」查看明细`;
+    } else if (aiStudioProbe?.error) {
+      aiStudioPrimary = aiStudioProbe.error;
+      aiStudioBadge = "🔴 Key 探测异常";
+      aiStudioDetail = `${secretsSummary.gemini_api_key_source_label}（${secretsSummary.gemini_api_key_hint}）· 点「配置」重新检查`;
+    } else if (aiStudioKeyValid) {
+      aiStudioPrimary = (aiStudioDefaultCreditUsd > 0 ? `$${aiStudioDefaultCreditUsd} 赠金/月 · ` : "") + `Key 已连通（${aiStudioProbe.model_count ?? 0} 模型）`;
+      aiStudioBadge = "🟢 Key 已连通";
+      aiStudioDetail = `${secretsSummary.gemini_api_key_source_label}（${secretsSummary.gemini_api_key_hint}）· 赠金余量点「账单 ↗」查看后可点「配置」校准`;
+    } else {
+      aiStudioPrimary = (aiStudioDefaultCreditUsd > 0 ? `套餐参考：$${aiStudioDefaultCreditUsd} 赠金/月 · ` : "") + `已检出 Key（${secretsSummary.gemini_api_key_hint || "本地"}）`;
+      aiStudioBadge = "🟡 待探测";
+      aiStudioDetail = `${secretsSummary.gemini_api_key_source_label} · 点「探测」进行 0-Token 连通性检测`;
+    }
+  }
+
+  // 4 balance-visible cards (has_visible_balance: true) + compact list for other benefits (has_visible_balance: false)
   const commonEntitlements = [
     {
+      key: "ai_studio_daily",
+      card_kind: "ai_studio",
+      has_visible_balance: true,
+      data_mode: aiStudioMode,
+      title: "AI Studio 赠金 & 用量",
+      category: "API 账单",
+      unit: "USD",
+      period: "month",
+      cap: aiStudioHasBudget ? aiStudioBudgetUsd : (aiStudioDefaultCreditUsd || null),
+      used: aiStudioHasBudget ? aiStudioUsedUsd : null,
+      remaining: aiStudioRemUsd,
+      pct: aiStudioPct,
+      primary: rawStudio?.primary && !aiStudioConfigured && !aiStudioHasBudget ? String(rawStudio.primary) : aiStudioPrimary,
+      badge: aiStudioBadge,
+      reset: clocks.monthlyResetText,
+      detail: aiStudioDetail,
+      trackable: true,
+      configurable: true,
+      url: "https://aistudio.google.com/billing",
+      usage_url: "https://aistudio.google.com/usage",
+      meta: {
+        configured: aiStudioConfigured,
+        bound: secretsSummary.gemini_api_key_bound,
+        source: secretsSummary.gemini_api_key_source,
+        source_label: secretsSummary.gemini_api_key_source_label,
+        key_hint: secretsSummary.gemini_api_key_hint,
+        key_type: secretsSummary.gemini_api_key_type,
+        key_valid: aiStudioKeyValid,
+        rate_limited: Boolean(aiStudioProbe?.rate_limited),
+        model_count: aiStudioProbe?.model_count ?? null,
+        project_id: aiStudioProbe?.project_id || secretsSummary.gcp_project_id || "",
+        monitoring_synced: aiStudioMonSynced,
+        requests_today: aiStudioProbe?.requests_today ?? null,
+        requests_month: aiStudioProbe?.requests_month ?? null,
+        monthly_usd: aiStudioBudgetUsd,
+        used_usd: aiStudioUsedUsd,
+        checked_at: aiStudioProbe?.checked_at || "",
+        error: aiStudioProbe?.error || "",
+      },
+    },
+    {
       key: "flow_credits",
-      title: "AI 积分（Flow / Whisk / Veo）",
+      card_kind: "entitlement",
+      has_visible_balance: true,
+      data_mode: flowMode,
+      title: "Flow 积分（Veo / Whisk）",
       category: "创作生成",
       unit: "积分",
       period: "month",
-      cap: flowWeb?.cap || flowCap,
-      used: flowWeb?.used ?? flowManualUsed,
-      pct: flowLivePct !== null || flowManualUsed !== null ? flowPct : null,
+      cap: flowEffCap,
+      used: flowUsed,
+      remaining: flowRem,
+      pct: flowPct,
       primary: flowWeb?.primary
         ? flowWeb.primary
         : (rawFlow?.pct != null && rawFlow?.primary
             ? String(rawFlow.primary)
-            : (flowManualUsed !== null ? `剩余 ${Math.max(0, flowCap - flowUsed).toLocaleString()} / ${flowCap.toLocaleString()} 积分` : `${flowCap.toLocaleString()} 积分 / 月`)),
-      badge: flowWeb ? "🟢 网页自动同步" : (rawFlow?.pct != null ? "🟢 官方直连" : `⚪ ${accountTier}`),
+            : (flowManual
+                ? fmtRemainingCap(flowRem, flowEffCap, "积分")
+                : `套餐参考：${flowEffCap.toLocaleString()} 积分 / 月`)),
+      badge: flowWeb
+        ? "🟢 网页自动同步"
+        : (rawFlow?.pct != null
+            ? "🟢 官方直连"
+            : (flowManual
+                ? `🔵 手动校准${flowManual.updated_at ? ` · ${formatShortCalibratedTime(flowManual.updated_at)}` : ""}`
+                : "⚪ 官网可看余量")),
       reset: clocks.monthlyResetText,
-      detail: flowWeb?.detail || "用于 Flow / Whisk 视频（Veo）与图像生成，打开官网自动同步余量",
-      trackable: false,
+      detail: flowWeb?.detail
+        || (flowManual
+            ? "已按 Flow 官网剩余积分校准（跨月自动归零）"
+            : "Flow 官网可查剩余积分，查完后点「校准」记录"),
+      trackable: true,
       url: "https://labs.google/fx/tools/flow",
     },
     {
-      key: "gemini_cli",
-      title: "Gemini CLI & Code Assist",
-      category: "研发编码",
-      unit: "次",
-      period: "day",
-      cap: cliCap,
-      used: cliUsed > 0 ? cliUsed : null,
-      pct: cliWeb?.pct !== undefined && cliWeb?.pct !== null ? cliWeb.pct : (cliUsed > 0 ? cliPct : null),
-      primary: cliWeb?.primary
-        ? cliWeb.primary
-        : (cliUsed > 0
-            ? `剩余 ${Math.max(0, cliCap - cliUsed).toLocaleString()} / ${cliCap.toLocaleString()} 次`
-            : `${cliCap.toLocaleString()} 次 / 日 · ${isUltra ? "高并发优先" : "60 RPM"}`),
-      badge: cliWeb ? "🟢 网页自动同步" : "🔵 每日重置时钟",
-      reset: clocks.dailyResetText,
-      detail: "终端 Gemini CLI 与 IDE Code Assist 每日调用额度",
-      trackable: false,
-      url: "https://developers.google.com/gemini-code-assist",
-    },
-    {
-      key: "deep_research",
-      title: "Deep Research 深度研究",
-      category: "研究分析",
-      unit: "份",
-      period: drPeriod,
-      cap: drCap,
-      used: drUsed > 0 ? drUsed : null,
-      pct: drWeb?.pct !== undefined && drWeb?.pct !== null ? drWeb.pct : (drUsed > 0 ? drPct : null),
-      primary: drWeb?.primary
-        ? drWeb.primary
-        : (drUsed > 0
-            ? `剩余 ${Math.max(0, drCap - drUsed)} / ${drCap} 份`
-            : `~${drCap} 份报告 / ${drPeriod === "month" ? "月" : "日"}`),
-      badge: drWeb ? "🟢 网页自动同步" : `⚪ ${accountTier}`,
-      reset: drPeriod === "month" ? clocks.monthlyResetText : clocks.dailyResetText,
-      detail: "多步联网检索与结构化长报告生成额度",
-      trackable: false,
-      url: "https://gemini.google.com/",
-    },
-    {
       key: "colab_cu",
-      title: "Google Colab GPU 算力",
+      card_kind: "entitlement",
+      has_visible_balance: true,
+      data_mode: colabMode,
+      title: "Colab 算力单元",
       category: "算力",
       unit: "CU",
       period: "month",
-      cap: colabWeb?.cap || colabCap,
-      used: colabWeb?.used ?? colabManualUsed,
-      pct: colabLivePct !== null || (colabManualUsed !== null && colabCap > 0) ? colabPct : null,
+      cap: colabEffCap,
+      used: colabUsed,
+      remaining: colabRem,
+      pct: colabPct,
       primary: colabWeb?.primary
         ? colabWeb.primary
         : (rawColab?.pct != null && rawColab?.primary
             ? String(rawColab.primary)
-            : (colabCap === 0
-                ? "免费基础 T4（无月度 CU）"
-                : (colabManualUsed !== null ? `剩余 ${Math.max(0, colabCap - colabUsed)} / ${colabCap} CU` : `${colabCap} Compute Units / 月`))),
-      badge: colabWeb ? "🟢 网页自动同步" : (rawColab?.pct != null ? "🟢 官方直连" : `⚪ ${accountTier}`),
+            : (colabManual
+                ? fmtRemainingCap(colabRem ?? 0, colabEffCap || colabRem || 200, "CU")
+                : (colabEffCap === 0
+                    ? "套餐参考：免费基础 T4（无月度 CU）"
+                    : `套餐参考：${colabEffCap} 单元 / 月`))),
+      badge: colabWeb
+        ? "🟢 网页自动同步"
+        : (rawColab?.pct != null
+            ? "🟢 官方直连"
+            : (colabManual
+                ? `🔵 手动校准${colabManual.updated_at ? ` · ${formatShortCalibratedTime(colabManual.updated_at)}` : ""}`
+                : "⚪ 官网可看余量")),
       reset: clocks.monthlyResetText,
-      detail: colabWeb?.detail || (isFree ? "按需分配基础算力" : "支持优先分配 L4 / T4 / A100 GPU，打开 Colab 自动同步余量"),
-      trackable: false,
+      detail: colabWeb?.detail
+        || (colabManual
+            ? "已按 Colab 余额页剩余 Compute Units 校准"
+            : "Colab 余额页可查剩余单元，查完后点「校准」记录"),
+      trackable: true,
       url: "https://colab.research.google.com/",
     },
     {
+      key: "google_one_storage",
+      card_kind: "entitlement",
+      has_visible_balance: true,
+      data_mode: storageMode,
+      title: "Google One 存储",
+      category: "云服务",
+      unit: "GB",
+      period: "static",
+      cap: storageEffCap,
+      used: storageUsedGb,
+      remaining: storageRemGb,
+      pct: storagePct,
+      primary: storageWeb?.primary
+        ? storageWeb.primary
+        : (storageUsedGb !== null
+            ? `已用 ${storageUsedGb} GB / ${storageCapLabel}（剩 ${Math.max(0, Math.round((storageEffCap - storageUsedGb) * 10) / 10)} GB）`
+            : `套餐参考：${storageCapLabel} 云存储`),
+      badge: storageWeb
+        ? "🟢 网页自动同步"
+        : (storageManual
+            ? `🔵 手动校准${storageManual.updated_at ? ` · ${formatShortCalibratedTime(storageManual.updated_at)}` : ""}`
+            : "⚪ 官网可看已用"),
+      reset: isFree ? "基础云空间" : "Drive / Gmail / 相册共享 · 含 Workspace AI",
+      detail: storageWeb?.detail || "one.google.com 可看精确已用空间，查完后点「校准」记录",
+      trackable: true,
+      url: "https://one.google.com/storage",
+    },
+    // --- Other plan benefits (official site does not expose exact remaining counts; shown as compact summary list) ---
+    {
+      key: "gemini_flagship_quota",
+      card_kind: "benefit_item",
+      has_visible_balance: false,
+      data_mode: "reference",
+      title: "Gemini 旗舰模型",
+      category: "模型额度",
+      unit: "",
+      period: "static",
+      cap: null,
+      used: null,
+      remaining: null,
+      pct: null,
+      primary: isUltra ? "最高旗舰额度（5h + 周池）" : (isFree ? "标准免费额度" : "4× 免费额度（5h 刷新 + 周上限）"),
+      badge: "⚪ 不显示精确余量",
+      reset: "",
+      detail: "官网只显示重置时间与使用进度",
+      trackable: false,
+      url: "https://gemini.google.com/",
+    },
+    {
       key: "jules_agent",
-      title: "Jules 异步编程 Agent",
+      card_kind: "benefit_item",
+      has_visible_balance: false,
+      data_mode: julesMode,
+      title: "Jules 异步 Agent",
       category: "研发编码",
       unit: "任务",
       period: "day",
-      cap: julesWeb?.cap || julesCap,
-      used: julesUsed > 0 ? julesUsed : null,
-      pct: julesWeb?.pct !== undefined && julesWeb?.pct !== null ? julesWeb.pct : (julesUsed > 0 ? julesPct : null),
-      primary: julesWeb?.primary
-        ? julesWeb.primary
-        : (julesUsed > 0 ? `剩余 ${Math.max(0, julesCap - julesUsed)} / ${julesCap} 任务` : `~${julesCap} 任务 / 日 · ${julesConcurrency} 并发`),
-      badge: julesWeb ? "🟢 网页自动同步" : `⚪ ${accountTier}`,
+      cap: julesEffCap,
+      used: julesUsed,
+      remaining: julesRem,
+      pct: julesPct,
+      primary: `约 ${julesEffCap} 任务 / 日 · ${julesConcurrency} 并发`,
+      badge: "⚪ 不显示精确余量",
       reset: clocks.dailyResetText,
       detail: "GitHub 仓库云端异步修 Bug、写测试并提 PR",
       trackable: false,
       url: "https://jules.google.com/",
     },
     {
-      key: "ai_studio_daily",
-      title: "Google AI Studio 每日池",
-      category: "研发编码",
-      unit: "",
-      period: "day",
-      cap: null,
-      used: null,
-      pct: null,
-      primary: rawStudio?.primary ? String(rawStudio.primary) : clocks.dailyResetText,
-      badge: "🔵 实时重置时钟",
-      reset: clocks.dailyResetText,
-      detail: "太平洋午夜（本地 16:00）清零 · API 免费层与网页调试兜底",
+      key: "deep_research",
+      card_kind: "benefit_item",
+      has_visible_balance: false,
+      data_mode: drMode,
+      title: "Deep Research",
+      category: "研究分析",
+      unit: "份",
+      period: drPeriod,
+      cap: drEffCap,
+      used: drUsed,
+      remaining: drRem,
+      pct: drPct,
+      primary: `约 ${drEffCap} 份 / ${drPeriod === "month" ? "月" : "日"}`,
+      badge: "⚪ 不显示精确余量",
+      reset: drPeriod === "month" ? clocks.monthlyResetText : clocks.dailyResetText,
+      detail: "多步联网检索与结构化长报告生成",
       trackable: false,
-      url: "https://aistudio.google.com/",
+      url: "https://gemini.google.com/",
     },
     {
       key: "notebooklm",
-      title: "NotebookLM 知识库",
+      card_kind: "benefit_item",
+      has_visible_balance: false,
+      data_mode: "reference",
+      title: "NotebookLM",
       category: "知识库",
       unit: "",
       period: "static",
       cap: null,
       used: null,
+      remaining: null,
       pct: null,
-      primary: isUltra
-        ? "最高限额（最高并发 · 音频/笔记全量扩容）"
-        : (isFree ? "标准限额（100 笔记本 · 50 来源/本）" : "5× 扩容（500 笔记本 · 300 来源/本）"),
-      badge: `⚪ ${accountTier}`,
-      reset: isFree ? "每日 50 问答 · 3 音频概览" : (isUltra ? "最高每日问答与音频配额" : "每日 500 问答 · 20 音频概览"),
-      detail: "多文档知识库问答、来源引用与音频概览生成",
+      primary: isUltra ? "最高扩容（全量问答与音频）" : (isFree ? "100 本 · 50 来源/本" : "500 本 · 300 来源/本"),
+      badge: "⚪ 不显示精确余量",
+      reset: "",
+      detail: "多文档知识库问答与音频概览",
       trackable: false,
       url: "https://notebooklm.google.com/",
     },
     {
-      key: "google_one_storage",
-      title: "Google One 云存储 & Workspace AI",
-      category: "云服务",
-      unit: "GB",
+      key: "google_store_rebate",
+      card_kind: "benefit_item",
+      has_visible_balance: false,
+      data_mode: "reference",
+      title: "Google 商店返利",
+      category: "会员福利",
+      unit: "",
       period: "static",
-      cap: storageWeb?.cap || storageCapGb,
-      used: storageUsedGb,
-      pct: storagePct,
-      primary: storageWeb?.primary
-        ? storageWeb.primary
-        : (storageUsedGb !== null
-            ? `已用 ${storageUsedGb} GB / ${storageCapLabel}`
-            : `${storageCapLabel} 云空间${isFree ? "" : " · 含 Workspace AI"}`),
-      badge: storageWeb ? "🟢 网页自动同步" : `⚪ ${accountTier}`,
-      reset: isFree ? "基础云空间（不含 Workspace AI）" : "含 Gmail / Docs / Sheets / Vids 内置 Gemini",
-      detail: storageWeb?.detail || "Google Drive、Gmail 与相册共享空间，打开 Google One 自动同步用量",
-      trackable: false,
-      url: "https://one.google.com/storage",
-    },
-  ];
-
-  if (rawGcp) {
-    commonEntitlements.push({
-      key: "gcp_credits",
-      title: "Google Cloud / Gemini 赠金",
-      category: "API 账单",
-      unit: "USD",
-      period: "month",
       cap: null,
       used: null,
-      pct: rawGcp?.pct !== null && rawGcp?.pct !== undefined && Number.isFinite(Number(rawGcp.pct)) ? Number(rawGcp.pct) : null,
-      primary: String(rawGcp.primary || "待同步 GCP 账单"),
-      badge: rawGcp?.meta?.gcp_synced ? "🟢 官方直连" : "⚪ 可选同步",
-      reset: "Google Developer Program / GCP 账单",
-      detail: String(rawGcp.detail || "配置 GCP 账单后可直连查看付费 API 赠金余量"),
+      remaining: null,
+      pct: null,
+      primary: isFree ? "仅会员包含" : "10% 返利",
+      badge: "⚪ 会员福利",
+      reset: "",
+      detail: "Google Store 购物返积分",
       trackable: false,
-      url: "https://console.cloud.google.com/billing",
-    });
-  }
+      url: "https://store.google.com/",
+    },
+  ];
 
   // Ultra-exclusive entitlements separated clearly from common entitlements
   const exclusiveEntitlements = [
@@ -1632,7 +1979,6 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
     : (Array.isArray(activeRec?.agy_snapshot?.agy_pools) ? activeRec.agy_snapshot.agy_pools : []);
   const { accounts_summary, recommended_account_id } = buildAccountsSummaryList(store, liveId, activeRec?.id || liveId);
 
-  const secretsSummary = readFleetSecretsSummary();
   const notifyConfig = loadQuotaNotifyConfig();
   const rawDeepseek = (Array.isArray(rawData?.pools) ? rawData.pools : []).find((p) => p?.pool === "deepseek_api") || null;
   const dsLedger = rawData?.deepseek_ledger || rawDeepseek?.meta?.ledger || {
@@ -1695,28 +2041,19 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
     ledger: dsLedger,
   };
 
-  const gcpRaw = (Array.isArray(rawData?.pools) ? rawData.pools : []).find((p) => p?.pool === "paid_gemini_api") || null;
-  const gcpMeta = gcpRaw?.meta || {};
-  const gcpBudget = Number(gcpMeta.budget_usd || secretsSummary.paid_api_monthly_usd || 0);
-  const gcpExternalUsed = Number(gcpMeta.external_used_usd ?? secretsSummary.paid_api_external_used_usd ?? 0);
-  const gcpLocalUsed = Number(gcpMeta.local_used_usd || 0);
-  const gcpTotalUsed = Math.round((gcpExternalUsed + gcpLocalUsed) * 100) / 100;
-  const gcpRemPct = gcpRaw?.pct !== null && gcpRaw?.pct !== undefined && Number.isFinite(Number(gcpRaw.pct))
-    ? Number(gcpRaw.pct)
-    : (gcpBudget > 0 ? Math.max(0, Math.round(((gcpBudget - gcpTotalUsed) / gcpBudget) * 1000) / 10) : null);
   const gcpCreditsCard = {
     title: "Google Cloud / Gemini 赠金池",
-    synced: Boolean(gcpMeta.gcp_synced),
-    sync_cli_available: Boolean(rawData?.capabilities?.gcp_sync_cli),
-    badge: String(gcpRaw?.badge || (gcpBudget > 0 ? "🔵 手动预算校准" : "⚪ 未配置 / 待同步")),
-    primary: gcpRaw?.primary && gcpRaw.primary !== "待同步 GCP 账单"
-      ? String(gcpRaw.primary)
-      : (gcpBudget > 0 ? `剩余 $${Math.max(0, gcpBudget - gcpTotalUsed).toFixed(2)} / $${gcpBudget.toFixed(0)}` : "待同步 GCP 账单"),
-    detail: String(gcpRaw?.detail || "支持一键同步 GCP 赠金账单，或手动设置月度美元预算上限与已用校准"),
+    synced: gcpLiveSynced,
+    sync_cli_available: Boolean(rawData?.capabilities?.gcp_sync_cli || gcpBillingProbe?.gcloud_installed),
+    badge: gcpCardBadge,
+    primary: gcpCardPrimary,
+    detail: gcpCardDetail,
     pct: gcpRemPct,
     budget_usd: gcpBudget,
     local_used_usd: gcpLocalUsed,
     external_used_usd: gcpExternalUsed,
+    billing_account_name: gcpBillingProbe?.billing_account_name || "",
+    billing_account_id: gcpBillingProbe?.billing_account_id || secretsSummary.gcp_billing_account_id || "",
   };
 
   // Compute currently-active low-quota alerts for the in-app list.
@@ -1809,6 +2146,7 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
     wakeup_states: getWakeupStates(),
     low_alerts: lowAlerts,
     entitlements: commonEntitlements,
+    benefits_more_url: benefitsMoreUrl,
     exclusive_entitlements: exclusiveEntitlements,
     // Keep legacy alias for backward compatibility
     pro_entitlements: commonEntitlements,
@@ -2004,23 +2342,28 @@ async function fetchRawFromEmbeddedFleetCli() {
 }
 
 async function probeFreshRawTelemetry() {
+  const secretsRaw = readFleetSecretsRawMap();
   const dsRefreshPromise = readDeepSeekCredentials().apiKey
     ? refreshDeepSeekBalanceLive().catch(() => null)
     : Promise.resolve(null);
+  const aiStudioPromise = resolveAiStudioApiKey(secretsRaw).apiKey
+    ? probeAiStudioLive({ secretsMap: secretsRaw, force: false }).catch(() => null)
+    : Promise.resolve(null);
+  const auxPromises = Promise.all([dsRefreshPromise, aiStudioPromise]);
 
   const customUrl = String(process.env.MAC_MCP_QUOTA_URL || "").trim();
   if (customUrl) {
-    const [fromUrl] = await Promise.all([fetchRawFromCustomQuotaUrl(customUrl), dsRefreshPromise]);
+    const [fromUrl] = await Promise.all([fetchRawFromCustomQuotaUrl(customUrl), auxPromises]);
     if (fromUrl) return fromUrl;
   }
 
-  const [fromCli] = await Promise.all([fetchRawFromEmbeddedFleetCli(), dsRefreshPromise]);
+  const [fromCli] = await Promise.all([fetchRawFromEmbeddedFleetCli(), auxPromises]);
   if (fromCli) return fromCli;
 
-  const fromNativeAgy = await probeAntigravityNativeTelemetry().catch(() => null);
+  const [fromNativeAgy] = await Promise.all([probeAntigravityNativeTelemetry().catch(() => null), auxPromises]);
   if (fromNativeAgy) return fromNativeAgy;
 
-  await dsRefreshPromise;
+  await auxPromises;
   return { rawData: {}, source: "none", fetchedAt: new Date().toISOString() };
 }
 
@@ -2081,4 +2424,5 @@ export function resetQuotaCache() {
   cachedLiveRaw = null;
   cachedAtMs = 0;
   inflightPromise = null;
+  resetEntitlementTelemetryCaches();
 }

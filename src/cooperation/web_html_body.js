@@ -541,24 +541,105 @@ flowchart LR
 <!-- GCP / GEMINI CREDITS BUDGET DIALOG (DECOUPLED) -->
 <dialog id="gcpBudgetDialog">
   <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:10px;">
-    <h3 style="margin:0;">Google Cloud / Gemini 赠金预算校准</h3>
-    <button type="button" class="btn xs" onclick="document.getElementById('gcpBudgetDialog').close()">完成</button>
+    <h3 style="margin:0;">Google Cloud / Gemini 赠金校准</h3>
+    <a class="btn xs" href="https://aistudio.google.com/billing" target="_blank" rel="noopener" style="text-decoration:none;">去账单页 ↗</a>
   </div>
   <form id="gcpBudgetForm" method="dialog">
-    <div class="card-meta" style="margin-bottom:10px;">用于手动校准月度 GCP / Gemini API 赠金预算上限与外部已用金额（USD）。</div>
-    <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:12px;">
+    <div class="card-meta" style="margin-bottom:10px;">Google 赠金余量不支持纯 API Key 直接读取；支持已登录 gcloud 同步结算账户，或手动录入赠金总额与已用金额（USD）。</div>
+    <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px;">
       <div class="field">
-        <label>月度赠金预算 ($)</label>
-        <input id="qcfGcpBudget" type="number" min="0" step="0.01" placeholder="如 10 / 40 / 100" />
+        <label>赠金 / 预算总额 ($)</label>
+        <input id="qcfGcpBudget" type="number" min="0" step="0.01" placeholder="如 10 / 40 / 300" />
       </div>
       <div class="field">
-        <label>外部已用校准 ($)</label>
+        <label>已用金额 ($)</label>
         <input id="qcfGcpUsed" type="number" min="0" step="0.01" placeholder="0" />
       </div>
     </div>
-    <div style="display:flex; justify-content:flex-end; gap:8px;">
-      <button type="button" class="btn" onclick="document.getElementById('gcpBudgetDialog').close()">取消</button>
-      <button type="submit" class="btn primary">保存预算</button>
+    <div class="field" style="margin-bottom:12px;">
+      <label>结算账户 ID（可选，配合 gcloud 同步）</label>
+      <input id="qcfGcpBillingId" type="text" autocomplete="off" placeholder="如 01ABCD-234567-89EFGH（留空自动识别）" />
+    </div>
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+      <button id="btnDialogSyncGcp" type="button" class="btn">同步结算账户</button>
+      <span style="display:flex; gap:8px;">
+        <button type="button" class="btn" onclick="document.getElementById('gcpBudgetDialog').close()">取消</button>
+        <button type="submit" class="btn primary">保存校准</button>
+      </span>
+    </div>
+  </form>
+</dialog>
+
+<!-- AI STUDIO API KEY & SPEND DIALOG -->
+<dialog id="aiStudioConfigDialog">
+  <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:10px;">
+    <h3 style="margin:0;">Google AI Studio 用量与 Key</h3>
+    <a class="btn xs" href="https://aistudio.google.com/usage" target="_blank" rel="noopener" style="text-decoration:none;">去用量页 ↗</a>
+  </div>
+  <form id="aiStudioConfigForm" method="dialog">
+    <div id="aiStudioKeyStatusHint" class="card-meta" style="margin-bottom:10px;"></div>
+    <div class="field">
+      <label>Gemini / AI Studio API Key（留空自动复用本机 gemini-api 钥匙串）</label>
+      <input id="qcfAiStudioKey" type="password" autocomplete="off" placeholder="AQ.... 或 AIza..." />
+    </div>
+    <div class="field">
+      <label>GCP Project ID（可选 · 配合已登录 gcloud 拉取真实请求次数）</label>
+      <input id="qcfGcpProjectId" type="text" autocomplete="off" placeholder="如 my-gemini-project" />
+    </div>
+    <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px;">
+      <div class="field">
+        <label>月度支出预算 ($，可选)</label>
+        <input id="qcfAiStudioMonthlyUsd" type="number" min="0" step="0.01" placeholder="如 20 / 50" />
+      </div>
+      <div class="field">
+        <label>本月已用支出 ($，可选)</label>
+        <input id="qcfAiStudioUsedUsd" type="number" min="0" step="0.01" placeholder="0" />
+      </div>
+    </div>
+    <div class="field" style="margin-bottom:12px;">
+      <label style="font-size:12px; cursor:pointer;"><input id="qcfClearAiStudioKey" type="checkbox" /> 清除本软件独立保存的 Gemini API Key</label>
+    </div>
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+      <button id="btnDialogProbeAiStudio" type="button" class="btn">0-Token 探测</button>
+      <span style="display:flex; gap:8px;">
+        <button type="button" class="btn" onclick="document.getElementById('aiStudioConfigDialog').close()">取消</button>
+        <button type="submit" class="btn primary">保存</button>
+      </span>
+    </div>
+  </form>
+</dialog>
+
+<!-- ENTITLEMENT MANUAL CALIBRATION DIALOG -->
+<dialog id="entitlementCalibrateDialog">
+  <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px;">
+    <h3 id="entCalTitle" style="margin:0;">手动校准余量</h3>
+    <a id="entCalUrl" class="btn xs" href="#" target="_blank" rel="noopener" style="text-decoration:none;display:none;">去官网查看 ↗</a>
+  </div>
+  <form id="entitlementCalibrateForm" method="dialog">
+    <input id="entCalKey" type="hidden" />
+    <input id="entCalPeriod" type="hidden" />
+    <input id="entCalAccountId" type="hidden" />
+    <div id="entCalDesc" class="card-meta" style="margin-bottom:10px;"></div>
+    <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px;">
+      <div class="field">
+        <label id="entCalRemLabel">当前剩余</label>
+        <input id="entCalRemaining" type="number" min="0" step="0.01" placeholder="直接填官网显示的剩余值" />
+      </div>
+      <div class="field">
+        <label id="entCalUsedLabel">已用</label>
+        <input id="entCalUsed" type="number" min="0" step="0.01" placeholder="或填已用值（自动换算）" />
+      </div>
+    </div>
+    <div class="field" style="margin-bottom:12px;">
+      <label id="entCalCapLabel">周期总额 / 上限</label>
+      <input id="entCalCap" type="number" min="0" step="0.01" />
+    </div>
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+      <button id="btnEntCalClear" type="button" class="btn danger">清除校准</button>
+      <span style="display:flex; gap:8px;">
+        <button type="button" class="btn" onclick="document.getElementById('entitlementCalibrateDialog').close()">取消</button>
+        <button type="submit" class="btn primary">保存校准</button>
+      </span>
     </div>
   </form>
 </dialog>

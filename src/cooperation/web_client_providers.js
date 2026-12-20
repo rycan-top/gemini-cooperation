@@ -165,7 +165,7 @@ export const CLIENT_SCRIPT_PART = `
           (p.accounts.length > 1 ? '<button type="button" class="btn xs danger" id="provDelAcctBtn" title="删除当前选中的账号">删当前账号</button>' : "") +
           '<span class="tag-quiet" title="每账号独立存放，不与 Gemini 共用凭证">' + esc(vaultLabel) + "</span>" +
           (p.adapter === "balance_api" && acct.hasKey ? '<button type="button" class="btn xs" id="provToggleKeyEditBtn">' + (provKeyEditOpen ? "收起 Key" : "更换 Key") + "</button>" : "") +
-          (isMuse && hasNativeMuseBridge ? '<button type="button" class="btn xs primary" id="provMuseSyncBtn" style="margin-left:auto;">从 Muse.app 同步</button>' : '<button type="button" class="btn xs" id="provRefreshBtn" style="margin-left:auto;">刷新</button>') +
+          (isMuse && hasNativeMuseBridge ? '<button type="button" class="btn xs primary" id="provMuseSyncBtn" style="margin-left:auto;" title="手动读取一次 Muse 设置里的最新用量（平时后台仅无感静默监听，绝不弹出 Muse）">手动同步 Muse</button>' : '<button type="button" class="btn xs" id="provRefreshBtn" style="margin-left:auto;">刷新</button>') +
           (snap ? '<span class="card-meta" style="font-variant-numeric:tabular-nums;">更新 ' + esc(String(snap.updatedAt || "").slice(11, 16)) + "</span>" : "") + "</div>";
         if (provAddAcctOpen) {
           html += '<div class="card" style="padding:8px 10px;margin-bottom:8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">' +

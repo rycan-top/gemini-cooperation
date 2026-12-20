@@ -10,6 +10,7 @@ import { attachQuotaHealth } from "../quota_health.js";
 import {
   deleteQuotaAccount,
   getCooperationQuota,
+  refreshAiStudioStatusLive,
   refreshDeepSeekBalanceLive,
   requestWebQuotaRefresh,
   saveGeminiAppOfficialQuota,
@@ -290,6 +291,9 @@ export async function handleSyncRoutes(req, res, pathname, url, ctx) {
       : updateManualEntitlementUsage({
           key: body.key,
           used: body.used,
+          remaining: body.remaining,
+          cap: body.cap,
+          clear: Boolean(body.clear),
           period: body.period || "month",
           account_id: body.account_id || "",
         });
@@ -306,15 +310,29 @@ export async function handleSyncRoutes(req, res, pathname, url, ctx) {
       if (body?.deepseek_api_key || body?.deepseek_base_url) {
         await refreshDeepSeekBalanceLive();
       }
+      if (body?.gemini_api_key || body?.clear_gemini_api_key || body?.gcp_project_id !== undefined) {
+        await refreshAiStudioStatusLive({ force: true });
+      }
       const shouldForce = Boolean(
         body?.paid_api_monthly_usd !== undefined ||
-        body?.paid_api_external_used_usd !== undefined,
+        body?.paid_api_external_used_usd !== undefined ||
+        body?.ai_studio_monthly_usd !== undefined ||
+        body?.ai_studio_used_usd !== undefined ||
+        body?.gcp_billing_account_id !== undefined,
       );
       const refreshed = await getCooperationQuota({ force: shouldForce });
       sendJson(res, 200, { ...saved, quota: refreshed });
     } catch (err) {
       sendJson(res, 400, { ok: false, error: err?.message || "保存配置失败" });
     }
+    return true;
+  }
+
+  if (pathname === "/api/cooperation/quota/ai-studio/refresh" && req.method === "POST") {
+    if (!ctx.verifyMutationAuth(req, res)) return true;
+    const probeRes = await refreshAiStudioStatusLive({ force: true });
+    const refreshed = await getCooperationQuota({ force: false });
+    sendJson(res, 200, { ...probeRes, quota: refreshed });
     return true;
   }
 
