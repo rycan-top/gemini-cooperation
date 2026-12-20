@@ -625,10 +625,17 @@ flowchart LR
         <button id="btnGotoQuotaAlerts" class="btn xs primary" type="button">前往额度页配置</button>
       </div>
     </div>
+  </div>
+
+  <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;padding-right:4px;">
+    <span>可选功能</span>
+    <span id="mcpFeatureStateBadge" class="tag-quiet">已关闭</span>
+  </div>
+  <div class="settings-group">
     <div class="settings-row">
       <div class="settings-row-info">
-        <div class="settings-row-label">资讯热点（延迟加载）</div>
-        <div class="settings-row-desc">默认开启，但首次打开「热点」标签前不抓取任何资讯；关闭后隐藏「热点」标签并停止后台抓取。</div>
+        <div class="settings-row-label">资讯热点</div>
+        <div class="settings-row-desc">在「热点」标签看资讯；不用可关，关后隐藏该标签、不再抓取。</div>
       </div>
       <div class="settings-row-actions">
         <label class="hig-switch" aria-label="资讯热点">
@@ -637,17 +644,10 @@ flowchart LR
         </label>
       </div>
     </div>
-  </div>
-
-  <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;padding-right:4px;">
-    <span>Mac MCP 扩展能力（可选）</span>
-    <span id="mcpFeatureStateBadge" class="tag-quiet">已关闭</span>
-  </div>
-  <div class="settings-group">
     <div class="settings-row">
       <div class="settings-row-info">
-        <div class="settings-row-label">启用 Mac MCP Server 扩展</div>
-        <div class="settings-row-desc">开启后显示「MCP」标签页；本地仅限「任务」模式使用，远程网络需先配置公网 HTTPS 域名。</div>
+        <div class="settings-row-label">启用 Mac MCP Server</div>
+        <div class="settings-row-desc">让 AI 工具（Gemini、Muse 等）能操作这台 Mac：读写文件、跑命令。开启后显示「MCP」标签页。</div>
       </div>
       <div class="settings-row-actions">
         <label class="hig-switch" aria-label="启用 Mac MCP Server 扩展">
@@ -659,7 +659,7 @@ flowchart LR
     <div class="settings-row">
       <div class="settings-row-info">
         <div class="settings-row-label">接入说明与 AI 配置提示词</div>
-        <div class="settings-row-desc">查看本地任务模式限制、远程 HTTPS 域名配置步骤，并一键复制提示词发给 AI 执行。</div>
+        <div class="settings-row-desc">把这台 Mac 接入 AI 工具的步骤，可一键复制提示词发给 AI 照着配。</div>
       </div>
       <div class="settings-row-actions">
         <button id="btnOpenMcpGuide" class="btn xs" type="button">查看提示词</button>

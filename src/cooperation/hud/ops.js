@@ -758,7 +758,7 @@
             '</div>'
           )).join("") +
         '</div>'
-      : '<div class="card-meta" style="margin-top:6px;">暂无调研记录。Antigravity / Claude Code 可调用 MCP 工具 <code>start_gemini_research</code> 零 Token 外包任务。</div>';
+      : '<div class="card-meta" style="margin-top:6px;">还没有调研记录。其他 AI 工具（agy、Claude Code、Muse）可把查资料的活交给 Gemini 做，不耗它们的额度，结果自动回传到这里。</div>';
 
     root.innerHTML =
       '<div class="ops-inline-row">' +
@@ -768,7 +768,7 @@
         '</div>' +
         '<button id="btnRefreshResearchBridge" class="btn xs" type="button">刷新</button>' +
       '</div>' +
-      '<div class="card-meta" style="margin-top:4px;">Chrome 扩展目录：<code>extensions/gemini-web-bridge</code>（未装扩展时 <code>target="auto"</code> 自动走 Gemini.app 队列 + <code>RESEARCH_NOTE.md</code> 自动回传）</div>' +
+      '<div class="card-meta" style="margin-top:4px;">不用装浏览器扩展也能用：没装时自动改走 Gemini.app 排队执行，结论自动回传。装了扩展则可走网页版 Gemini。</div>' +
       jobsHtml;
 
     const refBtn = document.getElementById("btnRefreshResearchBridge");
@@ -1050,11 +1050,11 @@
         return;
       }
       contentEl.innerHTML =
-        '<table class="audit-table"><thead><tr><th>时间</th><th>工具</th><th>状态</th><th>耗时</th><th>参数摘要</th></tr></thead><tbody>' +
+        '<table class="audit-table"><thead><tr><th>时间</th><th>来源</th><th>工具</th><th>状态</th><th>耗时</th><th>参数摘要</th></tr></thead><tbody>' +
         rows.map((e) => (
           '<tr>' +
-            '<td class="audit-td-time">' + esc((e.timestamp || "").replace("T", " ").slice(0, 19)) + '</td>' +
-            '<td><code>' + esc(e.tool) + '</code></td>' +
+            '<td class="audit-td-time">' + esc(e.timestamp ? new Date(e.timestamp).toLocaleString('zh-CN',{hour12:false}) : '') + '</td>' +
+            '<td>' + esc(e.caller || '本地') + '</td>' + '<td><code>' + esc(e.tool) + '</code></td>' +
             '<td><span class="news-badge ' + (e.ok ? "ok" : "bad") + '">' + (e.ok ? "OK" : "ERR") + '</span></td>' +
             '<td class="audit-td-num">' + esc(e.durationMs ?? "-") + ' ms</td>' +
             '<td class="audit-td-args"><code>' + esc(JSON.stringify(e.args || {})) + (e.error ? (" | ERR: " + esc(e.error)) : "") + '</code></td>' +
@@ -1096,7 +1096,7 @@
         '<table class="audit-table"><thead><tr><th>时间</th><th>HTTP</th><th>状态码</th><th>耗时</th><th>RPC / 工具</th><th>错误</th></tr></thead><tbody>' +
         rows.map((e) => (
           '<tr>' +
-            '<td class="audit-td-time">' + esc((e.timestamp || "").replace("T", " ").slice(0, 19)) + '</td>' +
+            '<td class="audit-td-time">' + esc(e.timestamp ? new Date(e.timestamp).toLocaleString('zh-CN',{hour12:false}) : '') + '</td>' +
             '<td><code>' + esc((e.method || "") + " " + (e.path || "")) + '</code></td>' +
             '<td><span class="news-badge ' + (e.status && e.status < 400 ? "ok" : "bad") + '">' + esc(e.status ?? "-") + '</span></td>' +
             '<td class="audit-td-num">' + esc(e.durationMs ?? "-") + ' ms</td>' +
