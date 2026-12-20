@@ -308,7 +308,12 @@ fi
 mkdir -p "${SERVER_RES_DIR}"
 cp "${REPO_ROOT}/package.json" "${SERVER_RES_DIR}/package.json"
 [[ -f "${REPO_ROOT}/.env.example" ]] && cp "${REPO_ROOT}/.env.example" "${SERVER_RES_DIR}/.env.example"
-rsync -a --exclude='.DS_Store' "${REPO_ROOT}/src/" "${SERVER_RES_DIR}/src/"
+SRC_EXCLUDES=(--exclude='.DS_Store')
+if [[ "${COOPERATION_BUNDLE_MERMAID:-0}" != "1" ]]; then
+  # Mermaid (3.2 MB) is lazy-loaded & cached in ~/.gemini-cooperation/vendor-cache/ on first preview.
+  SRC_EXCLUDES+=(--exclude='cooperation/vendor/mermaid.min.js')
+fi
+rsync -a "${SRC_EXCLUDES[@]}" "${REPO_ROOT}/src/" "${SERVER_RES_DIR}/src/"
 if [[ -d "${REPO_ROOT}/bin" ]]; then
   rsync -a --exclude='.DS_Store' "${REPO_ROOT}/bin/" "${SERVER_RES_DIR}/bin/"
   chmod +x "${SERVER_RES_DIR}/bin/"* 2>/dev/null || true
@@ -319,13 +324,28 @@ if [[ -d "${REPO_ROOT}/extensions/gemini-web-bridge" ]]; then
 fi
 if [[ -d "${REPO_ROOT}/node_modules" ]]; then
   rsync -a --exclude='.DS_Store' --exclude='.cache' "${REPO_ROOT}/node_modules/" "${SERVER_RES_DIR}/node_modules/"
-  # Prune non-runtime bloat (.d.ts, source maps, docs, tests, unused CJS build of ESM-only SDK)
+  # Prune non-runtime bloat (.d.ts, source maps, docs, tests, TS sources, unused CJS/client builds)
   find "${SERVER_RES_DIR}/node_modules" -type f \( \
     -name "*.d.ts" -o -name "*.d.mts" -o -name "*.d.cts" -o -name "*.map" -o -name "*.tsbuildinfo" \
-    -o -name "*.md" -o -name "LICENSE*" -o -name "CHANGELOG*" \
+    -o -name "*.md" -o -name "LICENSE*" -o -name "CHANGELOG*" -o -name "HISTORY*" -o -name "*.flow" \
   \) -delete 2>/dev/null || true
-  rm -rf "${SERVER_RES_DIR}/node_modules/@modelcontextprotocol/sdk/dist/cjs" 2>/dev/null || true
-  find "${SERVER_RES_DIR}/node_modules" -type d \( -name "test" -o -name "tests" -o -name "__tests__" -o -name "docs" -o -name "examples" \) -prune -exec rm -rf {} + 2>/dev/null || true
+  rm -rf \
+    "${SERVER_RES_DIR}/node_modules/@modelcontextprotocol/sdk/dist/cjs" \
+    "${SERVER_RES_DIR}/node_modules/@modelcontextprotocol/sdk/dist/esm/examples" \
+    "${SERVER_RES_DIR}/node_modules/zod/src" \
+    "${SERVER_RES_DIR}/node_modules/ajv/lib" \
+    "${SERVER_RES_DIR}/node_modules/hono/dist/cjs" \
+    "${SERVER_RES_DIR}/node_modules/hono/dist/types" \
+    "${SERVER_RES_DIR}/node_modules/hono/dist/jsx" \
+    "${SERVER_RES_DIR}/node_modules/hono/dist/adapter" \
+    "${SERVER_RES_DIR}/node_modules/zod-to-json-schema/dist/cjs" \
+    2>/dev/null || true
+  find "${SERVER_RES_DIR}/node_modules/zod" -type f -name "*.cjs" -delete 2>/dev/null || true
+  find "${SERVER_RES_DIR}/node_modules" -type d \( -name "test" -o -name "tests" -o -name "__tests__" -o -name "docs" -o -name "examples" -o -name "benchmark" -o -name "coverage" \) -prune -exec rm -rf {} + 2>/dev/null || true
+  find "${SERVER_RES_DIR}/node_modules" -type d -empty -delete 2>/dev/null || true
+  if [[ -n "${NODE22_BIN}" ]]; then
+    "${NODE22_BIN}" --input-type=module -e "const m = await import('${SERVER_RES_DIR}/src/server.js'); m.createMacMcpServer();" >/dev/null
+  fi
 fi
 
 # Resolve an official standalone Node binary for one target architecture.
