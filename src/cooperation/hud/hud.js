@@ -670,7 +670,8 @@
     try {
       const data = await api("/api/cooperation/changes/summary");
       latestChangesSummary = data;
-      const files = data.files || [];
+      const allFiles = data.files || [];
+      let files = allFiles;
       const cps = data.checkpoints || [];
 
       const badge = document.getElementById("changesCountBadge");
@@ -691,27 +692,35 @@
         headerBar.style.display = files.length > 0 || cps.length > 0 || wsCps.length > 0 || data.available ? "flex" : "none";
       }
       if (btnCommit) btnCommit.style.display = data.is_git_repo ? "inline-flex" : "none";
-      if (btnRollbackTurn) btnRollbackTurn.style.display = cps.length > 0 ? "inline-flex" : "none";
-
       if (cpSelect) {
-        cpSelect.style.display = cps.length > 0 ? "inline-block" : "none";
-        const prev = cpSelect.value;
-        cpSelect.innerHTML = cps.length
-          ? cps
-              .map(
-                (cp) =>
-                  '<option value="' +
-                  esc(cp.id) +
-                  '">' +
-                  esc(cp.label || cp.id) +
-                  " (" +
-                  (cp.files?.length || 0) +
-                  " 文件)</option>",
-              )
-              .join("")
-          : '<option value="">暂无 Turn Checkpoint</option>';
-        if (prev && cps.some((c) => c.id === prev)) cpSelect.value = prev;
+        cpSelect.style.display = "inline-block";
+        const prev = cpSelect.value || "__all__";
+        const totAdd = allFiles.reduce((s, f) => s + (f.additions || 0), 0);
+        const totDel = allFiles.reduce((s, f) => s + (f.deletions || 0), 0);
+        cpSelect.innerHTML =
+          '<option value="__all__">全量未提交 (' + allFiles.length + " 文件 · +" + totAdd + " −" + totDel + ")</option>" +
+          cps
+            .map(
+              (cp) =>
+                '<option value="' +
+                esc(cp.id) +
+                '">' +
+                esc(cp.label || cp.id) +
+                " (" +
+                (cp.files?.length || 0) +
+                " 文件)</option>",
+            )
+            .join("");
+        cpSelect.value = prev === "__all__" || cps.some((c) => c.id === prev) ? prev : "__all__";
+        if (cpSelect.value !== "__all__") {
+          const cp = cps.find((c) => c.id === cpSelect.value);
+          const paths = new Set((cp?.files || []).map((f) => f.path || f.file_path || f.file || ""));
+          files = allFiles.filter((f) => paths.has(f.abs_path) || [...paths].some((p) => p.endsWith("/" + f.file)));
+        }
       }
+      if (btnRollbackTurn)
+        btnRollbackTurn.style.display =
+          cps.length > 0 && cpSelect?.value && cpSelect.value !== "__all__" ? "inline-flex" : "none";
 
       if (!data.available) {
         fileListEl.innerHTML = '<div class="empty">请先在顶栏选择或绑定本地项目工作区</div>';
@@ -719,7 +728,9 @@
       }
 
       if (!files.length) {
-        if (!data.is_git_repo) {
+        if (allFiles.length) {
+          fileListEl.innerHTML = '<div class="empty">该编辑轮次的文件已无未提交改动，切回「全量未提交」查看全部</div>';
+        } else if (!data.is_git_repo) {
           fileListEl.innerHTML =
             '<div class="empty" style="display:flex;flex-direction:column;align-items:center;gap:10px;">' +
             "<span>当前目录非 Git 仓库，暂无本轮快照变更</span>" +
@@ -1507,11 +1518,11 @@
           extPill.classList.remove("visible");
           addAttachedChip({
             kind: "handoff",
-            label: "+ 外部 Agent 最新进展",
+            label: "+ 交接进度最新更新",
             text: res.summary,
           });
           document.querySelector('.tab-btn[data-tab="queue"]')?.click();
-          toast("已拉取外部进展并附带到队列输入框");
+          toast("已把最新交接进度附带到队列输入框，发送后 Gemini 接着做");
         } catch (err) {
           toast("拉取外部进展失败：" + err.message);
         }
@@ -1594,9 +1605,10 @@
 
     // Changes tab actions
     document.getElementById("btnRefreshChanges")?.addEventListener("click", refreshChangesTab);
+    document.getElementById("checkpointSelect")?.addEventListener("change", refreshChangesTab);
     document.getElementById("btnRollbackTurn")?.addEventListener("click", async () => {
       const cpId = document.getElementById("checkpointSelect")?.value;
-      if (!cpId) return toast("当前没有可回滚的 Turn Checkpoint");
+      if (!cpId || cpId === "__all__") return toast("先在下拉里选一个编辑轮次，再回滚本轮");
       if (!confirm("确认将该轮 Checkpoint 中所有修改过的文件批量回滚到编辑前快照？")) return;
       try {
         const res = await api("/api/cooperation/changes/rollback", {

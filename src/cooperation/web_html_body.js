@@ -166,11 +166,11 @@ export function renderCooperationBody() {
         <button id="wsDirtyBadge" class="ws-dirty-pill clean" type="button" title="查看工作区未提交变更与自动快照">±0</button>
       </div>
       <div class="ws-bar-right">
-        <button id="extSyncPill" class="ext-sync-pill" type="button" title="检测到外部 Agent 更新了 HANDOFF/PLAN/记录 · 点击拉取摘要">
+        <button id="extSyncPill" class="ext-sync-pill" type="button" title="其他 AI（agy / Muse 等）刚更新了交接进度。点击把最新进度带入队列输入框，让 Gemini 接着做">
           <span class="ext-sync-dot"></span>
-          <span>外部进度已更新</span>
+          <span>交接进度有更新 · 点击带入队列</span>
         </button>
-        <button id="btnOpenHandoff" class="btn xs" type="button" title="更新 HANDOFF.md 并一键交接给 Antigravity / Claude Code / Codex">交接</button>
+        <button id="btnOpenHandoff" class="btn xs" type="button" title="把当前进度写成交接文件，交给 agy / Claude Code / Codex 接着做。场景：Gemini 干到一半想换工具继续">交给其他 AI 继续</button>
       </div>
     </div>
     <div id="changesHeaderBar" class="changes-header-bar">
@@ -909,7 +909,7 @@ flowchart LR
 <!-- HANDOFF DIALOG -->
 <dialog id="handoffDialog">
   <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
-    <h3 style="margin:0;">一键交接（Write HANDOFF & Handoff）</h3>
+    <h3 style="margin:0;">交给其他 AI 继续（写入交接进度）</h3>
     <button type="button" class="btn xs" onclick="document.getElementById('handoffDialog').close()">关闭</button>
   </div>
   <div class="field">
