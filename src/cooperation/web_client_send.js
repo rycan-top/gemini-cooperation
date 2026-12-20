@@ -325,8 +325,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     return out;
   }
 
-  // Silently prefetch Gemini.app's live @ popover list once after launch (zero focus steal)
-  setTimeout(() => { refreshLiveGeminiMentions("", false).catch(() => {}); }, 2200);
+  // Do NOT probe Gemini.app's composer on app launch/refresh: injecting "@" into
+  // Gemini.app's input box pops open Gemini's @ autocomplete menu every time the
+  // Cooperation UI loads. Live @ mentions are fetched strictly on demand when the
+  // user types "@" inside the Cooperation composer.
 
   function detectLeadingMention(text) {
     const s = String(text || "").trimStart();
@@ -905,7 +907,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       const timer = setTimeout(() => {
         nativeBusyWaitersGlobal.delete(reqId);
         resolve({ ok: true, busy: false, trusted: currentGeminiSession.trusted, running: currentGeminiSession.running, has_active_window: currentGeminiSession.hasActiveWindow, session_key: currentGeminiSession.key, session_title: currentGeminiSession.title, sessions: [], sidebar_conversations: [], sidebar_titles: [], reason: "timeout" });
-      }, fullScroll ? 5500 : (includeSidebar ? 3000 : 1800));
+      }, fullScroll ? 12000 : (includeSidebar ? 5000 : 1800));
       nativeBusyWaitersGlobal.set(reqId, (res) => {
         clearTimeout(timer);
         resolve(res || { ok: true, busy: false, trusted: true, running: false, has_active_window: false, session_key: "", session_title: "", sessions: [], sidebar_conversations: [], sidebar_titles: [] });
@@ -931,6 +933,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     const syncSignature = sessionTitle + "|" + sidebarConversations.slice(0, 30).map((c) => c.conv_id || c.title).join(",");
     const hasMeaningfulTitle = Boolean(sessionTitle && !["默认会话", "当前会话", "Gemini", "Google Gemini", "新对话"].includes(sessionTitle));
     let trackResult = null;
+    let trackError = "";
     const shouldCallAutoTrack = trusted && (forceSync || ((hasMeaningfulTitle || sidebarConversations.length > 0) && syncSignature !== lastAutoTrackKey));
     if (shouldCallAutoTrack) {
       if (hasMeaningfulTitle || sidebarConversations.length > 0) lastAutoTrackKey = syncSignature;
@@ -950,7 +953,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         trackResult = r;
         if (!forceSync && r && (r.created || r.created_count > 0 || r.updated_count > 0)) loadState();
         return r;
-      }).catch(() => null);
+      }).catch((err) => {
+        trackError = String(err?.message || err || "auto-track failed");
+        return null;
+      });
       if (forceSync) {
         await trackPromise;
       }
@@ -1014,6 +1020,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       sidebarConversations,
       sidebarTitles,
       trackResult,
+      trackError,
+      nativeReason: nativeRes?.reason || "",
       matchedLabel: nativeRes?.matched_label || "",
       reason: !trusted ? "no_accessibility" : (geminiBusy ? "gemini_generating" : (localRunning ? "local_in_progress" : "idle")),
     };
@@ -1774,6 +1782,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
   let autoDrainRunning = false;
   let autoDrainEnabled = false;
   let autoDrainTurboMode = false;
+  let lastDispatchedSessionKey = "";
 
   async function autoDrainStep() {
     if (!autoDrainEnabled || autoDrainRunning || editingQueueItemId) return;
@@ -1820,6 +1829,16 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         if (!seenKeys.has(k)) {
           seenKeys.add(k);
           sessionKeys.push(k);
+        }
+      }
+      // Fair round-robin: when multiple sessions have pending items, rotate the
+      // most recently dispatched session to the back so one session's long queue
+      // never starves other idle sessions.
+      if (lastDispatchedSessionKey && sessionKeys.length > 1) {
+        const prevIdx = sessionKeys.indexOf(lastDispatchedSessionKey);
+        if (prevIdx >= 0 && prevIdx < sessionKeys.length - 1) {
+          sessionKeys.splice(prevIdx, 1);
+          sessionKeys.push(lastDispatchedSessionKey);
         }
       }
 
@@ -1871,11 +1890,11 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         // Per-session independence: another session generating must NOT block
         // an idle target session (that made finished sessions wait for the
         // whole previous queue). Only the target's own busy/approval/draft
-        // blocks, plus a human approval card in the viewed session (never
-        // switch away from a pending decision). UI ops stay serialized by
-        // autoDrainRunning + native pasteInFlight, one send at a time.
+        // blocks, plus a pending human approval card OR unsent composer draft
+        // in the viewed session (never switch away while user is typing or deciding).
         const focusedApproval = Boolean(isCrossSession && focusedSess?.awaiting_approval);
-        if (localRunningForSession || openSess?.busy || openSess?.awaiting_approval || openSess?.composer_has_text || focusedApproval) {
+        const focusedHasDraft = Boolean(isCrossSession && focusedSess?.composer_has_text);
+        if (localRunningForSession || openSess?.busy || openSess?.awaiting_approval || openSess?.composer_has_text || focusedApproval || focusedHasDraft) {
           if (openSess?.busy || openSess?.awaiting_approval || focusedApproval) {
             st.seenBusyAfterSend = true;
             // Turbo-watch at 90ms while waiting for active reply to finish (pause turbo when waiting for manual approval)
@@ -1978,6 +1997,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           }
         };
         if (res && res.pasted) {
+          lastDispatchedSessionKey = sKey;
           st.lastSentAt = Date.now();
           st.lastSentItemId = target.id;
           st.seenBusyAfterSend = false;
@@ -2290,6 +2310,7 @@ resolve({ ok: true, copied: false, pasted: false, ambiguous: true, timeout: true
       }
 
       const isExplicitSession = targetModeSnap.mode === "session" && (targetModeSnap.session_key || targetModeSnap.session_title);
+      const canSilentBg = !imgsB64.length && !detectLeadingMention(directText);
 
       // Case 2: Explicit target conversation
       if (isExplicitSession) {
@@ -2314,6 +2335,8 @@ resolve({ ok: true, copied: false, pasted: false, ambiguous: true, timeout: true
           );
           return;
         }
+        const prevViewedKey = currentGeminiSession.key || "";
+        const prevViewedTitle = currentGeminiSession.title || "";
         const res = await sendPayloadToGemini({
           text: directText,
           auto_send: autoSendEnabled,
@@ -2322,23 +2345,38 @@ resolve({ ok: true, copied: false, pasted: false, ambiguous: true, timeout: true
           targetSessionTitle: target.session_title,
           targetConvId: target.gemini_conv_id || "",
           checkBusyAfterSwitch: true,
+          silentBackground: canSilentBg,
         });
         clearOptimistic();
         if (res && res.pasted) {
+          lastDispatchedSessionKey = target.session_key;
           st.lastSentAt = Date.now();
           st.seenBusyAfterSend = false;
           st.consecutiveIdle = 0;
+          if (canSilentBg && prevViewedKey && prevViewedKey !== target.session_key && prevViewedTitle && !["默认会话", "当前会话", "Gemini", "Google Gemini", "新会话", "新对话"].includes(prevViewedTitle)) {
+            const backMeta = findConversationMetaForSession(prevViewedKey, prevViewedTitle);
+            setTimeout(() => {
+              callNativeSwitchConversation({
+                targetSessionKey: prevViewedKey,
+                targetSessionTitle: prevViewedTitle,
+                targetConvId: backMeta?.gemini_conv_id || "",
+                silentBackground: true,
+              }).catch(() => {});
+            }, 450);
+          }
           window.__COOPERATION_HUD__?.onPromptSubmitted?.(rawVal, target.session_key).catch?.(() => {});
-          toast("✓ 已送达「" + target.session_title + "」" + (res.elapsed_ms ? (" (" + res.elapsed_ms + "ms)") : ""));
+          toast("✓ 已无感送达「" + target.session_title + "」" + (res.elapsed_ms ? (" (" + res.elapsed_ms + "ms)") : ""));
           refreshDispatchStatusIndicator().catch(() => {});
           return;
         }
-        if (res && (res.target_busy || res.session_mismatch)) {
+        if (res && (res.target_busy || res.session_mismatch || res.background_deferred)) {
           await enqueueForTarget(
             target,
-            res.target_busy
-              ? ("[" + target.session_title + "] 正在回复中，已排入队列，完成后自动发送")
-              : (res.hint || ("[" + target.session_title + "] 暂未切到目标窗口，已安全入队")),
+            res.background_deferred
+              ? ("[" + target.session_title + "] 已安全入队，待 Gemini 可用时自动无感发送（不抢焦点）")
+              : res.target_busy
+                ? ("[" + target.session_title + "] 正在回复中，已排入队列，完成后自动发送")
+                : (res.hint || ("[" + target.session_title + "] 暂未切到目标窗口，已安全入队")),
           );
           return;
         }
@@ -2372,16 +2410,22 @@ resolve({ ok: true, copied: false, pasted: false, ambiguous: true, timeout: true
         auto_send: autoSendEnabled,
         imagesBase64: imgsB64,
         checkBusyAfterSwitch: true,
+        silentBackground: canSilentBg,
       });
       clearOptimistic();
-      if (res && res.target_busy) {
+      if (res && (res.target_busy || res.background_deferred)) {
         const meta = findConversationMetaForSession(res.session_key || curKey, res.session_title || currentGeminiSession.title);
         const busyTarget = {
           session_key: res.session_key || curKey || "sess_default",
           session_title: res.session_title || currentGeminiSession.title || "默认会话",
           gemini_conv_id: meta?.gemini_conv_id || "",
         };
-        await enqueueForTarget(busyTarget, "[" + busyTarget.session_title + "] 回复中，已加入队列等待自动发送");
+        await enqueueForTarget(
+          busyTarget,
+          res.background_deferred
+            ? ("[" + busyTarget.session_title + "] 已安全入队，待 Gemini 可用时自动无感发送（不抢焦点）")
+            : ("[" + busyTarget.session_title + "] 回复中，已加入队列等待自动发送"),
+        );
         return;
       }
       const sentKey = res?.session_key || curKey || "sess_default";
@@ -2775,11 +2819,34 @@ resolve({ ok: true, copied: false, pasted: false, ambiguous: true, timeout: true
       div.textContent = codeBlocks[i].textContent;
       pre.replaceWith(div);
     }
-    if (window.mermaid && out.querySelector(".mermaid")) {
-      try {
-        await mermaid.run({ nodes: out.querySelectorAll(".mermaid") });
-      } catch (err) {
-        console.warn("Mermaid render warning:", err);
+    if (out.querySelector(".mermaid")) {
+      if (!window.mermaid) {
+        try {
+          if (!window.__mermaidLoadPromise__) {
+            window.__mermaidLoadPromise__ = new Promise((resolve, reject) => {
+              const s = document.createElement("script");
+              s.src = "/cooperation/vendor/mermaid.min.js";
+              s.onload = () => resolve(window.mermaid);
+              s.onerror = () => reject(new Error("mermaid load failed"));
+              document.head.appendChild(s);
+            }).catch((err) => {
+              window.__mermaidLoadPromise__ = null;
+              throw err;
+            });
+          }
+          await window.__mermaidLoadPromise__;
+        } catch (err) {
+          console.warn("Mermaid lazy-load warning:", err);
+        }
+      }
+      if (window.mermaid) {
+        try {
+          const curTheme = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "neutral";
+          mermaid.initialize({ startOnLoad: false, theme: curTheme, securityLevel: "strict" });
+          await mermaid.run({ nodes: out.querySelectorAll(".mermaid") });
+        } catch (err) {
+          console.warn("Mermaid render warning:", err);
+        }
       }
     }
     renderPreviewOutline();

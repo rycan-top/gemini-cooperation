@@ -891,8 +891,11 @@ extension AppDelegate {
                                 ])
                                 return
                             }
-                            // Wait 14ms for SwiftUI/AppKit to enable `send_button` after AXValue mutation
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.014) { [weak self] in
+                            // Poll briefly for SwiftUI/AppKit to enable `send_button` after AXValue mutation
+                            // (background apps may take 40-250ms under App Nap / lower scheduling priority).
+                            let sendBtnDelays: [TimeInterval] = [0.020, 0.055, 0.110, 0.190]
+                            var waitForSendBtn: ((Int) -> Void)!
+                            waitForSendBtn = { [weak self] idx in
                                 guard let self else { return }
                                 let postSnap = self.inspectComposerInWindow(win)
                                 if postSnap.busy {
@@ -911,17 +914,26 @@ extension AppDelegate {
                                     return
                                 }
                                 guard let sendBtn = postSnap.sendButton, postSnap.sendEnabled else {
-                                    self.logPaste("reqId=\(reqId) directAX sendBtn unavailable (enabled=\(postSnap.sendEnabled)), falling back to Return")
+                                    if idx + 1 < sendBtnDelays.count {
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + sendBtnDelays[idx + 1]) {
+                                            waitForSendBtn(idx + 1)
+                                        }
+                                        return
+                                    }
+                                    self.logPaste("reqId=\(reqId) directAX sendBtn unavailable after \(sendBtnDelays.count) checks (enabled=\(postSnap.sendEnabled)), falling back")
                                     runClipboardFallback(true)
                                     return
                                 }
                                 let pressErr = AXUIElementPerformAction(sendBtn, kAXPressAction as CFString)
-                                let verifyCleared: (_ attempt: Int) -> Void = { attempt in
+                                let verifyDelays: [TimeInterval] = [0.040, 0.090, 0.160, 0.240, 0.350]
+                                var verifyCleared: ((Int) -> Void)!
+                                verifyCleared = { [weak self] attemptIdx in
+                                    guard let self else { return }
                                     let afterVal = self.axStringAttr(composer, kAXValueAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
                                     if afterVal.isEmpty {
                                         self.recordNativeSendSuccess(actualKey)
                                         let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - pasteStartTs) * 1000)
-                                        self.logPaste("sent ok directAX=true pressErr=\(pressErr.rawValue) attempt=\(attempt) textLen=\(text.count) elapsedMs=\(elapsedMs)")
+                                        self.logPaste("sent ok directAX=true pressErr=\(pressErr.rawValue) attempt=\(attemptIdx + 1) textLen=\(text.count) elapsedMs=\(elapsedMs)")
                                         finishPaste([
                                             "ok": true,
                                             "copied": false,
@@ -933,70 +945,88 @@ extension AppDelegate {
                                             "session_key": actualKey,
                                             "session_title": actualTitle,
                                         ])
-                                    } else if attempt == 1 {
-                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.075) { [weak self] in
-                                            guard let self else { return }
-                                            let afterVal2 = self.axStringAttr(composer, kAXValueAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
-                                            if afterVal2.isEmpty {
-                                                self.recordNativeSendSuccess(actualKey)
-                                                let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - pasteStartTs) * 1000)
-                                                self.logPaste("sent ok directAX=true pressErr=\(pressErr.rawValue) attempt=2 textLen=\(text.count) elapsedMs=\(elapsedMs)")
+                                        return
+                                    }
+                                    let stCheck = self.inspectComposerInWindow(win)
+                                    if stCheck.busy && !stCheck.awaitingApproval && pressErr == .success {
+                                        // We already verified Gemini was IDLE before AXPress(send_button).
+                                        // Transitioning to busy right after pressErr=0 proves submission succeeded
+                                        // even if SwiftUI's AXTextArea value attribute lags behind clearing.
+                                        _ = AXUIElementSetAttributeValue(composer, kAXValueAttribute as CFString, "" as CFTypeRef)
+                                        self.recordNativeSendSuccess(actualKey)
+                                        let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - pasteStartTs) * 1000)
+                                        self.logPaste("sent ok directAX=true confirmedByBusy=true pressErr=\(pressErr.rawValue) attempt=\(attemptIdx + 1) textLen=\(text.count) elapsedMs=\(elapsedMs)")
+                                        finishPaste([
+                                            "ok": true,
+                                            "copied": false,
+                                            "pasted": true,
+                                            "auto_sent": true,
+                                            "elapsed_ms": elapsedMs,
+                                            "waited_upload_ms": 0,
+                                            "image_count": 0,
+                                            "session_key": actualKey,
+                                            "session_title": actualTitle,
+                                        ])
+                                        return
+                                    }
+                                    if attemptIdx + 1 < verifyDelays.count {
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + verifyDelays[attemptIdx + 1]) {
+                                            verifyCleared(attemptIdx + 1)
+                                        }
+                                        return
+                                    }
+                                    if stCheck.busy {
+                                        _ = AXUIElementSetAttributeValue(composer, kAXValueAttribute as CFString, "" as CFTypeRef)
+                                        self.logPaste("reqId=\(reqId) directAX NOT_SUBMITTED (busy/approval after pressErr=\(pressErr.rawValue)), rolled back text")
+                                        finishPaste([
+                                            "ok": true,
+                                            "copied": false,
+                                            "pasted": false,
+                                            "auto_sent": false,
+                                            "target_busy": true,
+                                            "session_key": actualKey,
+                                            "session_title": actualTitle,
+                                            "hint": "Gemini 当前正忙或等待确认，消息已退回队列等待",
+                                        ])
+                                        return
+                                    }
+                                    if silentBackground && pressErr == .success {
+                                        // In silent background mode, if AXPress returned .success yet composer didn't clear:
+                                        // only release back to pending if our exact text is still sitting untouched AND we can cleanly clear it;
+                                        // otherwise mark ambiguous to guarantee zero duplicate sends.
+                                        let expectedTrim = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                                        if afterVal == expectedTrim {
+                                            _ = AXUIElementSetAttributeValue(composer, kAXValueAttribute as CFString, "" as CFTypeRef)
+                                            let clearedCheck = self.axStringAttr(composer, kAXValueAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
+                                            if clearedCheck.isEmpty {
+                                                self.logPaste("reqId=\(reqId) directAX silentBackground unsubmitted after AXPress; rolled back cleanly & deferred")
                                                 finishPaste([
-                                                    "ok": true,
-                                                    "copied": false,
-                                                    "pasted": true,
-                                                    "auto_sent": true,
-                                                    "elapsed_ms": elapsedMs,
-                                                    "waited_upload_ms": 0,
-                                                    "image_count": 0,
-                                                    "session_key": actualKey,
-                                                    "session_title": actualTitle,
+                                                    "ok": true, "copied": false, "pasted": false, "auto_sent": false,
+                                                    "background_deferred": true,
+                                                    "session_key": actualKey, "session_title": actualTitle,
+                                                    "hint": "后台无感发送暂未触发提交，已清理输入框并延期重试（不抢焦点）",
                                                 ])
-                                            } else {
-                                                let stCheck = self.inspectComposerInWindow(win)
-                                                if stCheck.busy && !stCheck.awaitingApproval && pressErr == .success {
-                                                    // We already verified Gemini was IDLE before AXPress(send_button).
-                                                    // Transitioning to busy (generating) right after pressErr=0 proves the message WAS submitted
-                                                    // even if SwiftUI's AXTextArea value attribute lags behind clearing.
-                                                    _ = AXUIElementSetAttributeValue(composer, kAXValueAttribute as CFString, "" as CFTypeRef)
-                                                    self.recordNativeSendSuccess(actualKey)
-                                                    let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - pasteStartTs) * 1000)
-                                                    self.logPaste("sent ok directAX=true confirmedByBusy=true pressErr=\(pressErr.rawValue) textLen=\(text.count) elapsedMs=\(elapsedMs)")
-                                                    finishPaste([
-                                                        "ok": true,
-                                                        "copied": false,
-                                                        "pasted": true,
-                                                        "auto_sent": true,
-                                                        "elapsed_ms": elapsedMs,
-                                                        "waited_upload_ms": 0,
-                                                        "image_count": 0,
-                                                        "session_key": actualKey,
-                                                        "session_title": actualTitle,
-                                                    ])
-                                                } else if stCheck.busy {
-                                                    _ = AXUIElementSetAttributeValue(composer, kAXValueAttribute as CFString, "" as CFTypeRef)
-                                                    self.logPaste("reqId=\(reqId) directAX NOT_SUBMITTED (busy/approval after pressErr=\(pressErr.rawValue)), rolled back text")
-                                                    finishPaste([
-                                                        "ok": true,
-                                                        "copied": false,
-                                                        "pasted": false,
-                                                        "auto_sent": false,
-                                                        "target_busy": true,
-                                                        "session_key": actualKey,
-                                                        "session_title": actualTitle,
-                                                        "hint": "Gemini 当前正忙或等待确认，消息已退回队列等待",
-                                                    ])
-                                                } else {
-                                                    self.logPaste("reqId=\(reqId) directAX AXPress did not clear composer (pressErr=\(pressErr.rawValue)), activating + Return")
-                                                    runClipboardFallback(true)
-                                                }
+                                                return
                                             }
                                         }
+                                        self.logPaste("reqId=\(reqId) directAX silentBackground ambiguous after pressErr=0; refusing auto-requeue to prevent duplicate")
+                                        finishPaste([
+                                            "ok": true, "copied": false, "pasted": false, "auto_sent": false,
+                                            "ambiguous": true,
+                                            "session_key": actualKey, "session_title": actualTitle,
+                                            "hint": "后台发送结果待确认，已保留为处理中防止重复发送",
+                                        ])
+                                        return
                                     }
+                                    self.logPaste("reqId=\(reqId) directAX AXPress did not clear composer (pressErr=\(pressErr.rawValue)), activating + Return")
+                                    runClipboardFallback(true)
                                 }
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.028) {
-                                    verifyCleared(1)
+                                DispatchQueue.main.asyncAfter(deadline: .now() + verifyDelays[0]) {
+                                    verifyCleared(0)
                                 }
+                            }
+                            DispatchQueue.main.asyncAfter(deadline: .now() + sendBtnDelays[0]) {
+                                waitForSendBtn(0)
                             }
                             return
                         }

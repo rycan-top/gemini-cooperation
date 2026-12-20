@@ -848,9 +848,13 @@ export function organizeConversation({
       .get(normalizedGeminiId);
   }
   if (!existing && normalizedSessionKey && normalizedSessionKey !== "sess_default") {
-    existing = db
-      .prepare("SELECT * FROM conversations WHERE session_key = ?")
-      .get(normalizedSessionKey);
+    existing = normalizedGeminiId
+      ? db
+          .prepare("SELECT * FROM conversations WHERE session_key = ? AND (gemini_conv_id IS NULL OR gemini_conv_id = '')")
+          .get(normalizedSessionKey)
+      : db
+          .prepare("SELECT * FROM conversations WHERE session_key = ?")
+          .get(normalizedSessionKey);
   }
 
   const cleanGeminiId =

@@ -103,8 +103,11 @@ extension AppDelegate {
             }
         }
 
-        // Always restore composer cleanly back to empty string
+        // Always restore composer cleanly back to empty string and dismiss the @ popover if lingering
         _ = AXUIElementSetAttributeValue(comp, kAXValueAttribute as CFString, "" as CFTypeRef)
+        if let pop = popover {
+            _ = AXUIElementPerformAction(pop, kAXCancelAction as CFString)
+        }
         logPaste("fetchGeminiMentions query=\(query) count=\(results.count)")
         return results
     }
@@ -579,6 +582,11 @@ extension AppDelegate {
             return
         }
 
+        // Capture initial title before switching so waitForWindowMatch never falsely
+        // treats the already-open conversation as a successful switch.
+        let curActive = currentFocusedGeminiTitleAndKey()
+        let initialTitleBeforeSwitch = curActive.title
+
         let finishAfterPress: (_ method: String) -> Void = { [weak self] method in
             guard let self else { return }
             if !silentBackground {
@@ -598,8 +606,14 @@ extension AppDelegate {
                 ])
                 return
             }
-            // Fast polling (every 25ms, max 400ms) until window title reflects target conversation
-            self.waitForWindowMatch(targetKey: targetKey, targetTitle: targetTitle, targetConvId: targetConvId, attemptsLeft: 16) { matched, curKey, curTitle in
+            // Fast polling (every 25ms, max 800ms) until window title reflects target conversation
+            self.waitForWindowMatch(
+                targetKey: targetKey,
+                targetTitle: targetTitle,
+                targetConvId: targetConvId,
+                initialTitle: initialTitleBeforeSwitch,
+                attemptsLeft: 32
+            ) { matched, curKey, curTitle in
                 let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - t0) * 1000)
                 self.logPaste("verifiedSwitch matched=\(matched) method=\(method) title=\(curTitle) elapsedMs=\(elapsedMs)")
                 completion([
@@ -614,7 +628,6 @@ extension AppDelegate {
         }
 
         // Strategy -1 (INSTANT ~1ms): Already on the target conversation -> zero switch overhead!
-        let curActive = currentFocusedGeminiTitleAndKey()
         if (!targetKey.isEmpty && curActive.key == targetKey) ||
            (!targetTitle.isEmpty && titlesMatch(curActive.title, targetTitle)) {
             let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - t0) * 1000)
@@ -684,19 +697,36 @@ extension AppDelegate {
         targetKey: String,
         targetTitle: String,
         targetConvId: String,
+        initialTitle: String = "",
         attemptsLeft: Int,
         completion: @escaping (Bool, String, String) -> Void
     ) {
         let cur = currentFocusedGeminiTitleAndKey()
-        let matched = (!targetKey.isEmpty && cur.key == targetKey) ||
-                      (!targetTitle.isEmpty && titlesMatch(cur.title, targetTitle)) ||
-                      (!targetConvId.isEmpty && !isGenericSessionTitle(cur.title))
+        let hasIdentityHint = (!targetKey.isEmpty && targetKey != "sess_default")
+            || (!targetTitle.isEmpty && !isGenericSessionTitle(targetTitle))
+        let matched: Bool
+        if hasIdentityHint {
+            matched = (!targetKey.isEmpty && cur.key == targetKey)
+                || (!targetTitle.isEmpty && titlesMatch(cur.title, targetTitle))
+        } else {
+            // Only when caller gave solely targetConvId (no key/title) accept a title change to a non-generic chat.
+            matched = !targetConvId.isEmpty
+                && !isGenericSessionTitle(cur.title)
+                && (initialTitle.isEmpty || cur.title != initialTitle)
+        }
         if matched || attemptsLeft <= 0 {
             completion(matched, cur.key, cur.title)
             return
         }
-        DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + 0.015) { [weak self] in
-            self?.waitForWindowMatch(targetKey: targetKey, targetTitle: targetTitle, targetConvId: targetConvId, attemptsLeft: attemptsLeft - 1, completion: completion)
+        DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + 0.025) { [weak self] in
+            self?.waitForWindowMatch(
+                targetKey: targetKey,
+                targetTitle: targetTitle,
+                targetConvId: targetConvId,
+                initialTitle: initialTitle,
+                attemptsLeft: attemptsLeft - 1,
+                completion: completion
+            )
         }
     }
 

@@ -443,19 +443,34 @@ extension AppDelegate {
     func cleanSidebarConversationDescription(_ raw: String) -> (title: String, isPinned: Bool) {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         var pinned = false
-        for suffix in ["，已固定", ", 已固定", ", Pinned", "，Pinned"] {
-            if s.hasSuffix(suffix) {
-                s = String(s.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-                pinned = true
+        let pinSuffixes = ["，已固定", ", 已固定", ", Pinned", "，Pinned", ", pinned", "，pinned"]
+        let statusSuffixes = [
+            "，准备就绪", ", 准备就绪", ", Ready", "，Ready", ", ready", "，ready",
+            "，需要注意", ", 需要注意", ", needs attention", "，needs attention", ", Needs attention",
+            "，正在生成", ", 正在生成", "，正在回复", ", 正在回复", "，生成中", ", 生成中",
+            ", Generating", "，Generating", ", generating", "，generating",
+            ", Responding", "，Responding", ", responding", "，responding",
+            "，等待确认", ", 等待确认", "，等待回复", ", 等待回复",
+        ]
+        // Loop because Gemini.app nests status/pin markers around quotes, e.g.
+        // `“标题，已固定”，准备就绪` -> strip status -> strip quotes -> strip pin.
+        for _ in 0..<4 {
+            let before = s
+            for suffix in statusSuffixes {
+                if s.hasSuffix(suffix) {
+                    s = String(s.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                }
             }
-        }
-        for suffix in ["，需要注意", ", 需要注意", ", needs attention", "，needs attention", ", Needs attention"] {
-            if s.hasSuffix(suffix) {
-                s = String(s.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            for suffix in pinSuffixes {
+                if s.hasSuffix(suffix) {
+                    s = String(s.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    pinned = true
+                }
             }
-        }
-        if (s.hasPrefix("“") && s.hasSuffix("”")) || (s.hasPrefix("\"") && s.hasSuffix("\"")) {
-            s = String(s.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+            if (s.hasPrefix("“") && s.hasSuffix("”")) || (s.hasPrefix("\"") && s.hasSuffix("\"")) || (s.hasPrefix("‘") && s.hasSuffix("’")) {
+                s = String(s.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if s == before { break }
         }
         return (s, pinned)
     }

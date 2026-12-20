@@ -831,6 +831,7 @@
             text: res.retry_prompt,
             auto_send: true,
             targetSessionKey: sKey,
+            silentBackground: true,
           });
         }
         return res;

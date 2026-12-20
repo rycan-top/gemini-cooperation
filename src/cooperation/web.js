@@ -89,6 +89,72 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const VENDOR_DIR = path.join(__dirname, "vendor");
 const HUD_DIR = path.join(__dirname, "hud");
+const VENDOR_CACHE_DIR = path.join(homeDir(), ".gemini-cooperation", "vendor-cache");
+const MERMAID_CDN_URLS = [
+  "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js",
+  "https://unpkg.com/mermaid@11/dist/mermaid.min.js",
+];
+let _cachedBundledServerRoot = undefined;
+let _mermaidDownloadPromise = null;
+
+function getBundledServerRoot() {
+  if (_cachedBundledServerRoot !== undefined) return _cachedBundledServerRoot;
+  try {
+    const serverRoot = path.resolve(__dirname, "..", "..");
+    const realMods = fs.realpathSync(path.join(serverRoot, "node_modules"));
+    const candidate = path.dirname(realMods);
+    _cachedBundledServerRoot = candidate !== serverRoot ? candidate : null;
+  } catch {
+    _cachedBundledServerRoot = null;
+  }
+  return _cachedBundledServerRoot;
+}
+
+function resolveStaticAssetFile(primaryDir, fallbackSubdir, relPath) {
+  const candidates = [primaryDir];
+  const bundledRoot = getBundledServerRoot();
+  if (bundledRoot) candidates.push(path.join(bundledRoot, fallbackSubdir));
+  for (const baseDir of candidates) {
+    const resolved = path.resolve(baseDir, relPath);
+    if (resolved.startsWith(baseDir + path.sep) && fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
+      return resolved;
+    }
+  }
+  return null;
+}
+
+async function ensureCachedMermaidFile() {
+  const cachedFile = path.join(VENDOR_CACHE_DIR, "mermaid.min.js");
+  if (fs.existsSync(cachedFile) && fs.statSync(cachedFile).size > 100_000) {
+    return cachedFile;
+  }
+  if (_mermaidDownloadPromise) return _mermaidDownloadPromise;
+  _mermaidDownloadPromise = (async () => {
+    await fsp.mkdir(VENDOR_CACHE_DIR, { recursive: true });
+    for (const cdnUrl of MERMAID_CDN_URLS) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 15_000);
+      try {
+        const resp = await fetch(cdnUrl, { signal: ctrl.signal });
+        if (!resp.ok) continue;
+        const buf = Buffer.from(await resp.arrayBuffer());
+        if (buf.byteLength < 100_000) continue;
+        const tmpFile = `${cachedFile}.tmp.${process.pid}`;
+        await fsp.writeFile(tmpFile, buf);
+        await fsp.rename(tmpFile, cachedFile);
+        return cachedFile;
+      } catch {
+        // try next mirror
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    return null;
+  })().finally(() => {
+    _mermaidDownloadPromise = null;
+  });
+  return _mermaidDownloadPromise;
+}
 const VENDOR_MIME = {
   ".js": "application/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
@@ -360,8 +426,8 @@ export async function handleCooperationRequest(req, res, pathname, url) {
 
   if (effectivePath.startsWith("/cooperation/hud/") && req.method === "GET") {
     const relPath = decodeURIComponent(effectivePath.slice("/cooperation/hud/".length));
-    const resolved = path.resolve(HUD_DIR, relPath);
-    if (!resolved.startsWith(HUD_DIR + path.sep) || !fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+    const resolved = resolveStaticAssetFile(HUD_DIR, path.join("src", "cooperation", "hud"), relPath);
+    if (!resolved) {
       sendJson(res, 404, { error: "HUD asset not found" });
       return true;
     }
@@ -395,8 +461,11 @@ export async function handleCooperationRequest(req, res, pathname, url) {
 
   if (pathname.startsWith("/cooperation/vendor/") && req.method === "GET") {
     const relPath = decodeURIComponent(pathname.slice("/cooperation/vendor/".length));
-    const resolved = path.resolve(VENDOR_DIR, relPath);
-    if (!resolved.startsWith(VENDOR_DIR + path.sep) || !fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+    let resolved = resolveStaticAssetFile(VENDOR_DIR, path.join("src", "cooperation", "vendor"), relPath);
+    if (!resolved && relPath === "mermaid.min.js") {
+      resolved = await ensureCachedMermaidFile();
+    }
+    if (!resolved) {
       sendJson(res, 404, { error: "Vendor asset not found" });
       return true;
     }
@@ -1165,64 +1234,100 @@ export async function handleCooperationRequest(req, res, pathname, url) {
 
       let createdCount = 0;
       let updatedCount = 0;
+      let errorCount = 0;
       let primaryConv = null;
 
+      const cleanSidebarTitle = (raw) => {
+        let s = String(raw || "").trim();
+        let pinned = false;
+        const pinRe = /(?:[，,]\s*(?:已固定|pinned))$/i;
+        const statusRe = /(?:[，,]\s*(?:准备就绪|ready|需要注意|needs attention|正在生成|正在回复|生成中|generating|responding|等待确认|等待回复))$/i;
+        for (let i = 0; i < 4; i += 1) {
+          const prev = s;
+          s = s.replace(statusRe, "").trim();
+          if (pinRe.test(s)) {
+            pinned = true;
+            s = s.replace(pinRe, "").trim();
+          }
+          if ((s.startsWith("“") && s.endsWith("”")) || (s.startsWith("\"") && s.endsWith("\"")) || (s.startsWith("‘") && s.endsWith("’"))) {
+            s = s.slice(1, -1).trim();
+          }
+          if (s === prev) break;
+        }
+        return { title: s, isPinned: pinned };
+      };
+
       const upsertTrackedConv = ({ rawTitle, rawSessionKey = "", rawConvId = "", isPinned = false }) => {
-        const cleanTitle = String(rawTitle || "").trim();
+        const cleaned = cleanSidebarTitle(rawTitle);
+        const cleanTitle = cleaned.title;
+        const effectivePinned = Boolean(isPinned || cleaned.isPinned);
         if (genericTitles.has(cleanTitle) || cleanTitle.length < 2) return null;
         const cleanConvId = String(rawConvId || "").trim();
-        const sKey = String(rawSessionKey || "").trim() || makeSessionKeyFromTitle(cleanTitle);
+        const sKey = makeSessionKeyFromTitle(cleanTitle) || String(rawSessionKey || "").trim();
         if ((cleanConvId && dismissedSet.has(cleanConvId)) || (sKey && dismissedSet.has(sKey))) {
           return null;
         }
         const localMeta = cleanConvId ? localById.get(cleanConvId) : null;
         const realUpdatedAt = localMeta?.last_reply_at || localMeta?.updated_at || undefined;
 
-        const found = existingAll.find(
-          (c) =>
-            (cleanConvId && c.gemini_conv_id === cleanConvId) ||
-            (sKey && sKey !== "sess_default" && c.session_key === sKey) ||
-            String(c.title || "").trim().toLowerCase() === cleanTitle.toLowerCase(),
-        );
-
-        if (found) {
-          const needsId = Boolean(cleanConvId) && found.gemini_conv_id !== cleanConvId;
-          const needsKey = !found.session_key || found.session_key === "sess_default" || found.session_key !== sKey;
-          const needsTitle = found.title !== cleanTitle;
-          const needsPin = isPinned && !found.is_starred;
-          const foundMs = found.updated_at ? Date.parse(found.updated_at) : 0;
-          const realMs = realUpdatedAt ? Date.parse(realUpdatedAt) : 0;
-          const needsTime = Boolean(realMs) && (!Number.isFinite(foundMs) || realMs > foundMs);
-          if (needsId || needsKey || needsTitle || needsPin || needsTime) {
-            const nextUpdatedAt = needsTime ? realUpdatedAt : (found.updated_at || realUpdatedAt);
-            const updated = organizeConversation({
-              id: found.id,
-              title: cleanTitle,
-              gemini_conv_id: cleanConvId || undefined,
-              session_key: sKey,
-              is_starred: needsPin ? true : undefined,
-              updated_at: nextUpdatedAt,
-            });
-            Object.assign(found, updated);
-            updatedCount += 1;
-            return updated;
-          }
-          return found;
+        // Pass 1: exact gemini_conv_id match takes strict priority so two distinct
+        // chats with the same title never collide or trigger UNIQUE constraint errors.
+        let found = cleanConvId
+          ? (existingAll.find((c) => c.gemini_conv_id === cleanConvId) || null)
+          : null;
+        // Pass 2: only match unbound records (no conflicting gemini_conv_id) by session_key/title
+        if (!found) {
+          found = existingAll.find(
+            (c) =>
+              (!cleanConvId || !c.gemini_conv_id) &&
+              ((sKey && sKey !== "sess_default" && c.session_key === sKey) ||
+                String(c.title || "").trim().toLowerCase() === cleanTitle.toLowerCase()),
+          ) || null;
         }
 
-        const created = organizeConversation({
-          title: cleanTitle,
-          session_key: sKey,
-          gemini_conv_id: cleanConvId || undefined,
-          folder_id: null,
-          is_starred: Boolean(isPinned),
-          tags: [],
-          summary: "",
-          updated_at: realUpdatedAt,
-        });
-        existingAll.push(created);
-        createdCount += 1;
-        return created;
+        try {
+          if (found) {
+            const needsId = Boolean(cleanConvId) && found.gemini_conv_id !== cleanConvId;
+            const needsKey = !found.session_key || found.session_key === "sess_default" || found.session_key !== sKey;
+            const needsTitle = found.title !== cleanTitle;
+            const needsPin = effectivePinned && !found.is_starred;
+            const foundMs = found.updated_at ? Date.parse(found.updated_at) : 0;
+            const realMs = realUpdatedAt ? Date.parse(realUpdatedAt) : 0;
+            const needsTime = Boolean(realMs) && (!Number.isFinite(foundMs) || realMs > foundMs);
+            if (needsId || needsKey || needsTitle || needsPin || needsTime) {
+              const nextUpdatedAt = needsTime ? realUpdatedAt : (found.updated_at || realUpdatedAt);
+              const updated = organizeConversation({
+                id: found.id,
+                title: cleanTitle,
+                gemini_conv_id: cleanConvId || undefined,
+                session_key: sKey,
+                is_starred: needsPin ? true : undefined,
+                updated_at: nextUpdatedAt,
+              });
+              Object.assign(found, updated);
+              updatedCount += 1;
+              return updated;
+            }
+            return found;
+          }
+
+          const created = organizeConversation({
+            title: cleanTitle,
+            session_key: sKey,
+            gemini_conv_id: cleanConvId || undefined,
+            folder_id: null,
+            is_starred: effectivePinned,
+            tags: [],
+            summary: "",
+            updated_at: realUpdatedAt,
+          });
+          existingAll.push(created);
+          createdCount += 1;
+          return created;
+        } catch {
+          errorCount += 1;
+          return null;
+        }
       };
 
       // Primary source: exact sidebar.conversation.<c_xxxx> items from Gemini.app AX tree
@@ -1260,6 +1365,7 @@ export async function handleCooperationRequest(req, res, pathname, url) {
         created: createdCount > 0,
         created_count: createdCount,
         updated_count: updatedCount,
+        error_count: errorCount,
         local_store_available: localStore.available,
         local_store_count: localStore.sessions.length,
         conversation: primaryConv,

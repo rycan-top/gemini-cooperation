@@ -1521,10 +1521,17 @@ export const CLIENT_SCRIPT_PART = `(() => {
         const foundCnt = status?.sidebarConversations?.length || status?.sidebarTitles?.length || 0;
         if (status?.trusted === false) {
           toast("请先开启「辅助功能」权限，才能同步 Gemini.app 会话列表");
+        } else if (status?.nativeReason === "timeout") {
+          toast("扫描 Gemini 侧边栏超时，请确认 Gemini 窗口未卡顿后重试");
+        } else if (status?.trackError) {
+          toast("同步入库失败：" + status.trackError);
         } else if (!status?.hasActiveWindow) {
           toast("Gemini.app 窗口当前未显示，请先显示 Gemini 窗口并展开左侧边栏后再点同步");
         } else if (foundCnt > 0) {
-          toast("同步完成：已拉取 " + foundCnt + " 条 Gemini 对话（全部绑定真实 ID）");
+          const added = status?.trackResult?.created_count || 0;
+          const updated = status?.trackResult?.updated_count || 0;
+          const suffix = (added || updated) ? ("（新增 " + added + "，更新 " + updated + "）") : "（全部已是最新）";
+          toast("同步完成：已扫描 " + foundCnt + " 条 Gemini 对话" + suffix);
         } else {
           toast("未在侧边栏扫到对话，请确认 Gemini 左侧边栏已展开");
         }

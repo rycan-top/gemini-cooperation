@@ -177,6 +177,30 @@ try {
   });
   assert.equal(badRes.status, 400);
   assert.match((await badRes.json()).error, /暂不支持附件/);
+
+  // Session sync auto-track: duplicate titles with distinct conv_ids + nested status/pin quotes
+  const trackRes = await fetch(`${baseUrl}/api/cooperation/conversations/auto-track`, {
+    method: "POST",
+    headers: authHeaders,
+    body: JSON.stringify({
+      sidebar_conversations: [
+        { conv_id: "c_dup_1", title: "Test Message" },
+        { conv_id: "c_dup_2", title: "Test Message" },
+        { conv_id: "c_pinned_ready", title: "“下拉选择框统一优化方案，已固定”，准备就绪" },
+      ],
+    }),
+  });
+  assert.equal(trackRes.status, 200);
+  const trackBody = await trackRes.json();
+  assert.equal(trackBody.ok, true);
+  assert.equal(trackBody.error_count, 0);
+  assert.equal(trackBody.created_count, 3, "duplicate-title chats with distinct conv_ids both persist");
+  const stateAfterTrack = await (await fetch(`${baseUrl}/api/cooperation/state`)).json();
+  const dupConvs = stateAfterTrack.conversations.filter((c) => c.title === "Test Message");
+  assert.equal(dupConvs.length, 2, "both duplicate-title conversations kept separately");
+  const cleanedPinned = stateAfterTrack.conversations.find((c) => c.gemini_conv_id === "c_pinned_ready");
+  assert.equal(cleanedPinned?.title, "下拉选择框统一优化方案");
+  assert.equal(cleanedPinned?.is_starred, true);
 } finally {
   server.close();
 }
@@ -202,11 +226,18 @@ try {
   const client = fs.readFileSync(new URL("../src/cooperation/web_client_send.js", import.meta.url), "utf8");
   assert.ok(!client.includes("anySessionBusy"), "other sessions generating must not block idle target");
   assert.ok(client.includes("silentBackground: true"), "auto-drain sends silently");
+  assert.ok(client.includes("silentBackground: canSilentBg"), "manual text sends use silent background without stealing focus");
+  assert.ok(client.includes("focusedHasDraft"), "cross-session dispatch never switches away when viewed composer has draft text");
+  assert.ok(client.includes("lastDispatchedSessionKey"), "round-robin prevents one session from starving others");
   assert.ok(client.includes("ambiguous: true"), "native timeout is ambiguous, not blind re-queue");
+  assert.ok(!client.includes('refreshLiveGeminiMentions("", false)'), "app load/refresh must not inject @ into Gemini.app");
   const bridge = fs.readFileSync(new URL("../apps/gemini-cooperation-menubar/bridge.swift", import.meta.url), "utf8");
   assert.ok(bridge.includes("background_deferred"), "silent mode defers instead of activating Gemini");
+  assert.ok(bridge.includes("sendBtnDelays"), "direct AX polls briefly for background send_button readiness");
+  assert.ok(bridge.includes("verifyDelays"), "direct AX polls composer clear before deciding failure");
   const ax = fs.readFileSync(new URL("../apps/gemini-cooperation-menubar/gemini_ax.swift", import.meta.url), "utf8");
   assert.ok(ax.includes("silentBackground: Bool = false"), "switch supports silent background");
+  assert.ok(ax.includes("hasIdentityHint"), "waitForWindowMatch never falsely matches previous session when convId is set");
 }
 
 console.log("queue_features.test.js passed");
