@@ -241,58 +241,67 @@ jobs:
             echo "No notarization secrets configured; skipping Apple notarization."
           fi
 
-      - name: Build standalone .app & .dmg
+      - name: Build slim DMGs (universal-lite + per-arch arm64/x86_64 standalone)
         env:
           SPARKLE_PUBLIC_ED_KEY: ${{ secrets.SPARKLE_PUBLIC_ED_KEY }}
           COOPERATION_SPARKLE_FEED_URL: https://github.com/${{ github.repository }}/releases/latest/download/appcast.xml
         run: |
-          ARGS=(--both --arch universal --version "${{ steps.meta.outputs.version }}")
+          VER="${{ steps.meta.outputs.version }}"
+          COMMON_ARGS=(--dmg --version "${VER}")
           if [[ "${{ steps.sparkle.outputs.enabled }}" == "true" ]]; then
             export SPARKLE_FRAMEWORK_PATH="${PWD}/apps/gemini-cooperation-menubar/vendor/Sparkle.framework"
           fi
           if [[ "${{ steps.notary.outputs.enabled }}" == "true" ]]; then
-            ARGS+=(--notarize)
+            COMMON_ARGS+=(--notarize)
           fi
-          bash apps/gemini-cooperation-menubar/build.sh "${ARGS[@]}"
+          # 1. Universal Lite (~4-5 MB): arm64 + x86_64 Swift shell, reuses system Node 22+
+          bash apps/gemini-cooperation-menubar/build.sh --lite --arch universal "${COMMON_ARGS[@]}"
+          # 2. Split per-arch Standalone (~30 MB each instead of 70+ MB universal dual-Node):
+          bash apps/gemini-cooperation-menubar/build.sh --arch arm64 "${COMMON_ARGS[@]}"
+          bash apps/gemini-cooperation-menubar/build.sh --arch x86_64 "${COMMON_ARGS[@]}"
 
-      - name: Verify built DMG & embedded standalone Node runtime
+      - name: Verify built DMGs & embedded standalone Node runtimes
         env:
           CODESIGN_SIGNED: ${{ steps.codesign.outputs.signed }}
         run: |
           VER="${{ steps.meta.outputs.version }}"
-          DMG_PATH="dist/Gemini-Cooperation-${VER}-universal-standalone.dmg"
-          VERIFY_MNT="${RUNNER_TEMP}/verify-dmg-mnt"
-          mkdir -p "${VERIFY_MNT}"
-          trap 'hdiutil detach "${VERIFY_MNT}" -quiet 2>/dev/null || true; rmdir "${VERIFY_MNT}" 2>/dev/null || true' EXIT
-          hdiutil verify "${DMG_PATH}"
-          hdiutil attach "${DMG_PATH}" -mountpoint "${VERIFY_MNT}" -nobrowse -readonly -quiet
-          APP_PATH="${VERIFY_MNT}/Gemini Cooperation.app"
-          codesign --verify --deep --strict "${APP_PATH}"
-          # When a fixed signing identity is configured, prove the shipped
-          # app actually carries it: the designated requirement must anchor
-          # on the certificate, not on the cdhash (ad-hoc). A cdhash-only
-          # requirement is what makes macOS drop the Accessibility grant
-          # on every update.
-          DESIGNATED_REQUIREMENT="$(codesign -dr - "${APP_PATH}" 2>&1)"
-          echo "Designated requirement: ${DESIGNATED_REQUIREMENT}"
-          if [[ "${CODESIGN_SIGNED}" == "true" ]]; then
-            if ! grep -q "certificate" <<< "${DESIGNATED_REQUIREMENT}" || grep -q "cdhash" <<< "${DESIGNATED_REQUIREMENT}"; then
-              echo "::error::Signing identity was configured but the built app's designated requirement is not certificate-anchored; refusing to ship a build that would lose Accessibility permission on update."
-              exit 1
+          verify_dmg() {
+            local dmg="$1" expected_app_archs="$2" expected_node_arch="$3" run_doctor="$4"
+            local mnt="${RUNNER_TEMP}/verify-dmg-mnt-$(basename "${dmg}" .dmg)"
+            mkdir -p "${mnt}"
+            hdiutil verify "${dmg}"
+            hdiutil attach "${dmg}" -mountpoint "${mnt}" -nobrowse -readonly -quiet
+            local app="${mnt}/Gemini Cooperation.app"
+            codesign --verify --deep --strict "${app}"
+            local dr
+            dr="$(codesign -dr - "${app}" 2>&1)"
+            echo "[$(basename "${dmg}")] Designated requirement: ${dr}"
+            if [[ "${CODESIGN_SIGNED}" == "true" ]]; then
+              if ! grep -q "certificate" <<< "${dr}" || grep -q "cdhash" <<< "${dr}"; then
+                hdiutil detach "${mnt}" -quiet 2>/dev/null || true
+                echo "::error::Signing identity was configured but $(basename "${dmg}") is not certificate-anchored."
+                exit 1
+              fi
             fi
-            echo "✓ Fixed signing identity verified in designated requirement."
-          fi
-          echo "Embedded node size: $(ls -lh "${APP_PATH}/Contents/MacOS/node" | awk '{print $5}')"
-          echo "App binary archs: $(lipo -archs "${APP_PATH}/Contents/MacOS/GeminiCooperation")"
-          echo "Embedded node archs: $(lipo -archs "${APP_PATH}/Contents/MacOS/node")"
-          for arch in arm64 x86_64; do
-            lipo -archs "${APP_PATH}/Contents/MacOS/GeminiCooperation" | grep -qw "${arch}" || { echo "App binary missing ${arch} slice" >&2; exit 1; }
-            lipo -archs "${APP_PATH}/Contents/MacOS/node" | grep -qw "${arch}" || { echo "Embedded node missing ${arch} slice" >&2; exit 1; }
-          done
-          otool -L "${APP_PATH}/Contents/MacOS/node"
-          "${APP_PATH}/Contents/MacOS/node" -v
-          "${APP_PATH}/Contents/MacOS/node" "${APP_PATH}/Contents/Resources/server/src/index.js" --doctor | head -n 15
-          echo "✓ DMG self-contained runtime check passed."
+            for arch in ${expected_app_archs}; do
+              lipo -archs "${app}/Contents/MacOS/GeminiCooperation" | grep -qw "${arch}" || { hdiutil detach "${mnt}" -quiet 2>/dev/null || true; echo "App binary missing ${arch}" >&2; exit 1; }
+            done
+            if [[ -n "${expected_node_arch}" ]]; then
+              echo "[$(basename "${dmg}")] Embedded node size: $(ls -lh "${app}/Contents/MacOS/node" | awk '{print $5}')"
+              lipo -archs "${app}/Contents/MacOS/node" | grep -qw "${expected_node_arch}" || { hdiutil detach "${mnt}" -quiet 2>/dev/null || true; echo "Embedded node missing ${expected_node_arch}" >&2; exit 1; }
+              otool -L "${app}/Contents/MacOS/node"
+              if [[ "${run_doctor}" == "1" ]]; then
+                "${app}/Contents/MacOS/node" -v
+                "${app}/Contents/MacOS/node" "${app}/Contents/Resources/server/src/index.js" --doctor | head -n 15
+              fi
+            fi
+            hdiutil detach "${mnt}" -quiet 2>/dev/null || true
+            rmdir "${mnt}" 2>/dev/null || true
+          }
+          verify_dmg "dist/Gemini-Cooperation-${VER}-universal-lite.dmg" "arm64 x86_64" "" "0"
+          verify_dmg "dist/Gemini-Cooperation-${VER}-arm64-standalone.dmg" "arm64" "arm64" "1"
+          verify_dmg "dist/Gemini-Cooperation-${VER}-x86_64-standalone.dmg" "x86_64" "x86_64" "0"
+          echo "✓ All 3 slim DMGs passed verification."
 
       - name: Sign DMG with Sparkle EdDSA key (if configured)
         id: eddsa
@@ -300,7 +309,7 @@ jobs:
           SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
           SPARKLE_PUBLIC_ED_KEY: ${{ secrets.SPARKLE_PUBLIC_ED_KEY }}
         run: |
-          DMG_PATH="dist/Gemini-Cooperation-${{ steps.meta.outputs.version }}-universal-standalone.dmg"
+          DMG_PATH="dist/Gemini-Cooperation-${{ steps.meta.outputs.version }}-arm64-standalone.dmg"
           SIGN_BIN="apps/gemini-cooperation-menubar/vendor/sparkle-bin/sign_update"
           node scripts/sign-sparkle.mjs "${SIGN_BIN}" "${DMG_PATH}" >> "$GITHUB_OUTPUT"
 
@@ -309,8 +318,8 @@ jobs:
           SPARKLE_ED_SIGNATURE: ${{ steps.eddsa.outputs.signature }}
         run: |
           VER="${{ steps.meta.outputs.version }}"
-          DMG_PATH="dist/Gemini-Cooperation-${VER}-universal-standalone.dmg"
-          NOTES="Gemini Cooperation v${VER} macOS Universal 独立安装镜像（Apple Silicon + Intel）。"
+          DMG_PATH="dist/Gemini-Cooperation-${VER}-arm64-standalone.dmg"
+          NOTES="Gemini Cooperation v${VER} macOS 独立安装镜像（Apple Silicon 精简版；Intel 及轻量版见 Release 附件）。"
           if [[ "${{ steps.notary.outputs.enabled }}" == "true" ]]; then
             NOTES="${NOTES} 已通过 Apple Developer ID 签名与公证。"
           else
@@ -329,15 +338,19 @@ jobs:
         run: |
           VER="${{ steps.meta.outputs.version }}"
           cat > dist/RELEASE_BODY.md <<BODY
-          ### macOS 独立安装版（Universal：Apple Silicon + Intel · macOS 13+）
+          ### macOS 安装包（macOS 13+）
 
-          1. 下载下方 **\`Gemini-Cooperation-${VER}-universal-standalone.dmg\`**，双击打开并将 **\`Gemini Cooperation.app\`** 拖入 **\`Applications\`（应用程序）**。
+          - **轻量通用版（推荐，已装 Node.js 22+，约 4–5 MB）**：\`Gemini-Cooperation-${VER}-universal-lite.dmg\`（Apple Silicon + Intel 通用）
+          - **Apple Silicon 独立版（免装 Node.js，约 30 MB）**：\`Gemini-Cooperation-${VER}-arm64-standalone.dmg\`
+          - **Intel Mac 独立版（免装 Node.js，约 32 MB）**：\`Gemini-Cooperation-${VER}-x86_64-standalone.dmg\`
+
+          1. 下载对应 \`.dmg\`，双击打开并将 **\`Gemini Cooperation.app\`** 拖入 **\`Applications\`（应用程序）**。
           2. **首次打开解除安全拦截**（当前未配置付费 Developer ID 公证时）：
              - 前往 **「系统设置 → 隐私与安全性」**，在拦截提示旁点击 **「仍要打开」**；
              - 或在终端执行一次：\`xattr -cr "/Applications/Gemini Cooperation.app"\`
-          3. 双击启动即可自动唤醒内置协作引擎（已内嵌官方独立 Node.js 22 运行时，无需本地安装 Node.js 或 Git），首次启动将弹出 3 步权限引导向导。
+          3. 日常版本更新自动走轻量热更新（仅 ~450 KB），无需重复下载完整 DMG。
 
-          > Universal 包同时包含 arm64 与 x86_64 切片，Apple Silicon 与 Intel Mac 均可直接安装。Windows 用户请克隆仓库后双击 \`start-windows.bat\`（见 docs/windows.md）。
+          > Windows 用户请克隆仓库后双击 \`start-windows.bat\`（见 docs/windows.md）。
           BODY
 
       - name: Publish GitHub Release
@@ -349,8 +362,9 @@ jobs:
           body_path: dist/RELEASE_BODY.md
           generate_release_notes: true
           files: |
-            dist/Gemini-Cooperation-${{ steps.meta.outputs.version }}-universal-standalone.dmg
             dist/Gemini-Cooperation-${{ steps.meta.outputs.version }}-universal-lite.dmg
+            dist/Gemini-Cooperation-${{ steps.meta.outputs.version }}-arm64-standalone.dmg
+            dist/Gemini-Cooperation-${{ steps.meta.outputs.version }}-x86_64-standalone.dmg
             dist/appcast.xml
             dist/SHA256SUMS.txt
 
