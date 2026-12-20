@@ -388,20 +388,25 @@ extension AppDelegate {
         let createNewChat = body["createNewChat"] as? Bool ?? false
         let checkBusyAfterSwitch = body["checkBusyAfterSwitch"] as? Bool ?? true
         let requestedSilent = body["silentBackground"] as? Bool ?? false
+        let allowMediaAutoActivate = body["allowMediaAutoActivate"] as? Bool ?? false
+        let previousFrontmostApp = NSWorkspace.shared.frontmostApplication
         let cooperationWasKey = (self.panel?.isKeyWindow == true) || NSApp.isActive
-        let geminiReallyFrontmost = (NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.google.GeminiMacOS") && !cooperationWasKey
+        let geminiReallyFrontmost = (previousFrontmostApp?.bundleIdentifier == "com.google.GeminiMacOS") && !cooperationWasKey
 
         var decodedImages: [NSImage] = []
+        var decodedImagePayloads: [(image: NSImage, pngData: Data)] = []
         if !imagesBase64Arr.isEmpty {
             for b64 in imagesBase64Arr.prefix(10) {
                 if !b64.isEmpty, let data = Data(base64Encoded: b64), let img = NSImage(data: data) {
                     decodedImages.append(img)
+                    decodedImagePayloads.append((image: img, pngData: data))
                 }
             }
         } else if let b64 = imageBase64, !b64.isEmpty,
                   let imgData = Data(base64Encoded: b64),
                   let nsImg = NSImage(data: imgData) {
             decodedImages.append(nsImg)
+            decodedImagePayloads.append((image: nsImg, pngData: imgData))
         }
         let hasImages = !decodedImages.isEmpty
         let hasText = !text.isEmpty
@@ -409,11 +414,12 @@ extension AppDelegate {
         // Silent background queue send:
         // - For plain text (including silent AX New Chat), ALWAYS stay silent when requested — never call
         //   activateGeminiApp(), even when Cooperation's .accessory FloatingPanel sits over Gemini.app.
-        // - For images/@mention, stay silent (defer) unless Gemini itself is truly frontmost AND
-        //   Cooperation's panel is NOT focused.
+        // - For images/@mention: when allowMediaAutoActivate is enabled, briefly activate Gemini to deliver
+        //   the image/@mention and immediately restore the user's previous app/panel on completion, so the
+        //   user never has to manually switch to Gemini.app.
         let silentBackground = requestedSilent && (
             (!hasImages && leadingMention.isEmpty) ||
-            !geminiReallyFrontmost
+            (!geminiReallyFrontmost && !allowMediaAutoActivate)
         )
 
         if !hasImages && !hasText {
@@ -500,11 +506,20 @@ extension AppDelegate {
             }
             self.sidebarCacheLock.unlock()
             self.sendNativePasteResult(reqId: reqId, payload: payload)
-            if shouldRelease && didActivateGemini && cooperationWasKey {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
-                    guard let self, let p = self.panel, p.isVisible else { return }
-                    NSApp.activate(ignoringOtherApps: true)
-                    p.makeKeyAndOrderFront(nil)
+            if shouldRelease && didActivateGemini {
+                if cooperationWasKey {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+                        guard let self, let p = self.panel, p.isVisible else { return }
+                        NSApp.activate(ignoringOtherApps: true)
+                        p.makeKeyAndOrderFront(nil)
+                    }
+                } else if let prevApp = previousFrontmostApp,
+                          prevApp.bundleIdentifier != "com.google.GeminiMacOS",
+                          prevApp.bundleIdentifier != Bundle.main.bundleIdentifier,
+                          !prevApp.isTerminated {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                        prevApp.activate(options: [])
+                    }
                 }
             }
         }
@@ -827,9 +842,31 @@ extension AppDelegate {
                         }
                     }
 
-                    let focusSettleDelay: TimeInterval = focusedFast ? 0.035 : 0.06
+                    let focusSettleDelay: TimeInterval = !decodedImages.isEmpty
+                        ? (geminiReallyFrontmost ? 0.08 : 0.18)
+                        : (focusedFast ? 0.035 : 0.06)
                     DispatchQueue.main.asyncAfter(deadline: .now() + focusSettleDelay) {
-                        self.pasteImagesSequentially(pb: pb, images: decodedImages, index: 0) {
+                        self.pasteImagesSequentially(pb: pb, imagePayloads: decodedImagePayloads, index: 0) { imagesAttached in
+                            if !decodedImages.isEmpty && !imagesAttached {
+                                let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - pasteStartTs) * 1000)
+                                self.logPaste("reqId=\(reqId) ABORTED: image paste could not be verified after retries imgs=\(decodedImages.count) elapsedMs=\(elapsedMs)")
+                                finishPaste([
+                                    "ok": true,
+                                    "copied": true,
+                                    "pasted": false,
+                                    "auto_sent": false,
+                                    "image_paste_failed": true,
+                                    "target_busy": true,
+                                    "elapsed_ms": elapsedMs,
+                                    "session_key": actualKey,
+                                    "session_title": actualTitle,
+                                    "hint": "图片未能成功粘贴到 Gemini 输入框，已拦截发送防止丢图，保留在队列中重试",
+                                ])
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                                    self.restorePasteboard(pb, snapshot: savedClipboard)
+                                }
+                                return
+                            }
                             // Only abort if Gemini is genuinely GENERATING (stop_button active),
                             // NEVER because of our own pasted image's AXProgressIndicator upload spinner!
                             if checkBusyAfterSwitch {

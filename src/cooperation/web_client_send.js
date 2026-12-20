@@ -2490,21 +2490,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           if (!st.crossIdleSince) st.crossIdleSince = now;
           if (now - st.crossIdleSince < 400) continue;
         }
-        // Image / @mention messages require Gemini.app in foreground for clipboard/popover keys:
-        // defer BEFORE claiming on the server when Gemini is not frontmost so we never thrash
-        // claim->release or spam native paste logs every 5s.
+        // Images / @mention need a brief foreground paste into Gemini.app, but we
+        // auto-activate and immediately restore the user's previous window/panel in
+        // native Swift instead of stalling and forcing the user to switch manually.
         const needsForegroundMedia = Boolean(target.has_image || detectLeadingMention(target.content || ""));
-        if (hasNativeBridge && needsForegroundMedia && !busy.geminiFrontmost) {
-          st.consecutiveIdle = 0;
-          st.crossIdleSince = 0;
-          st.nextCheckAt = now + 2000;
-          const mediaHint = "含图片/@提及，需要切到 Gemini 窗口才会自动发；点「立即发」可现在发";
-          if (st.waitReason !== mediaHint) {
-            st.waitReason = mediaHint;
-            renderQueue(true);
-          }
-          continue;
-        }
         st.waitReason = "";
         const res = await sendPayloadToGemini({
           id: target.id,
@@ -2514,6 +2503,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           targetConvId: target.gemini_conv_id || meta?.gemini_conv_id || "",
           checkBusyAfterSwitch: true,
           silentBackground: true,
+          allowMediaAutoActivate: needsForegroundMedia,
         });
         // After a cross-session attempt, return Gemini.app to the session the
         // user was viewing (A) and VERIFY the switch back succeeded so we never trap them in B.
@@ -2695,6 +2685,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         checkBusyAfterSwitch: opts.checkBusyAfterSwitch !== false,
         createNewChat: Boolean(opts.createNewChat),
         silentBackground: Boolean(opts.silentBackground),
+        allowMediaAutoActivate: Boolean(opts.allowMediaAutoActivate),
       };
       if (imgs.length) {
         msg.imagesBase64 = imgs;
@@ -2756,6 +2747,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         createNewChat: Boolean(payload.createNewChat),
         checkBusyAfterSwitch: payload.checkBusyAfterSwitch !== false,
         silentBackground: Boolean(payload.silentBackground),
+        allowMediaAutoActivate: Boolean(payload.allowMediaAutoActivate),
         onLateResult: (item && item.id && claimToken) ? async (lateRes) => {
           if (lateRes && lateRes.pasted) {
             try {
