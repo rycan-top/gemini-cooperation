@@ -155,17 +155,12 @@ extension AppDelegate {
 
             self.probeHealth(port: fallbackPort) { [weak self] fallbackAlive in
                 guard let self else { return }
-                if fallbackAlive && fallbackPort != primaryPort {
-                    DispatchQueue.main.async {
-                        self.isEmbeddedServerOwned = false
-                        self.didFallbackToMainPort = true
-                        self.cooperationURL = self.fallbackCooperationURL
-                        self.serverStatusText = "外部服务已连接 (:\(fallbackPort))"
-                        self.serverReadyLoaded = true
-                        self.webView.load(URLRequest(url: self.cooperationURL))
-                    }
-                    return
-                }
+                // A live fallback (MCP :3847) may be an older bundled process
+                // without the hot UI; never serve the HUD from it when the
+                // primary cooperation port is down. Start the hot cooperation
+                // server on the primary port instead (cooperation-only when
+                // the MCP port is already taken).
+                let cooperationOnly = fallbackAlive && fallbackPort != primaryPort
 
                 // Resolve Node binary off the main thread so launch never freezes the UI
                 DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -174,7 +169,7 @@ extension AppDelegate {
                     DispatchQueue.main.async {
                         if hasRuntime {
                             self.serverRestartAttempts = 0
-                            self.startEmbeddedServer()
+                            self.startEmbeddedServer(cooperationOnly: cooperationOnly)
                             self.pollUntilServerReady(attemptsRemaining: 55)
                         } else {
                             self.serverStatusText = "未检测到 Node 22+ 或本地服务 (:\(primaryPort))"
@@ -192,7 +187,7 @@ extension AppDelegate {
         }
     }
 
-    func startEmbeddedServer() {
+    func startEmbeddedServer(cooperationOnly: Bool = false) {
         let resolved = resolveActiveServerRoot()
         guard let nodeURL = resolveNodeBinaryURL(),
               FileManager.default.fileExists(atPath: resolved.entry.path) else { return }
@@ -212,7 +207,7 @@ extension AppDelegate {
         proc.currentDirectoryURL = userDataDirectoryURL()
 
         let entryPath = resolved.entry.path
-        if serverMode == "mcp" {
+        if serverMode == "mcp" && !cooperationOnly {
             proc.arguments = [entryPath, "--oauth", "--port", "3847", "--local-port", "3848"]
         } else {
             proc.arguments = [entryPath, "--cooperation-only", "--port", "3848"]
