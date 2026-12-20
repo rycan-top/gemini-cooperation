@@ -27,7 +27,7 @@ const view = JSON.stringify(publicProvidersView());
 assert.ok(!view.includes("sk-test-secret"));
 assert.ok(!fs.readFileSync(path.join(dir, "providers.json"), "utf8").includes("sk-test-secret"));
 assert.equal(publicProvidersView().providers.find(p => p.id === "deepseek").accounts[0].hasKey, true);
-assert.equal(fs.statSync(path.join(dir, "provider-secrets.json")).mode & 0o777, 0o600);
+if (process.platform !== "win32") assert.equal(fs.statSync(path.join(dir, "provider-secrets.json")).mode & 0o777, 0o600);
 
 // manual adapter (muse calibration)
 const muse = cfg.providers.find(p => p.id === "muse");
