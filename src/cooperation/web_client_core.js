@@ -412,8 +412,11 @@ export const CLIENT_SCRIPT_PART = `(() => {
     const expanded = secondary?.hidden !== false;
     if (secondary) secondary.hidden = !expanded;
     btn.setAttribute("aria-expanded", String(expanded));
-    btn.textContent = expanded ? "收起 ◂" : "更多 ▸";
+    // 展开后「更多」文字隐藏，按钮本身变成分隔线「|」，点击分隔线收起
+    btn.classList.toggle("expanded", expanded);
+    btn.textContent = expanded ? "|" : "更多 ▸";
     btn.title = expanded ? "收起提示词、预览、热点与 MCP" : "展开提示词、预览、热点与 MCP";
+    btn.setAttribute("aria-label", expanded ? "收起更多标签" : "展开更多标签");
   });
   document.querySelectorAll(".tab-btn[data-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {

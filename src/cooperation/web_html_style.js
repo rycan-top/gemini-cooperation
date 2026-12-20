@@ -692,13 +692,20 @@ export const COOPERATION_STYLE = `  :root {
   /* 次级「更多」导航：与一级 Tab 同款，当前页在次级时高亮 */
   .tab-more-btn {
     position: relative;
+    border: 0;
+    background: transparent;
     color: var(--muted);
     padding: 6px 8px 11px;
+    border-radius: 0;
     cursor: pointer;
     font-size: var(--fs-sm);
     font-weight: 500;
+    font-family: inherit;
+    font-variant-numeric: tabular-nums;
     letter-spacing: 0.06em;
+    line-height: inherit;
     white-space: nowrap;
+    flex-shrink: 0;
     transition: color 200ms ease;
   }
   .tab-more-btn:hover { color: var(--text); }
@@ -713,8 +720,14 @@ export const COOPERATION_STYLE = `  :root {
     background: linear-gradient(90deg, transparent, var(--text) 18%, var(--text) 82%, transparent);
     border-radius: var(--r-sm);
   }
-  /* 「更多」展开：剩余 Tab 横向一行展示，再点收起 */
-  button.tab-more-btn { background: none; border: none; font: inherit; }
+  /* 「更多」展开：文字隐藏变分隔线「|」，点击分隔线收起；基线与 Tab 一致 */
+  .tab-more-btn.expanded {
+    color: var(--border-strong);
+    padding: 6px 2px 11px;
+    letter-spacing: 0;
+  }
+  .tab-more-btn.expanded:hover { color: var(--text); }
+  .tab-more-btn.expanded.active::after { content: none; }
   .nav-secondary-tabs { display: inline-flex; align-items: center; gap: inherit; }
   .nav-secondary-tabs[hidden] { display: none; }
   /* 设置弹窗两段：常用设置 / 高级与更新 */

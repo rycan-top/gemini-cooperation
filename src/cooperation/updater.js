@@ -221,7 +221,7 @@ export async function checkForUpdates({
       ? dmgOnly
         ? `发现新版本 v${latest.version}（当前 v${currentVersion}）；Windows/Linux 请 git pull 后重启（.dmg 仅适用于 macOS）`
         : `发现新版本 v${latest.version}（当前 v${currentVersion}）`
-      : `已是最新版本（v${currentVersion}）`,
+      : `热更新已是最新（v${currentVersion}）`,
     ...(dmgOnly && hasUpdate
       ? { unsupported: true, code: "UNSUPPORTED_PLATFORM", feature: "dmg-update" }
       : {}),

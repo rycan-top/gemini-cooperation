@@ -467,7 +467,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     const isNative = Boolean(payload.isNativeApp);
     if (payload.appVersion) {
       const verBadge = document.getElementById("appVersionBadge");
-      if (verBadge) verBadge.textContent = "v" + String(payload.appVersion).replace(/^v/, "");
+      if (verBadge) verBadge.textContent = "已安装 v" + String(payload.appVersion).replace(/^v/, "");
     }
     const axBadge = document.getElementById("onbAxBadge");
     if (!isNative) {
@@ -562,7 +562,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     banner.style.display = "flex";
     const hasUpdate = Boolean(res?.has_update);
     banner.classList.toggle("has-update", hasUpdate);
-    txt.textContent = String(res?.message || (hasUpdate ? "发现新版本" : "已是最新版本"));
+    txt.textContent = String(res?.message || (hasUpdate ? "发现新版本" : "热更新已是最新"));
     const noteStr = String(res?.notes || "").trim();
     if (notes) {
       if (noteStr && hasUpdate) {
@@ -671,8 +671,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
           });
           if (!silent) toast(info.message);
         } else if (!silent) {
-          renderUpdateCheckResult({ has_update: false, message: info?.message || "已是最新版本" });
-          toast(info?.message || "已是最新版本");
+          renderUpdateCheckResult({ has_update: false, message: info?.message || "热更新已是最新" });
+          toast(info?.message || "热更新已是最新");
         }
         return info;
       }

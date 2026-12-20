@@ -791,7 +791,7 @@ flowchart LR
   <div class="settings-section-title">高级与更新</div>
   <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;padding-right:4px;">
     <span>应用更新与引导</span>
-    <span id="appVersionBadge" class="tag-quiet">v${getCurrentAppVersion()}</span>
+    <span id="appVersionBadge" class="tag-quiet">已安装 v${getCurrentAppVersion()}</span>
   </div>
   <div class="settings-group">
     <div class="settings-row">
