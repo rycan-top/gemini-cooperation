@@ -93,25 +93,51 @@
 
   // ===== 2. TUNNEL ONE-CLICK SELECTOR (IN SETTINGS DIALOG) =====
   let tunnelConfigFocus = "";
+  let tunnelSwitchSeq = 0;
 
   async function submitTunnelSwitch(payload, successMsg) {
-    if (tunnelSwitching) return;
-    tunnelSwitching = true;
-    renderTunnelSelector();
+    const seq = ++tunnelSwitchSeq;
+    const prevState = tunnelState ? { ...tunnelState } : null;
+    // 0ms optimistic UI switch: update active tab immediately without locking controls!
+    if (tunnelState && payload?.provider) {
+      const nextProv = payload.provider;
+      const optNgrok = payload.ngrok_domain !== undefined ? payload.ngrok_domain : (tunnelState.ngrok_domain || "");
+      const optCustom = payload.custom_public_url !== undefined ? payload.custom_public_url : (tunnelState.custom_public_url || "");
+      const optUrl = nextProv === "custom" && optCustom
+        ? (optCustom.replace(/\/+$/, "") + "/mcp")
+        : (nextProv === "ngrok" && optNgrok ? ("https://" + optNgrok.replace(/^https?:\/\//i, "").replace(/\/mcp\/?$/i, "").replace(/\/+$/, "") + "/mcp") : (nextProv === "off" ? "" : tunnelState.mcp_url));
+      tunnelState = {
+        ...tunnelState,
+        active_provider: nextProv,
+        ngrok_domain: optNgrok,
+        custom_public_url: optCustom,
+        mcp_url: optUrl,
+        starting: nextProv === "ngrok" || nextProv === "cloudflare" || nextProv === "tailscale",
+        last_error: "",
+      };
+      tunnelConfigFocus = nextProv;
+      renderTunnelSelector();
+    }
     try {
       const res = await api("/api/cooperation/tunnel/switch", {
         method: "POST",
         body: JSON.stringify(payload),
       });
+      if (seq !== tunnelSwitchSeq) return;
       tunnelState = res;
       tunnelConfigFocus = res.active_provider || "";
-      toast(successMsg);
-    } catch (err) {
-      toast("切换隧道失败：" + (err?.message || "请检查域名、二进制或网络"));
-      await refreshTunnelStatus();
-    } finally {
-      tunnelSwitching = false;
       renderTunnelSelector();
+      if (res.starting) {
+        toast(successMsg + "（后台握手连接中…）");
+      } else {
+        toast(successMsg + (res.elapsed_ms != null ? (" (" + res.elapsed_ms + "ms)") : ""));
+      }
+    } catch (err) {
+      if (seq !== tunnelSwitchSeq) return;
+      if (prevState) tunnelState = prevState;
+      toast("切换隧道失败：" + (err?.message || "请检查域名、二进制或网络"));
+      renderTunnelSelector();
+      refreshTunnelStatus();
     }
   }
 
@@ -169,14 +195,17 @@
     const urlLine = tunnelState.mcp_url
       ? '<div class="ops-url-row">' +
           '<code class="ops-url-code">' + esc(tunnelState.mcp_url) + '</code>' +
+          (tunnelState.starting ? '<span class="card-meta" style="white-space:nowrap;">连接中…</span>' : '') +
           '<button id="btnCopyTunnelUrl" class="btn xs" type="button">复制</button>' +
         '</div>'
-      : '<div class="card-meta" style="margin-top:6px;">当前未开启公网隧道（仅 127.0.0.1 本地模式）</div>';
+      : (tunnelState.starting
+          ? '<div class="card-meta" style="margin-top:6px;">隧道进程已拉起，正在分配公网地址…</div>'
+          : '<div class="card-meta" style="margin-top:6px;">当前未开启公网隧道（仅 127.0.0.1 本地模式）</div>');
 
     root.innerHTML =
       '<div class="ops-seg-bar">' + btnsHtml + '</div>' +
       domainEditorHtml +
-      (tunnelSwitching ? '<div class="card-meta" style="margin-top:6px;">正在切换隧道并校验公网地址…</div>' : urlLine);
+      urlLine;
 
     root.querySelectorAll("[data-tunnel-switch]").forEach((btn) => {
       btn.onclick = async () => {
@@ -919,8 +948,14 @@
     } else if (evtName === "pin_approval_required") {
       refreshPinStatus().then(updateMcpTabBadge);
     } else if (evtName === "tunnel_updated") {
+      const prevStarting = Boolean(tunnelState?.starting);
       tunnelState = payload;
       renderTunnelSelector();
+      if (payload?.last_error) {
+        toast("隧道启动失败：" + payload.last_error);
+      } else if (prevStarting && !payload?.starting && payload?.mcp_url) {
+        toast("✓ 隧道已就绪：" + payload.mcp_url);
+      }
     } else if (evtName === "research_job") {
       refreshResearchJobs();
     }

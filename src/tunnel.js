@@ -168,8 +168,11 @@ async function probeNgrok() {
   let publicUrl = "";
   let managedBy = "";
 
+  const pid = readPidFile(path.join(getRunDir(), "ngrok.pid"));
+  const pidAlive = Boolean(pid && isPidAlive(pid));
+
   try {
-    const res = await fetch("http://127.0.0.1:4040/api/tunnels", { signal: AbortSignal.timeout(1500) });
+    const res = await fetch("http://127.0.0.1:4040/api/tunnels", { signal: AbortSignal.timeout(250) });
     if (res.ok) {
       const json = await res.json();
       const hit = (json.tunnels || []).find((t) => typeof t.public_url === "string" && t.public_url.startsWith("https://"));
@@ -183,8 +186,7 @@ async function probeNgrok() {
     // ngrok API not listening
   }
 
-  const pid = readPidFile(path.join(getRunDir(), "ngrok.pid"));
-  if (!running && pid && isPidAlive(pid)) {
+  if (!running && pidAlive) {
     running = true;
     managedBy = "pid";
   }
@@ -321,31 +323,89 @@ export async function getTunnelStatus() {
   };
 }
 
+let switchSeq = 0;
+
+function tailFileSafe(filePath, maxChars = 400) {
+  try {
+    const text = fs.readFileSync(filePath, "utf8").trim();
+    if (!text) return "";
+    return text.length > maxChars ? text.slice(-maxChars) : text;
+  } catch {
+    return "";
+  }
+}
+
+async function isLocalMcpHealthy(port) {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(200) });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Ensure the local OAuth MCP server is running on `port` using the EXACT
+ * current Node 22+ executable (`process.execPath`), never falling back to a
+ * stale system `node` on PATH. Spawns detached in ~2-5ms.
+ */
+async function ensureLocalMcpServer(port = 3847) {
+  if (await isLocalMcpHealthy(port)) return { started: false, alreadyRunning: true };
+  const runDir = getRunDir();
+  await fsp.mkdir(runDir, { recursive: true });
+  const pidFile = path.join(runDir, "mcp.pid");
+  const existingPid = readPidFile(pidFile);
+  if (existingPid && isPidAlive(existingPid)) {
+    // Already booting — give it a tiny check rather than double-spawning
+    return { started: false, alreadyRunning: true, pid: existingPid };
+  }
+  const logFile = path.join(runDir, "mcp.log");
+  const entryJs = path.join(PROJECT_ROOT, "src", "index.js");
+  const outFd = fs.openSync(logFile, "w");
+  const child = spawn(process.execPath, [entryJs, "--oauth", "--port", String(port)], {
+    detached: true,
+    stdio: ["ignore", outFd, outFd],
+    env: {
+      ...process.env,
+      MAC_MCP_PORT: String(port),
+      MAC_MCP_NODE_BIN: process.execPath,
+    },
+  });
+  child.unref();
+  fs.closeSync(outFd);
+  await fsp.writeFile(pidFile, `${child.pid}\n`, "utf8");
+  return { started: true, pid: child.pid, logFile };
+}
+
 async function stopNgrokOnly() {
+  const runDir = getRunDir();
+  const pidFile = path.join(runDir, "ngrok.pid");
+  const pid = readPidFile(pidFile);
+  let killed = false;
+  if (pid && isPidAlive(pid)) {
+    try { process.kill(pid, "SIGTERM"); killed = true; } catch {}
+  }
+  await fsp.unlink(pidFile).catch(() => {});
+
   const uid = typeof process.getuid === "function" ? process.getuid() : null;
   if (process.platform === "darwin" && uid !== null && fs.existsSync(getNgrokPlistPath())) {
     await execFileAsync("/bin/launchctl", ["bootout", `gui/${uid}/${getNgrokLaunchdLabel()}`], {
-      timeout: 5000,
+      timeout: 1500,
     }).catch(() => {});
   }
-  const stopScript = path.join(BIN_DIR, "stop-ngrok-tunnel");
-  if (fs.existsSync(stopScript)) {
-    await runBashScript(stopScript, ["--ngrok-only"], { timeout: 6000 }).catch(() => {});
+  // If we killed a PID, wait briefly (max 150ms) for port 4040 / process exit so restart doesn't race
+  if (killed && pid) {
+    for (let i = 0; i < 6; i += 1) {
+      if (!isPidAlive(pid)) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    if (isPidAlive(pid)) {
+      try { process.kill(pid, "SIGKILL"); } catch {}
+    }
   }
-  // Best-effort cleanup of any stray ngrok PID recorded in run dir
-  const pidFile = path.join(getRunDir(), "ngrok.pid");
-  const pid = readPidFile(pidFile);
-  if (pid && isPidAlive(pid)) {
-    try { process.kill(pid, "SIGTERM"); } catch {}
-  }
-  await fsp.unlink(pidFile).catch(() => {});
 }
 
 async function stopCloudflareOnly() {
-  const stopScript = path.join(BIN_DIR, "stop-gemini-tunnel");
-  if (fs.existsSync(stopScript)) {
-    await runBashScript(stopScript, ["--tunnel-only"], { timeout: 6000 }).catch(() => {});
-  }
   const pidFile = path.join(getRunDir(), "cloudflared.pid");
   const pid = readPidFile(pidFile);
   if (pid && isPidAlive(pid)) {
@@ -355,39 +415,66 @@ async function stopCloudflareOnly() {
 }
 
 async function stopTailscaleOnly() {
+  const bin = findBinary([
+    ...tunnelBinaryCandidates("tailscale"),
+    ...(process.platform === "darwin"
+      ? ["/Applications/Tailscale.app/Contents/MacOS/Tailscale"]
+      : []),
+  ]);
+  // Zero-cost skip when Tailscale is not installed (avoids spawning bash on every switch!)
+  if (!bin) return;
   const stopScript = path.join(BIN_DIR, "stop-tailscale-funnel");
   if (fs.existsSync(stopScript)) {
-    await runBashScript(stopScript, ["--funnel-only"], { timeout: 6000 }).catch(() => {});
+    await runBashScript(stopScript, ["--funnel-only"], { timeout: 3000 }).catch(() => {});
   }
 }
 
-async function startNgrokTunnel({ port = 3847, ngrokDomain = "" } = {}) {
-  const uid = typeof process.getuid === "function" ? process.getuid() : null;
-  const plistPath = getNgrokPlistPath();
-  if (process.platform === "darwin" && !ngrokDomain && uid !== null && fs.existsSync(plistPath)) {
-    await execFileAsync("/bin/launchctl", ["bootstrap", `gui/${uid}`, plistPath], { timeout: 6000 }).catch(async () => {
-      await execFileAsync("/bin/launchctl", ["kickstart", "-k", `gui/${uid}/${getNgrokLaunchdLabel()}`], {
-        timeout: 6000,
-      }).catch(() => {});
-    });
-    for (let i = 0; i < 20; i += 1) {
-      await new Promise((r) => setTimeout(r, 350));
-      const p = await probeNgrok();
-      if (p.running && p.public_url) return p;
-    }
-  }
+async function spawnNgrokProcess({ port = 3847, ngrokDomain = "" } = {}) {
+  const bin = findBinary(tunnelBinaryCandidates("ngrok"));
+  if (!bin) throw new Error("ngrok 未安装，请先运行: brew install ngrok");
 
-  const startScript = path.join(BIN_DIR, "start-ngrok-tunnel");
-  const args = [startScript, "--port", String(port)];
-  if (ngrokDomain) args.push("--domain", ngrokDomain);
-  await runBashScript(args[0], args.slice(1), {
-    timeout: 25_000,
+  const runDir = getRunDir();
+  await fsp.mkdir(runDir, { recursive: true });
+  const pidFile = path.join(runDir, "ngrok.pid");
+  const logFile = path.join(runDir, "ngrok.log");
+
+  // Ensure local OAuth MCP server on `port` is running using Node 22+
+  await ensureLocalMcpServer(port);
+
+  const args = ["http", `127.0.0.1:${port}`, "--log=stdout", "--log-format=term"];
+  if (ngrokDomain) args.push(`--url=${ngrokDomain}`);
+
+  const outFd = fs.openSync(logFile, "w");
+  const child = spawn(bin, args, {
+    detached: true,
+    stdio: ["ignore", outFd, outFd],
     env: { ...process.env, MAC_MCP_PORT: String(port) },
   });
-  return probeNgrok();
+  child.unref();
+  fs.closeSync(outFd);
+  await fsp.writeFile(pidFile, `${child.pid}\n`, "utf8");
+  return { pid: child.pid, logFile, bin };
 }
 
-async function startCloudflareTunnel({ port = 3847 } = {}) {
+async function waitForNgrokReady(pid, logFile, { maxWaitMs = 12_000, seq = null } = {}) {
+  const deadline = Date.now() + maxWaitMs;
+  while (Date.now() < deadline) {
+    if (seq !== null && seq !== switchSeq) return { cancelled: true };
+    if (!isPidAlive(pid)) {
+      const detail = tailFileSafe(logFile, 280);
+      return { ok: false, error: `ngrok 提前退出${detail ? "：" + detail : `，请检查 ${logFile}`}` };
+    }
+    const probed = await probeNgrok();
+    if (probed.running && probed.public_url) {
+      return { ok: true, probed };
+    }
+    await new Promise((r) => setTimeout(r, 60));
+  }
+  const detail = tailFileSafe(logFile, 220);
+  return { ok: false, error: `ngrok 等待公网地址超时${detail ? "：" + detail : `，请检查 ${logFile}`}` };
+}
+
+async function spawnCloudflareProcess({ port = 3847 } = {}) {
   const bin = findBinary(tunnelBinaryCandidates("cloudflared"));
   if (!bin) throw new Error("cloudflared 未安装，请先运行: brew install cloudflared");
 
@@ -396,6 +483,8 @@ async function startCloudflareTunnel({ port = 3847 } = {}) {
   const pidFile = path.join(runDir, "cloudflared.pid");
   const logFile = path.join(runDir, "cloudflared.log");
   const cfProto = process.env.MAC_MCP_CF_PROTOCOL || "auto";
+
+  await ensureLocalMcpServer(port);
 
   const outFd = fs.openSync(logFile, "w");
   const child = spawn(
@@ -406,26 +495,109 @@ async function startCloudflareTunnel({ port = 3847 } = {}) {
   child.unref();
   fs.closeSync(outFd);
   await fsp.writeFile(pidFile, `${child.pid}\n`, "utf8");
+  return { pid: child.pid, logFile, bin };
+}
 
-  for (let i = 0; i < 30; i += 1) {
-    await new Promise((r) => setTimeout(r, 400));
+async function waitForCloudflareReady(pid, logFile, { maxWaitMs = 15_000, seq = null } = {}) {
+  const deadline = Date.now() + maxWaitMs;
+  while (Date.now() < deadline) {
+    if (seq !== null && seq !== switchSeq) return { cancelled: true };
     const probed = await probeCloudflare();
     if (probed.running && probed.public_url) {
-      await fsp.writeFile(getPublicUrlPath(), `${probed.mcp_url}\n`, "utf8");
-      return probed;
+      return { ok: true, probed };
     }
-    if (!isPidAlive(child.pid)) break;
+    if (!isPidAlive(pid)) {
+      const detail = tailFileSafe(logFile, 280);
+      return { ok: false, error: `Cloudflare Tunnel 提前退出${detail ? "：" + detail : `，请检查 ${logFile}`}` };
+    }
+    await new Promise((r) => setTimeout(r, 80));
   }
-  throw new Error(`Cloudflare Tunnel 启动超时，请检查日志 ${logFile}`);
+  const detail = tailFileSafe(logFile, 220);
+  return { ok: false, error: `Cloudflare Tunnel 启动超时${detail ? "：" + detail : `，请检查 ${logFile}`}` };
 }
 
 async function startTailscaleTunnel({ port = 3847 } = {}) {
+  await ensureLocalMcpServer(port);
   const startScript = path.join(BIN_DIR, "start-tailscale-funnel");
   await runBashScript(startScript, ["--port", String(port)], {
     timeout: 20_000,
-    env: { ...process.env, MAC_MCP_PORT: String(port) },
+    env: { ...process.env, MAC_MCP_PORT: String(port), MAC_MCP_NODE_BIN: process.execPath },
   });
   return probeTailscale();
+}
+
+function buildFastStatusSnapshot({
+  activeProvider,
+  publicUrl = "",
+  mcpUrl = "",
+  ngrokDomain = "",
+  customPublicUrl = "",
+  starting = false,
+  lastError = "",
+  updatedAt = new Date().toISOString(),
+  elapsedMs = 0,
+}) {
+  const ngrokBin = findBinary(tunnelBinaryCandidates("ngrok"));
+  const cfBin = findBinary(tunnelBinaryCandidates("cloudflared"));
+  const tsBin = findBinary([
+    ...tunnelBinaryCandidates("tailscale"),
+    ...(process.platform === "darwin" ? ["/Applications/Tailscale.app/Contents/MacOS/Tailscale"] : []),
+  ]);
+  const providers = {
+    ngrok: {
+      provider: "ngrok",
+      label: "ngrok",
+      installed: Boolean(ngrokBin),
+      bin: ngrokBin || null,
+      launchd_plist: fs.existsSync(getNgrokPlistPath()),
+      running: activeProvider === "ngrok",
+      managed_by: activeProvider === "ngrok" ? "pid" : "",
+      public_url: activeProvider === "ngrok" ? publicUrl : "",
+      mcp_url: activeProvider === "ngrok" ? mcpUrl : "",
+    },
+    cloudflare: {
+      provider: "cloudflare",
+      label: "Cloudflare Tunnel",
+      installed: Boolean(cfBin),
+      bin: cfBin || null,
+      running: activeProvider === "cloudflare",
+      public_url: activeProvider === "cloudflare" ? publicUrl : "",
+      mcp_url: activeProvider === "cloudflare" ? mcpUrl : "",
+    },
+    tailscale: {
+      provider: "tailscale",
+      label: "Tailscale Funnel",
+      installed: Boolean(tsBin),
+      bin: tsBin || null,
+      running: activeProvider === "tailscale",
+      public_url: activeProvider === "tailscale" ? publicUrl : "",
+      mcp_url: activeProvider === "tailscale" ? mcpUrl : "",
+    },
+    custom: {
+      provider: "custom",
+      label: "自定义域名",
+      installed: true,
+      running: activeProvider === "custom" && Boolean(customPublicUrl),
+      public_url: customPublicUrl,
+      mcp_url: customPublicUrl ? `${customPublicUrl}/mcp` : "",
+    },
+  };
+  return {
+    ok: true,
+    platform: process.platform,
+    bash_scripts_available: Boolean(resolveBash()),
+    active_provider: activeProvider,
+    public_url: publicUrl,
+    mcp_url: mcpUrl,
+    ngrok_domain: ngrokDomain,
+    custom_public_url: customPublicUrl,
+    running_providers: activeProvider !== "off" ? [activeProvider] : [],
+    providers,
+    starting,
+    ...(lastError ? { last_error: lastError } : {}),
+    elapsed_ms: elapsedMs,
+    updated_at: updatedAt,
+  };
 }
 
 const VALID_TUNNEL_PROVIDERS = new Set(["ngrok", "cloudflare", "tailscale", "custom", "off"]);
@@ -433,8 +605,19 @@ const VALID_TUNNEL_PROVIDERS = new Set(["ngrok", "cloudflare", "tailscale", "cus
 /**
  * Mutually exclusively switch the active public tunnel provider (or turn all tunnels off)
  * without disturbing the running mac-mcp-server process.
+ *
+ * When `waitForReady` is false (interactive UI mode), spawns processes natively and returns
+ * in milliseconds (~5-25ms), then pushes the confirmed public URL (or early error) via `onUpdate`.
  */
-export async function switchTunnel({ provider, port = 3847, ngrokDomain, customPublicUrl } = {}) {
+export async function switchTunnel({
+  provider,
+  port = 3847,
+  ngrokDomain,
+  customPublicUrl,
+  waitForReady = true,
+  onUpdate = null,
+} = {}) {
+  const t0 = Date.now();
   const clean = String(provider || "").trim().toLowerCase();
   const normalized =
     clean === "cf"
@@ -466,10 +649,16 @@ export async function switchTunnel({ provider, port = 3847, ngrokDomain, customP
     throw new Error("请先输入自定义公网域名（例如 https://mcp.yourdomain.com）");
   }
 
-  // Stop all other providers first so only one tunnel owns public traffic
-  if (normalized !== "ngrok") await stopNgrokOnly();
-  if (normalized !== "cloudflare") await stopCloudflareOnly();
-  if (normalized !== "tailscale") await stopTailscaleOnly();
+  const mySeq = ++switchSeq;
+
+  // Stop all other providers in parallel (zero-fork when idle -> <2ms)
+  await Promise.all([
+    normalized !== "ngrok" ? stopNgrokOnly() : Promise.resolve(),
+    normalized !== "cloudflare" ? stopCloudflareOnly() : Promise.resolve(),
+    normalized !== "tailscale" ? stopTailscaleOnly() : Promise.resolve(),
+  ]);
+
+  const nowTs = new Date().toISOString();
 
   if (normalized === "off") {
     await saveTunnelState({
@@ -478,37 +667,143 @@ export async function switchTunnel({ provider, port = 3847, ngrokDomain, customP
       mcp_url: "",
       ngrok_domain: nextNgrokDomain,
       custom_public_url: nextCustomPublicUrl,
-      updated_at: new Date().toISOString(),
+      updated_at: nowTs,
     });
-    return getTunnelStatus();
+    return buildFastStatusSnapshot({
+      activeProvider: "off",
+      ngrokDomain: nextNgrokDomain,
+      customPublicUrl: nextCustomPublicUrl,
+      updatedAt: nowTs,
+      elapsedMs: Date.now() - t0,
+    });
   }
 
   if (normalized === "custom") {
     const mcpUrl = `${nextCustomPublicUrl}/mcp`;
     await fsp.mkdir(getRunDir(), { recursive: true });
-    await fsp.writeFile(getPublicUrlPath(), `${mcpUrl}\n`, "utf8");
+    await Promise.all([
+      fsp.writeFile(getPublicUrlPath(), `${mcpUrl}\n`, "utf8"),
+      saveTunnelState({
+        active_provider: "custom",
+        public_url: nextCustomPublicUrl,
+        mcp_url: mcpUrl,
+        ngrok_domain: nextNgrokDomain,
+        custom_public_url: nextCustomPublicUrl,
+        updated_at: nowTs,
+      }),
+    ]);
+    return buildFastStatusSnapshot({
+      activeProvider: "custom",
+      publicUrl: nextCustomPublicUrl,
+      mcpUrl,
+      ngrokDomain: nextNgrokDomain,
+      customPublicUrl: nextCustomPublicUrl,
+      updatedAt: nowTs,
+      elapsedMs: Date.now() - t0,
+    });
+  }
+
+  if (normalized === "ngrok" || normalized === "cloudflare") {
+    let procInfo;
+    if (normalized === "ngrok") {
+      await stopNgrokOnly();
+      procInfo = await spawnNgrokProcess({ port, ngrokDomain: nextNgrokDomain });
+    } else {
+      await stopCloudflareOnly();
+      procInfo = await spawnCloudflareProcess({ port });
+    }
+
+    const expectedPublicUrl = normalized === "ngrok" && nextNgrokDomain ? `https://${nextNgrokDomain}` : "";
+    const expectedMcpUrl = expectedPublicUrl ? `${expectedPublicUrl}/mcp` : "";
+
     await saveTunnelState({
-      active_provider: "custom",
-      public_url: nextCustomPublicUrl,
-      mcp_url: mcpUrl,
+      active_provider: normalized,
+      public_url: expectedPublicUrl,
+      mcp_url: expectedMcpUrl,
       ngrok_domain: nextNgrokDomain,
       custom_public_url: nextCustomPublicUrl,
-      updated_at: new Date().toISOString(),
+      updated_at: nowTs,
     });
-    return getTunnelStatus();
+    if (expectedMcpUrl) {
+      await fsp.writeFile(getPublicUrlPath(), `${expectedMcpUrl}\n`, "utf8").catch(() => {});
+    }
+
+    const finalizeBg = async () => {
+      const result = normalized === "ngrok"
+        ? await waitForNgrokReady(procInfo.pid, procInfo.logFile, { seq: mySeq })
+        : await waitForCloudflareReady(procInfo.pid, procInfo.logFile, { seq: mySeq });
+      if (result.cancelled || mySeq !== switchSeq) return null;
+      const doneTs = new Date().toISOString();
+      if (result.ok && result.probed?.public_url) {
+        const pub = result.probed.public_url;
+        const mcp = result.probed.mcp_url || `${pub}/mcp`;
+        await Promise.all([
+          fsp.writeFile(getPublicUrlPath(), `${mcp}\n`, "utf8").catch(() => {}),
+          saveTunnelState({
+            active_provider: normalized,
+            public_url: pub,
+            mcp_url: mcp,
+            ngrok_domain: nextNgrokDomain,
+            custom_public_url: nextCustomPublicUrl,
+            updated_at: doneTs,
+          }),
+        ]);
+        const readySnap = buildFastStatusSnapshot({
+          activeProvider: normalized,
+          publicUrl: pub,
+          mcpUrl: mcp,
+          ngrokDomain: nextNgrokDomain,
+          customPublicUrl: nextCustomPublicUrl,
+          starting: false,
+          updatedAt: doneTs,
+          elapsedMs: Date.now() - t0,
+        });
+        onUpdate?.(readySnap);
+        return readySnap;
+      }
+      const errMsg = result.error || `${normalized} 启动失败`;
+      await saveTunnelState({
+        active_provider: "off",
+        public_url: "",
+        mcp_url: "",
+        ngrok_domain: nextNgrokDomain,
+        custom_public_url: nextCustomPublicUrl,
+        updated_at: doneTs,
+      }).catch(() => {});
+      const failSnap = buildFastStatusSnapshot({
+        activeProvider: "off",
+        ngrokDomain: nextNgrokDomain,
+        customPublicUrl: nextCustomPublicUrl,
+        starting: false,
+        lastError: errMsg,
+        updatedAt: doneTs,
+        elapsedMs: Date.now() - t0,
+      });
+      onUpdate?.(failSnap);
+      return failSnap;
+    };
+
+    if (!waitForReady) {
+      finalizeBg().catch(() => {});
+      return buildFastStatusSnapshot({
+        activeProvider: normalized,
+        publicUrl: expectedPublicUrl,
+        mcpUrl: expectedMcpUrl,
+        ngrokDomain: nextNgrokDomain,
+        customPublicUrl: nextCustomPublicUrl,
+        starting: true,
+        updatedAt: nowTs,
+        elapsedMs: Date.now() - t0,
+      });
+    }
+
+    const done = await finalizeBg();
+    if (done?.last_error) throw new Error(done.last_error);
+    return done || getTunnelStatus();
   }
 
-  let started = null;
-  if (normalized === "ngrok") {
-    await stopNgrokOnly();
-    started = await startNgrokTunnel({ port, ngrokDomain: nextNgrokDomain });
-  } else if (normalized === "cloudflare") {
-    await stopCloudflareOnly();
-    started = await startCloudflareTunnel({ port });
-  } else if (normalized === "tailscale") {
-    started = await startTailscaleTunnel({ port });
-  }
-
+  // Tailscale Funnel
+  const started = await startTailscaleTunnel({ port });
   if (started?.mcp_url) {
     await fsp.mkdir(getRunDir(), { recursive: true });
     await fsp.writeFile(getPublicUrlPath(), `${started.mcp_url}\n`, "utf8");
@@ -519,7 +814,7 @@ export async function switchTunnel({ provider, port = 3847, ngrokDomain, customP
     mcp_url: started?.mcp_url || "",
     ngrok_domain: nextNgrokDomain,
     custom_public_url: nextCustomPublicUrl,
-    updated_at: new Date().toISOString(),
+    updated_at: nowTs,
   });
   return getTunnelStatus();
 }

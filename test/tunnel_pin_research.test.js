@@ -11,6 +11,7 @@ import {
   getTunnelStatus,
   normalizeCustomPublicUrl,
   normalizeNgrokDomain,
+  switchTunnel,
 } from "../src/tunnel.js";
 import { getPublicOrigin } from "../src/oauth.js";
 import {
@@ -92,6 +93,17 @@ try {
     assert.equal(customStatus.ngrok_domain, "my-box.ngrok-free.dev");
     assert.equal(customStatus.custom_public_url, "https://mcp.user-domain.com");
     assert.equal(customStatus.providers.custom.mcp_url, "https://mcp.user-domain.com/mcp");
+
+    // 1c. Millisecond-level switch between custom and off (no bash forks)
+    const tSwitch0 = Date.now();
+    const swCustom = await switchTunnel({ provider: "custom", customPublicUrl: "https://fast.example.com", waitForReady: false });
+    const swOff = await switchTunnel({ provider: "off", waitForReady: false });
+    const swElapsed = Date.now() - tSwitch0;
+    assert.equal(swCustom.active_provider, "custom");
+    assert.equal(swCustom.mcp_url, "https://fast.example.com/mcp");
+    assert.equal(swOff.active_provider, "off");
+    assert.equal(swOff.mcp_url, "");
+    assert.ok(swElapsed < 250, `custom<->off switch should be ms-level (<250ms), took ${swElapsed}ms`);
   } finally {
     if (prevRunDir === undefined) delete process.env.MAC_MCP_RUN_DIR;
     else process.env.MAC_MCP_RUN_DIR = prevRunDir;
