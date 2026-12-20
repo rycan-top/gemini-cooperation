@@ -128,7 +128,7 @@ if [[ "${BUILD_APP}" == "yes" ]]; then
     echo "→ 正在编译 Gemini Cooperation.app（约 10 秒）..."
     bash "${ROOT_DIR}/apps/gemini-cooperation-menubar/build.sh"
     rm -rf "/Applications/Gemini Cooperation.app"
-    cp -R "${ROOT_DIR}/apps/gemini-cooperation-menubar/Gemini Cooperation.app" "/Applications/Gemini Cooperation.app"
+    cp -R "${ROOT_DIR}/apps/gemini-cooperation-menubar/.build.noindex/Gemini Cooperation.app" "/Applications/Gemini Cooperation.app"
     echo "✓ 已安装 /Applications/Gemini Cooperation.app"
   else
     echo "⚠️  未检测到 swiftc（Xcode Command Line Tools），跳过原生浮窗编译。"

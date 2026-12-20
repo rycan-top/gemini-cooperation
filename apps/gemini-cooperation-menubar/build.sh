@@ -3,7 +3,9 @@ set -euo pipefail
 
 APP_SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${APP_SRC_DIR}/../.." && pwd)"
-OUT_APP="${APP_SRC_DIR}/Gemini Cooperation.app"
+# Build output lives in a .noindex directory so Spotlight/Launchpad do not
+# index the repo copy and show a duplicate icon next to /Applications.
+OUT_APP="${APP_SRC_DIR}/.build.noindex/Gemini Cooperation.app"
 CONTENTS_DIR="${OUT_APP}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
 FRAMEWORKS_DIR="${CONTENTS_DIR}/Frameworks"
@@ -560,6 +562,7 @@ if [[ "${DO_INSTALL}" -eq 1 ]]; then
   rm -rf "${INSTALL_DST}"
   cp -R "${OUT_APP}" "${INSTALL_DST}"
   touch "${INSTALL_DST}"
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "${INSTALL_DST}" >/dev/null 2>&1 || true
   echo "✓ 已安装: ${INSTALL_DST}"
 fi
 
@@ -605,3 +608,7 @@ if [[ "${DO_DMG}" -eq 1 ]]; then
   echo "✓ 已生成安装包: ${DMG_PATH} ($(du -sh "${DMG_PATH}" | awk '{print $1}'))"
   echo "✓ 已生成校验文件: ${DIST_DIR}/SHA256SUMS.txt"
 fi
+
+# Keep the repo build product out of LaunchServices/Launchpad; only the
+# /Applications copy (installed above or from DMG) should be registered.
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "${OUT_APP}" >/dev/null 2>&1 || true
