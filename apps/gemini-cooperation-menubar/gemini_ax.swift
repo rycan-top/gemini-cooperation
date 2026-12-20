@@ -46,9 +46,11 @@ extension AppDelegate {
         var stack: [(AXUIElement, Int)] = [(win, 0)]
         var popover: AXUIElement? = nil
         var visited = 0
-        while !stack.isEmpty && visited < 160 {
+        let deadline = CFAbsoluteTimeGetCurrent() + 0.35
+        while !stack.isEmpty && visited < 160 && CFAbsoluteTimeGetCurrent() < deadline {
             let (el, depth) = stack.removeLast()
             visited += 1
+            AXUIElementSetMessagingTimeout(el, 0.05)
             let role = axStringAttr(el, kAXRoleAttribute as String)
             if role == "AXPopover" {
                 popover = el
@@ -131,9 +133,11 @@ extension AppDelegate {
         for root in roots {
             var stack: [(AXUIElement, Int)] = [(root, 0)]
             var visited = 0
-            while !stack.isEmpty && visited < 260 {
+            let deadline = CFAbsoluteTimeGetCurrent() + 0.35
+            while !stack.isEmpty && visited < 260 && CFAbsoluteTimeGetCurrent() < deadline {
                 let (el, depth) = stack.removeLast()
                 visited += 1
+                AXUIElementSetMessagingTimeout(el, 0.05)
                 let role = axStringAttr(el, kAXRoleAttribute as String)
                 if role == (kAXOutlineRole as String) { continue }
                 let axId = axStringAttr(el, "AXIdentifier")
@@ -206,6 +210,7 @@ extension AppDelegate {
 
     struct ComposerSnapshot {
         var busy: Bool = false
+        var isGenerating: Bool = false
         var awaitingApproval: Bool = false
         var matchedLabel: String = ""
         var composerElement: AXUIElement? = nil
@@ -213,21 +218,37 @@ extension AppDelegate {
         var hasUploading: Bool = false
         var sendEnabled: Bool = false
         var sendButton: AXUIElement? = nil
+        var hasMicButton: Bool = false
     }
 
     /// Forward-order DFS targeting Gemini.app's composer region (nodes ~20-35, depth <= 8),
     /// immune to long 1000+ node chat histories that sit later in the AX tree!
-    func inspectComposerInWindow(_ win: AXUIElement) -> ComposerSnapshot {
-        AXUIElementSetMessagingTimeout(win, 0.2)
+    func inspectComposerInWindow(_ win: AXUIElement, checkApproval: Bool = true) -> ComposerSnapshot {
+        AXUIElementSetMessagingTimeout(win, 0.12)
         var snap = ComposerSnapshot()
         var stack: [(AXUIElement, Int)] = [(win, 0)]
         var visited = 0
+        let winFrame = axFrame(win)
+        let deadline = CFAbsoluteTimeGetCurrent() + 1.20
         var modelSelectorFrame: CGRect? = nil
         var composerButtons: [(el: AXUIElement, frame: CGRect, labels: [String], id: String, enabled: Bool)] = []
+        var hitDeadline = false
+        var visitedAfterComposerBottom = 0
 
-        while !stack.isEmpty && visited < 110 {
+        while !stack.isEmpty && visited < 150 {
+            if CFAbsoluteTimeGetCurrent() >= deadline {
+                hitDeadline = true
+                break
+            }
+            if snap.composerElement != nil && modelSelectorFrame != nil && (snap.sendButton != nil || snap.hasMicButton || snap.isGenerating) {
+                visitedAfterComposerBottom += 1
+                if visitedAfterComposerBottom >= 10 {
+                    break
+                }
+            }
             let (el, depth) = stack.removeLast()
             visited += 1
+            AXUIElementSetMessagingTimeout(el, 0.06)
             let role = axStringAttr(el, kAXRoleAttribute as String)
             if role == (kAXOutlineRole as String) || role == (kAXTableRole as String) || role == (kAXListRole as String) || role == "AXWebArea" { continue }
 
@@ -242,6 +263,7 @@ extension AppDelegate {
                 if enabled {
                     for label in labels where isStopGenerationLabel(label) {
                         snap.busy = true
+                        snap.isGenerating = true
                         snap.matchedLabel = label
                     }
                     // CRITICAL: exclude `tab_stop_*` (e.g. `tab_stop_model_selector`), whose name contains "stop"!
@@ -249,6 +271,7 @@ extension AppDelegate {
                     if !idLow.contains("tab_stop") &&
                        (idLow == "cancel_button" || idLow == "stop_button" || idLow.contains("stop_generat") || idLow.contains("stop_stream") || idLow.contains("stop_response")) {
                         snap.busy = true
+                        snap.isGenerating = true
                         snap.matchedLabel = id
                     }
                 }
@@ -258,13 +281,16 @@ extension AppDelegate {
                     if let f = axFrame(el) {
                         modelSelectorFrame = f
                     }
-                } else if !snap.busy && (joined.contains("send") || joined.contains("submit") || joined.contains("发送") || joined.contains("提交")) {
+                } else if joined.contains("send") || joined.contains("submit") || joined.contains("发送") || joined.contains("提交") {
                     if enabled {
                         snap.sendEnabled = true
                         snap.sendButton = el
                     } else if snap.sendButton == nil {
                         snap.sendButton = el
                     }
+                } else if enabled && (id == "mic_button" || joined.contains("mic") || joined.contains("麦克风") || joined.contains("语音")) {
+                    // Gemini.app only renders mic_button while idle (replaced by stop_button during generation).
+                    snap.hasMicButton = true
                 }
 
                 if depth <= 7, let f = axFrame(el), f.width > 12 && f.height > 12 {
@@ -289,10 +315,18 @@ extension AppDelegate {
                 }
             } else if role == (kAXProgressIndicatorRole as String) || role == "AXBusyIndicator" {
                 if isVisibleProgressIndicator(el) {
-                    snap.hasUploading = true
-                    snap.busy = true
-                    if snap.matchedLabel.isEmpty {
-                        snap.matchedLabel = "AXProgressIndicator"
+                    // Only treat progress indicators inside the composer region (lower half, right of sidebar)
+                    // as image-upload spinners; spinners in the sidebar/header belong to other chats!
+                    let inComposerArea: Bool = {
+                        guard let wf = winFrame, let pf = axFrame(el) else { return true }
+                        return pf.minY >= wf.minY + wf.height * 0.45 && pf.midX >= wf.minX + 120
+                    }()
+                    if inComposerArea {
+                        snap.hasUploading = true
+                        snap.busy = true
+                        if snap.matchedLabel.isEmpty {
+                            snap.matchedLabel = "AXProgressIndicator"
+                        }
                     }
                 }
             }
@@ -327,6 +361,7 @@ extension AppDelegate {
                         || joined.contains("tool") || joined.contains("工具")
                     if !isKnownIdleBtn {
                         snap.busy = true
+                        snap.isGenerating = true
                         snap.matchedLabel = btn.labels.first(where: { !$0.isEmpty }) ?? "composer_stop_slot"
                         break
                     }
@@ -334,9 +369,23 @@ extension AppDelegate {
             }
         }
 
+        // Fail-safe: only treat a truncated AX scan as busy when we haven't even seen
+        // an idle Send button OR idle Mic button (empty idle Gemini composers hide send_button and show mic_button).
+        if hitDeadline && !snap.busy && snap.sendButton == nil && !snap.hasMicButton {
+            snap.busy = true
+            snap.isGenerating = true
+            snap.matchedLabel = "ax_scan_incomplete"
+        }
+
+        // If Send button is explicitly enabled, an AXProgressIndicator alone is NOT a generation-busy block.
+        if snap.busy && snap.matchedLabel == "AXProgressIndicator" && snap.sendEnabled {
+            snap.busy = false
+            snap.matchedLabel = ""
+        }
+
         // Detect pending tool-permission / confirmation choice cards (e.g. "允许一次" / "始终允许" / "不允许" / "Allow once")
         // so auto-drain NEVER fires the next queued prompt while Gemini is paused awaiting user choice!
-        if !snap.busy, let approvalLabel = detectPendingApprovalInWindow(win) {
+        if checkApproval && !snap.busy, let approvalLabel = detectPendingApprovalInWindow(win) {
             snap.busy = true
             snap.awaitingApproval = true
             snap.matchedLabel = "等待确认: \(approvalLabel)"
@@ -346,6 +395,7 @@ extension AppDelegate {
     }
 
     func detectPendingApprovalInWindow(_ win: AXUIElement) -> String? {
+        AXUIElementSetMessagingTimeout(win, 0.08)
         let strongExact: Set<String> = [
             "允许一次", "始终允许", "allow once", "always allow",
             "allow for this session", "本次会话允许", "允许此操作",
@@ -356,14 +406,18 @@ extension AppDelegate {
         var foundPair = Set<String>()
         var stack: [(AXUIElement, Int)] = [(win, 0)]
         var visited = 0
+        // Hard 180ms wall-clock budget + 50ms per-child timeout so lazy SwiftUI list nodes
+        // NEVER trigger macOS's 6.0s default AX IPC stall before pasting!
+        let deadline = CFAbsoluteTimeGetCurrent() + 0.18
 
-        while !stack.isEmpty && visited < 160 {
+        while !stack.isEmpty && visited < 100 && CFAbsoluteTimeGetCurrent() < deadline {
             let (el, depth) = stack.removeLast()
             visited += 1
+            AXUIElementSetMessagingTimeout(el, 0.05)
             let role = axStringAttr(el, kAXRoleAttribute as String)
             if role == (kAXOutlineRole as String) || role == (kAXStaticTextRole as String)
                 || role == (kAXImageRole as String) || role == (kAXScrollBarRole as String)
-                || role == (kAXTextAreaRole as String) {
+                || role == (kAXTextAreaRole as String) || role == "AXWebArea" {
                 continue
             }
 
@@ -411,16 +465,16 @@ extension AppDelegate {
         return nil
     }
 
-    func inspectComposerUploadReadiness() -> (hasUploading: Bool, sendEnabled: Bool, sendButton: AXUIElement?) {
+    func inspectComposerUploadReadiness() -> (busy: Bool, isGenerating: Bool, hasUploading: Bool, sendEnabled: Bool, sendButton: AXUIElement?) {
         guard AXIsProcessTrusted(),
               let geminiApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.GeminiMacOS").first else {
-            return (false, true, nil)
+            return (false, false, false, true, nil)
         }
         let appEl = AXUIElementCreateApplication(geminiApp.processIdentifier)
         let (focused, all) = getGeminiWindows(appEl)
-        guard let win = focused ?? all.first else { return (false, true, nil) }
-        let snap = inspectComposerInWindow(win)
-        return (snap.hasUploading, snap.sendEnabled, snap.sendButton)
+        guard let win = focused ?? all.first else { return (false, false, false, true, nil) }
+        let snap = inspectComposerInWindow(win, checkApproval: false)
+        return (snap.busy, snap.isGenerating, snap.hasUploading, snap.sendEnabled, snap.sendButton)
     }
 
     func waitForImagesReadyThenSend(maxWaitSeconds: TimeInterval, completion: @escaping (_ sendButton: AXUIElement?, _ waitedMs: Int) -> Void) {
@@ -430,11 +484,12 @@ extension AppDelegate {
                 completion(nil, 0)
                 return
             }
-            // Initial grace period so Gemini.app registers the pasted image(s) and starts upload spinner
-            Thread.sleep(forTimeInterval: 0.55)
+            // Brief grace period so Gemini.app mounts the pasted image attachment(s)
+            Thread.sleep(forTimeInterval: 0.30)
 
             var sawUploadingOrDisabled = false
             var consecutiveReady = 0
+            var consecutiveSendEnabled = 0
             var lastSendBtn: AXUIElement? = nil
 
             while true {
@@ -443,20 +498,43 @@ extension AppDelegate {
                 if state.sendButton != nil {
                     lastSendBtn = state.sendButton
                 }
-                if state.hasUploading || (state.sendButton != nil && !state.sendEnabled) {
+                // If Gemini is actively generating (stop_button active, not merely our own image upload spinner),
+                // exit immediately so finishSend detects busy and cleanly rolls back text!
+                if state.isGenerating && state.sendButton == nil {
+                    let waitedMs = Int((CFAbsoluteTimeGetCurrent() - startTs) * 1000)
+                    self.logPaste("imageUploadAborted geminiBusy=true waitedMs=\(waitedMs)")
+                    completion(nil, waitedMs)
+                    return
+                }
+                if state.sendButton != nil && state.sendEnabled {
+                    consecutiveSendEnabled += 1
+                } else {
+                    consecutiveSendEnabled = 0
+                }
+                if state.sendButton != nil && !state.sendEnabled {
                     sawUploadingOrDisabled = true
                     consecutiveReady = 0
-                } else if state.sendEnabled {
+                } else if state.sendEnabled && !state.hasUploading {
                     consecutiveReady += 1
-                    // Require 2 consecutive ready checks (~250ms apart) so we never fire between multi-image uploads
-                    let requiredTicks = sawUploadingOrDisabled ? 2 : 3
+                    let requiredTicks = sawUploadingOrDisabled ? 2 : 2
                     if consecutiveReady >= requiredTicks {
                         let waitedMs = Int((CFAbsoluteTimeGetCurrent() - startTs) * 1000)
                         self.logPaste("imageUploadReady sawBusy=\(sawUploadingOrDisabled) waitedMs=\(waitedMs)")
                         completion(state.sendButton ?? lastSendBtn, waitedMs)
                         return
                     }
-                } else if !state.hasUploading && state.sendButton == nil && elapsed >= 1.8 {
+                } else if state.hasUploading {
+                    sawUploadingOrDisabled = true
+                    consecutiveReady = 0
+                    // If Gemini's own Send button is explicitly enabled for 2 consecutive ticks,
+                    // trust the enabled Send button rather than stalling until timeout on a lingering spinner!
+                    if consecutiveSendEnabled >= 2 {
+                        let waitedMs = Int((CFAbsoluteTimeGetCurrent() - startTs) * 1000)
+                        self.logPaste("imageUploadReady byEnabledSendBtn waitedMs=\(waitedMs)")
+                        completion(state.sendButton ?? lastSendBtn, waitedMs)
+                        return
+                    }
+                } else if !state.isGenerating && !state.hasUploading && state.sendButton == nil && elapsed >= 1.2 {
                     // Fallback if Gemini's Send button has no localized label in AX tree: wait until no progress indicator
                     consecutiveReady += 1
                     if consecutiveReady >= 2 {
@@ -473,29 +551,29 @@ extension AppDelegate {
                     completion(lastSendBtn, waitedMs)
                     return
                 }
-                Thread.sleep(forTimeInterval: 0.25)
+                Thread.sleep(forTimeInterval: 0.20)
             }
         }
     }
 
     /// Ultra-fast (~1-3ms) forward-order busy & composer-text check strictly on Gemini's composer region.
-    func fastFocusedWindowBusyCheck() -> (busy: Bool, composerHasText: Bool, sessionKey: String, sessionTitle: String, matchedLabel: String) {
+    func fastFocusedWindowBusyCheck(checkApproval: Bool = true) -> (busy: Bool, isGenerating: Bool, hasUploading: Bool, composerHasText: Bool, sessionKey: String, sessionTitle: String, matchedLabel: String) {
         guard AXIsProcessTrusted(),
               let geminiApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.GeminiMacOS").first else {
-            return (false, false, "", "", "")
+            return (false, false, false, false, "", "", "")
         }
         let appEl = AXUIElementCreateApplication(geminiApp.processIdentifier)
         let (focused, all) = getGeminiWindows(appEl)
-        guard let win = focused ?? all.first else { return (false, false, "", "", "") }
+        guard let win = focused ?? all.first else { return (false, false, false, false, "", "", "") }
 
         let rawTitle = axStringAttr(win, kAXTitleAttribute as String)
         let sessionTitle = cleanGeminiWindowTitle(rawTitle)
         let sessionKey = makeSessionKey(from: sessionTitle)
-        let snap = inspectComposerInWindow(win)
+        let snap = inspectComposerInWindow(win, checkApproval: checkApproval)
         if snap.busy {
             markSessionObservedBusy(sessionKey)
         }
-        return (snap.busy, snap.composerHasText, sessionKey, sessionTitle, snap.matchedLabel)
+        return (snap.busy, snap.isGenerating, snap.hasUploading, snap.composerHasText, sessionKey, sessionTitle, snap.matchedLabel)
     }
 
     func isVisibleProgressIndicator(_ el: AXUIElement) -> Bool {
@@ -538,6 +616,55 @@ extension AppDelegate {
         return (makeSessionKey(from: title), title)
     }
 
+    func pressGeminiNewChatButtonInBackground() -> Bool {
+        guard AXIsProcessTrusted(),
+              let geminiApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.GeminiMacOS").first else {
+            return false
+        }
+        let appEl = AXUIElementCreateApplication(geminiApp.processIdentifier)
+        let (focused, all) = getGeminiWindows(appEl)
+        guard let win = focused ?? all.first,
+              !axBoolAttr(win, kAXMinimizedAttribute as String, defaultValue: false) else {
+            return false
+        }
+        var stack: [(AXUIElement, Int)] = [(win, 0)]
+        var visited = 0
+        let deadline = CFAbsoluteTimeGetCurrent() + 0.30
+        let exactLabels: Set<String> = ["新对话", "新建对话", "发起新对话", "new chat", "start new chat"]
+        while !stack.isEmpty && visited < 220 && CFAbsoluteTimeGetCurrent() < deadline {
+            let (el, depth) = stack.removeLast()
+            visited += 1
+            AXUIElementSetMessagingTimeout(el, 0.06)
+            let role = axStringAttr(el, kAXRoleAttribute as String)
+            if role == (kAXStaticTextRole as String) || role == (kAXTextAreaRole as String) || role == "AXWebArea" { continue }
+            if role == (kAXButtonRole as String) {
+                let id = axStringAttr(el, kAXIdentifierAttribute as String).lowercased()
+                let t = axStringAttr(el, kAXTitleAttribute as String).lowercased()
+                let d = axStringAttr(el, kAXDescriptionAttribute as String).lowercased()
+                let h = axStringAttr(el, kAXHelpAttribute as String).lowercased()
+                let isNewChat = id.contains("new_chat") || id.contains("newchat") || id == "compose_button"
+                    || exactLabels.contains(t) || exactLabels.contains(d) || exactLabels.contains(h)
+                if isNewChat && axBoolAttr(el, kAXEnabledAttribute as String, defaultValue: true) {
+                    AXUIElementSetMessagingTimeout(el, 0.45)
+                    if AXUIElementPerformAction(el, kAXPressAction as CFString) == .success {
+                        logPaste("AXPress silent newChat id=\(id) title=\(t) desc=\(d)")
+                        return true
+                    }
+                }
+            }
+            if depth < 9 {
+                var chRef: CFTypeRef?
+                if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &chRef) == .success,
+                   let children = chRef as? [AXUIElement] {
+                    for child in children.reversed() {
+                        stack.append((child, depth + 1))
+                    }
+                }
+            }
+        }
+        return false
+    }
+
     func switchToGeminiConversation(
         targetKey: String,
         targetTitle: String,
@@ -554,8 +681,23 @@ extension AppDelegate {
         }
 
         if createNewChat {
+            // Try 100% silent background AXPress on Gemini's "新对话 / New chat" button FIRST
+            // (zero activateGeminiApp, zero focus steal!).
+            if pressGeminiNewChatButtonInBackground() {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
+                    let cur = self?.currentFocusedGeminiTitleAndKey() ?? (key: "sess_default", title: "新会话")
+                    completion([
+                        "switched": true,
+                        "created_new": true,
+                        "method": "ax_new_chat_silent",
+                        "session_key": cur.key.isEmpty ? "sess_default" : cur.key,
+                        "session_title": cur.title.isEmpty ? "新会话" : cur.title,
+                    ])
+                }
+                return
+            }
             if silentBackground {
-                completion(["switched": false, "background_deferred": true, "hint": "后台无感模式下不新建会话，等 Gemini 在前台时再发送"])
+                completion(["switched": false, "background_deferred": true, "hint": "未找到可见的 Gemini 新建对话按钮，后台不抢焦点，请先打开 Gemini 窗口"])
                 return
             }
             DispatchQueue.main.async { [weak self] in
@@ -614,6 +756,34 @@ extension AppDelegate {
                 initialTitle: initialTitleBeforeSwitch,
                 attemptsLeft: 32
             ) { matched, curKey, curTitle in
+                if !matched && method == "ax_cache" {
+                    // Cached SwiftUI row handle may have been recycled; evict and retry once with live sidebar scan.
+                    self.sidebarCacheLock.lock()
+                    if !targetConvId.isEmpty { self.cachedSidebarButtonsById.removeValue(forKey: targetConvId) }
+                    if !targetKey.isEmpty { self.cachedSidebarButtonsByKey.removeValue(forKey: targetKey) }
+                    self.sidebarCacheLock.unlock()
+                    if self.selectGeminiSidebarConversation(targetConvId: targetConvId, targetTitle: targetTitle, targetKey: targetKey) {
+                        self.waitForWindowMatch(
+                            targetKey: targetKey,
+                            targetTitle: targetTitle,
+                            targetConvId: targetConvId,
+                            initialTitle: initialTitleBeforeSwitch,
+                            attemptsLeft: 32
+                        ) { retryMatched, rKey, rTitle in
+                            let retryMs = Int((CFAbsoluteTimeGetCurrent() - t0) * 1000)
+                            self.logPaste("verifiedSwitch matched=\(retryMatched) method=ax_outline_retry title=\(rTitle) elapsedMs=\(retryMs)")
+                            completion([
+                                "switched": retryMatched,
+                                "method": "ax_outline_retry",
+                                "elapsed_ms": retryMs,
+                                "session_key": rKey.isEmpty ? targetKey : rKey,
+                                "session_title": rTitle.isEmpty ? targetTitle : rTitle,
+                                "hint": retryMatched ? "" : "点击侧边栏后当前窗口仍为「\(rTitle)」，已中止以防跨会话发送",
+                            ])
+                        }
+                        return
+                    }
+                }
                 let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - t0) * 1000)
                 self.logPaste("verifiedSwitch matched=\(matched) method=\(method) title=\(curTitle) elapsedMs=\(elapsedMs)")
                 completion([
@@ -740,13 +910,33 @@ extension AppDelegate {
         guard let btn = cachedBtn else { return false }
         // Tight 80ms timeout prevents stale handles from ever stalling for 1000ms+; fresh handles finish in ~1-2ms!
         AXUIElementSetMessagingTimeout(btn, 0.08)
+        // Guard against recycled NSTableView/SwiftUI rows pointing at a DIFFERENT conversation.
+        let evict = {
+            self.sidebarCacheLock.lock()
+            if !targetConvId.isEmpty { self.cachedSidebarButtonsById.removeValue(forKey: targetConvId) }
+            if !targetKey.isEmpty { self.cachedSidebarButtonsByKey.removeValue(forKey: targetKey) }
+            self.sidebarCacheLock.unlock()
+        }
+        let axId = axStringAttr(btn, "AXIdentifier")
+        if !targetConvId.isEmpty {
+            if axId != "sidebar.conversation.\(targetConvId)" {
+                evict()
+                return false
+            }
+        } else if !targetKey.isEmpty {
+            let rawDesc = axStringAttr(btn, kAXDescriptionAttribute as String)
+            let rawTitle = rawDesc.isEmpty ? axStringAttr(btn, kAXTitleAttribute as String) : rawDesc
+            let cleaned = cleanSidebarConversationDescription(rawTitle)
+            if cleaned.title.isEmpty || makeSessionKey(from: cleaned.title) != targetKey {
+                evict()
+                return false
+            }
+        }
+        // Use a generous 450ms timeout for the press action itself (60ms read timeouts abort SwiftUI conversation switches!).
+        AXUIElementSetMessagingTimeout(btn, 0.45)
         let err = AXUIElementPerformAction(btn, kAXPressAction as CFString)
-        if err == .success { return true }
-        // Evict stale handle immediately so next lookup refreshes cleanly
-        sidebarCacheLock.lock()
-        if !targetConvId.isEmpty { cachedSidebarButtonsById.removeValue(forKey: targetConvId) }
-        if !targetKey.isEmpty { cachedSidebarButtonsByKey.removeValue(forKey: targetKey) }
-        sidebarCacheLock.unlock()
+        if err == .success || err == .cannotComplete { return true }
+        evict()
         return false
     }
 

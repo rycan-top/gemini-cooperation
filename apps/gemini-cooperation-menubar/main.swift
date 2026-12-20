@@ -73,6 +73,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     var cachedSidebarButtonsByKey: [String: AXUIElement] = [:]
     var cachedSidebarOutline: AXUIElement? = nil
     var cachedComposerElement: AXUIElement? = nil
+    var lastSidebarScanTime: CFAbsoluteTime = 0
+    var cachedSidebarScanResult: [[String: Any]] = []
     var activeUserActionCount: Int = 0
     var pasteInFlight: Bool = false
     var lastNativeSendTimeBySession: [String: CFAbsoluteTime] = [:]

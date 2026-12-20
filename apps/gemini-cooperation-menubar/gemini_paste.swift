@@ -78,9 +78,11 @@ extension AppDelegate {
         var stack: [(AXUIElement, Int)] = [(win as! AXUIElement, 0)]
         var visited = 0
         var fallbackField: AXUIElement? = nil
-        while !stack.isEmpty && visited < 350 {
+        let focusDeadline = CFAbsoluteTimeGetCurrent() + 0.30
+        while !stack.isEmpty && visited < 350 && CFAbsoluteTimeGetCurrent() < focusDeadline {
             let (el, depth) = stack.removeLast()
             visited += 1
+            AXUIElementSetMessagingTimeout(el, 0.06)
             let role = axStringAttr(el, kAXRoleAttribute as String)
             if role == (kAXTextAreaRole as String) {
                 let enabled = axBoolAttr(el, kAXEnabledAttribute as String, defaultValue: true)
@@ -172,6 +174,8 @@ extension AppDelegate {
 
     // MARK: - Accessibility Detection for Gemini.app Generating State
     func axStringAttr(_ el: AXUIElement, _ attr: String) -> String {
+        // Bound every child AX IPC call to 60ms so a stalling SwiftUI node never triggers macOS's 6s default hang!
+        AXUIElementSetMessagingTimeout(el, 0.06)
         var val: CFTypeRef?
         guard AXUIElementCopyAttributeValue(el, attr as CFString, &val) == .success,
               let s = val as? String else {
@@ -180,7 +184,19 @@ extension AppDelegate {
         return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    func axCopyStringWithStatus(_ el: AXUIElement, _ attr: String, timeout: Float = 0.25) -> (ok: Bool, value: String) {
+        AXUIElementSetMessagingTimeout(el, timeout)
+        var val: CFTypeRef?
+        let err = AXUIElementCopyAttributeValue(el, attr as CFString, &val)
+        guard err == .success else {
+            return (false, "")
+        }
+        let s = (val as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return (true, s)
+    }
+
     func axBoolAttr(_ el: AXUIElement, _ attr: String, defaultValue: Bool) -> Bool {
+        AXUIElementSetMessagingTimeout(el, 0.06)
         var val: CFTypeRef?
         guard AXUIElementCopyAttributeValue(el, attr as CFString, &val) == .success,
               let b = val as? Bool else {
@@ -372,6 +388,7 @@ extension AppDelegate {
     }
 
     func axFrame(_ el: AXUIElement) -> CGRect? {
+        AXUIElementSetMessagingTimeout(el, 0.06)
         var posVal: CFTypeRef?
         var sizeVal: CFTypeRef?
         guard AXUIElementCopyAttributeValue(el, kAXPositionAttribute as CFString, &posVal) == .success,
@@ -440,25 +457,46 @@ extension AppDelegate {
         return ""
     }
 
-    func cleanSidebarConversationDescription(_ raw: String) -> (title: String, isPinned: Bool) {
+    func cleanSidebarConversationDescription(_ raw: String) -> (title: String, isPinned: Bool, isBusy: Bool, awaitingApproval: Bool, statusKnown: Bool) {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         var pinned = false
+        var isBusy = false
+        var awaitingApproval = false
+        var statusKnown = false
         let pinSuffixes = ["，已固定", ", 已固定", ", Pinned", "，Pinned", ", pinned", "，pinned"]
-        let statusSuffixes = [
-            "，准备就绪", ", 准备就绪", ", Ready", "，Ready", ", ready", "，ready",
+        let readySuffixes = ["，准备就绪", ", 准备就绪", ", Ready", "，Ready", ", ready", "，ready"]
+        let attentionSuffixes = [
             "，需要注意", ", 需要注意", ", needs attention", "，needs attention", ", Needs attention",
+            "，等待确认", ", 等待确认",
+        ]
+        let busySuffixes = [
             "，正在生成", ", 正在生成", "，正在回复", ", 正在回复", "，生成中", ", 生成中",
             ", Generating", "，Generating", ", generating", "，generating",
             ", Responding", "，Responding", ", responding", "，responding",
-            "，等待确认", ", 等待确认", "，等待回复", ", 等待回复",
+            "，等待回复", ", 等待回复",
         ]
         // Loop because Gemini.app nests status/pin markers around quotes, e.g.
         // `“标题，已固定”，准备就绪` -> strip status -> strip quotes -> strip pin.
         for _ in 0..<4 {
             let before = s
-            for suffix in statusSuffixes {
+            for suffix in busySuffixes {
                 if s.hasSuffix(suffix) {
                     s = String(s.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    isBusy = true
+                    statusKnown = true
+                }
+            }
+            for suffix in attentionSuffixes {
+                if s.hasSuffix(suffix) {
+                    s = String(s.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    awaitingApproval = true
+                    statusKnown = true
+                }
+            }
+            for suffix in readySuffixes {
+                if s.hasSuffix(suffix) {
+                    s = String(s.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    statusKnown = true
                 }
             }
             for suffix in pinSuffixes {
@@ -472,7 +510,7 @@ extension AppDelegate {
             }
             if s == before { break }
         }
-        return (s, pinned)
+        return (s, pinned, isBusy, awaitingApproval, statusKnown)
     }
 
     func findSidebarScrollArea(_ win: AXUIElement) -> AXUIElement? {
@@ -556,7 +594,7 @@ extension AppDelegate {
         return nil
     }
 
-    func collectVisibleSidebarConversationButtons(_ win: AXUIElement) -> [(el: AXUIElement, convId: String, title: String, isPinned: Bool)] {
+    func collectVisibleSidebarConversationButtons(_ win: AXUIElement) -> [(el: AXUIElement, convId: String, title: String, isPinned: Bool, isBusy: Bool, awaitingApproval: Bool, statusKnown: Bool)] {
         let prefix = "sidebar.conversation."
         guard let outline = findSidebarOutline(win) else { return [] }
 
@@ -577,17 +615,20 @@ extension AppDelegate {
             }
         }
 
-        var out: [(el: AXUIElement, convId: String, title: String, isPinned: Bool)] = []
+        var out: [(el: AXUIElement, convId: String, title: String, isPinned: Bool, isBusy: Bool, awaitingApproval: Bool, statusKnown: Bool)] = []
         var seen: Set<String> = []
         var newById: [String: AXUIElement] = [:]
         var newByKey: [String: AXUIElement] = [:]
+        let scanDeadline = CFAbsoluteTimeGetCurrent() + 0.35
 
         for row in rows {
+            if CFAbsoluteTimeGetCurrent() >= scanDeadline { break }
             var stack: [AXUIElement] = [row]
             var visited = 0
-            while !stack.isEmpty && visited < 16 {
+            while !stack.isEmpty && visited < 16 && CFAbsoluteTimeGetCurrent() < scanDeadline {
                 let el = stack.removeLast()
                 visited += 1
+                AXUIElementSetMessagingTimeout(el, 0.06)
                 let axId = axStringAttr(el, "AXIdentifier")
                 if axId.hasPrefix(prefix) {
                     let convId = String(axId.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -597,7 +638,7 @@ extension AppDelegate {
                         let cleaned = cleanSidebarConversationDescription(rawTitle)
                         if !cleaned.title.isEmpty {
                             seen.insert(convId)
-                            out.append((el, convId, cleaned.title, cleaned.isPinned))
+                            out.append((el, convId, cleaned.title, cleaned.isPinned, cleaned.isBusy, cleaned.awaitingApproval, cleaned.statusKnown))
                             newById[convId] = el
                             newByKey[makeSessionKey(from: cleaned.title)] = el
                         }
@@ -643,6 +684,15 @@ extension AppDelegate {
     }
 
     func scanGeminiSidebarConversations(_ appEl: AXUIElement, fullScroll: Bool = false) -> [[String: Any]] {
+        if !fullScroll {
+            sidebarCacheLock.lock()
+            let age = CFAbsoluteTimeGetCurrent() - lastSidebarScanTime
+            let cached = cachedSidebarScanResult
+            sidebarCacheLock.unlock()
+            if age < 1.5 && !cached.isEmpty {
+                return cached
+            }
+        }
         let (focused, all) = getGeminiWindows(appEl)
         guard let win = focused ?? all.first else {
             logPaste("sidebarScan no_window")
@@ -663,6 +713,9 @@ extension AppDelegate {
                     "title": item.title,
                     "session_key": self.makeSessionKey(from: item.title),
                     "is_pinned": item.isPinned,
+                    "busy": item.isBusy,
+                    "awaiting_approval": item.awaitingApproval,
+                    "status_known": item.statusKnown,
                 ])
                 added += 1
             }
@@ -696,6 +749,12 @@ extension AppDelegate {
             }
         }
 
+        if !ordered.isEmpty {
+            sidebarCacheLock.lock()
+            lastSidebarScanTime = CFAbsoluteTimeGetCurrent()
+            cachedSidebarScanResult = ordered
+            sidebarCacheLock.unlock()
+        }
         logPaste("sidebarScan fullScroll=\(fullScroll) found=\(ordered.count)")
         return ordered
     }
@@ -713,20 +772,27 @@ extension AppDelegate {
             let buttons = self.collectVisibleSidebarConversationButtons(win)
             // Priority 1: Exact conv_id match (sidebar.conversation.<c_xxxx>)
             if !targetConvId.isEmpty, let hit = buttons.first(where: { $0.convId == targetConvId }) {
-                if AXUIElementPerformAction(hit.el, kAXPressAction as CFString) == .success {
-                    self.logPaste("AXPress exact sidebar.conversation.\(hit.convId) title=\(hit.title)")
+                // Restore a generous 450ms action timeout (tree scan left it at 60ms, which aborts SwiftUI chat switches!).
+                AXUIElementSetMessagingTimeout(hit.el, 0.45)
+                let err = AXUIElementPerformAction(hit.el, kAXPressAction as CFString)
+                if err == .success || err == .cannotComplete {
+                    self.logPaste("AXPress exact sidebar.conversation.\(hit.convId) title=\(hit.title) err=\(err.rawValue)")
                     return true
                 }
+                self.logPaste("AXPress exact sidebar failed convId=\(hit.convId) err=\(err.rawValue)")
             }
             // Priority 2: Exact session_key or cleaned title match
             if let hit = buttons.first(where: {
                 (!targetKey.isEmpty && self.makeSessionKey(from: $0.title) == targetKey) ||
                 (!targetTitle.isEmpty && self.titlesMatch($0.title, targetTitle))
             }) {
-                if AXUIElementPerformAction(hit.el, kAXPressAction as CFString) == .success {
-                    self.logPaste("AXPress matched sidebar title=\(hit.title) id=\(hit.convId)")
+                AXUIElementSetMessagingTimeout(hit.el, 0.45)
+                let err = AXUIElementPerformAction(hit.el, kAXPressAction as CFString)
+                if err == .success || err == .cannotComplete {
+                    self.logPaste("AXPress matched sidebar title=\(hit.title) id=\(hit.convId) err=\(err.rawValue)")
                     return true
                 }
+                self.logPaste("AXPress matched sidebar failed title=\(hit.title) err=\(err.rawValue)")
             }
             return false
         }
@@ -795,7 +861,7 @@ extension AppDelegate {
         ]
     }
 
-    func detectGeminiGenerating(includeSidebar: Bool = false, fullScroll: Bool = false) -> [String: Any] {
+    func detectGeminiGenerating(includeSidebar: Bool = false, fullScroll: Bool = false, cooperationIsKey: Bool = false) -> [String: Any] {
         guard AXIsProcessTrusted() else {
             return [
                 "ok": true,
@@ -861,12 +927,14 @@ extension AppDelegate {
         let primary = primaryInfo ?? sessions[0]
         let sidebarConvs = includeSidebar ? scanGeminiSidebarConversations(appEl, fullScroll: fullScroll) : []
         let sidebarTitles = sidebarConvs.compactMap { $0["title"] as? String }
+        let geminiFrontmost = (NSWorkspace.shared.frontmostApplication?.bundleIdentifier == geminiBundleId) && !cooperationIsKey
         return [
             "ok": true,
             "busy": primary["busy"] as? Bool ?? false,
             "trusted": true,
             "running": true,
             "has_active_window": true,
+            "gemini_frontmost": geminiFrontmost,
             "matched_label": primary["matched_label"] as? String ?? "",
             "session_key": primary["session_key"] as? String ?? "sess_default",
             "session_title": primary["session_title"] as? String ?? "默认会话",
