@@ -288,8 +288,8 @@ extension AppDelegate {
                     } else if snap.sendButton == nil {
                         snap.sendButton = el
                     }
-                } else if enabled && (id == "mic_button" || joined.contains("mic") || joined.contains("麦克风") || joined.contains("语音")) {
-                    // Gemini.app only renders mic_button while idle (replaced by stop_button during generation).
+                } else if enabled && (id == "mic_button" || joined.contains("mic") || joined.contains("麦克风") || joined.contains("语音") || joined.contains("speak") || joined.contains("voice") || joined.contains("dictat") || joined.contains("live")) {
+                    // Gemini.app only renders mic / "Speak to Window" / Live voice button while idle (replaced by stop_button during generation).
                     snap.hasMicButton = true
                 }
 
@@ -356,6 +356,7 @@ extension AppDelegate {
                     let isKnownIdleBtn = idLow.contains("tab_stop")
                         || btn.id == "mic_button"
                         || joined.contains("mic") || joined.contains("麦克风") || joined.contains("语音")
+                        || joined.contains("speak") || joined.contains("voice") || joined.contains("dictat") || joined.contains("live") || joined.contains("audio") || joined.contains("talk")
                         || joined.contains("send") || joined.contains("submit") || joined.contains("发送") || joined.contains("提交")
                         || joined.contains("model") || joined.contains("模型")
                         || joined.contains("tool") || joined.contains("工具")
@@ -762,7 +763,7 @@ extension AppDelegate {
                     if !targetConvId.isEmpty { self.cachedSidebarButtonsById.removeValue(forKey: targetConvId) }
                     if !targetKey.isEmpty { self.cachedSidebarButtonsByKey.removeValue(forKey: targetKey) }
                     self.sidebarCacheLock.unlock()
-                    if self.selectGeminiSidebarConversation(targetConvId: targetConvId, targetTitle: targetTitle, targetKey: targetKey) {
+                    if self.selectGeminiSidebarConversation(targetConvId: targetConvId, targetTitle: targetTitle, targetKey: targetKey, allowClickFallback: !silentBackground) {
                         self.waitForWindowMatch(
                             targetKey: targetKey,
                             targetTitle: targetTitle,
@@ -826,7 +827,7 @@ extension AppDelegate {
         }
 
         // Strategy 2 (~8-15ms): Direct AXOutline rows scan (never touches chat history) -> AXPress immediately
-        if selectGeminiSidebarConversation(targetConvId: targetConvId, targetTitle: targetTitle, targetKey: targetKey) {
+        if selectGeminiSidebarConversation(targetConvId: targetConvId, targetTitle: targetTitle, targetKey: targetKey, allowClickFallback: !silentBackground) {
             finishAfterPress("ax_outline")
             return
         }
@@ -847,7 +848,7 @@ extension AppDelegate {
                     return
                 }
                 DispatchQueue.global(qos: .userInteractive).async {
-                    if self.selectGeminiSidebarConversation(targetConvId: targetConvId, targetTitle: targetTitle, targetKey: targetKey) {
+                    if self.selectGeminiSidebarConversation(targetConvId: targetConvId, targetTitle: targetTitle, targetKey: targetKey, allowClickFallback: true) {
                         finishAfterPress("ax_outline_after_wake")
                     } else {
                         let cur = self.currentFocusedGeminiTitleAndKey()
@@ -869,6 +870,7 @@ extension AppDelegate {
         targetConvId: String,
         initialTitle: String = "",
         attemptsLeft: Int,
+        deadline: CFAbsoluteTime = CFAbsoluteTimeGetCurrent() + 1.2,
         completion: @escaping (Bool, String, String) -> Void
     ) {
         let cur = currentFocusedGeminiTitleAndKey()
@@ -884,7 +886,7 @@ extension AppDelegate {
                 && !isGenericSessionTitle(cur.title)
                 && (initialTitle.isEmpty || cur.title != initialTitle)
         }
-        if matched || attemptsLeft <= 0 {
+        if matched || attemptsLeft <= 0 || CFAbsoluteTimeGetCurrent() >= deadline {
             completion(matched, cur.key, cur.title)
             return
         }
@@ -895,6 +897,7 @@ extension AppDelegate {
                 targetConvId: targetConvId,
                 initialTitle: initialTitle,
                 attemptsLeft: attemptsLeft - 1,
+                deadline: deadline,
                 completion: completion
             )
         }
@@ -1088,12 +1091,15 @@ extension AppDelegate {
             roots.append(w)
         }
 
+        let callDeadline = CFAbsoluteTimeGetCurrent() + 0.16
         for root in roots {
+            if CFAbsoluteTimeGetCurrent() >= callDeadline { break }
             var stack: [(AXUIElement, Int)] = [(root, 0)]
             var visited = 0
-            while !stack.isEmpty && visited < 600 {
+            while !stack.isEmpty && visited < 240 && CFAbsoluteTimeGetCurrent() < callDeadline {
                 let (el, depth) = stack.removeLast()
                 visited += 1
+                AXUIElementSetMessagingTimeout(el, 0.05)
                 let role = axStringAttr(el, kAXRoleAttribute as String)
                 if role == (kAXButtonRole as String) {
                     let axId = axStringAttr(el, "AXIdentifier")
@@ -1106,6 +1112,7 @@ extension AppDelegate {
                     if !label.isEmpty &&
                        !label.contains("取消") && !label.contains("cancel") &&
                        (label == "删除" || label == "delete" || label == "确认删除" || label == "删除对话" || label == "delete chat") {
+                        AXUIElementSetMessagingTimeout(el, 0.35)
                         if AXUIElementPerformAction(el, kAXPressAction as CFString) == .success {
                             return true
                         }
@@ -1138,9 +1145,11 @@ extension AppDelegate {
         guard let win = focused ?? all.first else { return "" }
         var stack: [(AXUIElement, Int)] = [(win, 0)]
         var visited = 0
-        while !stack.isEmpty && visited < 260 {
+        let deadline = CFAbsoluteTimeGetCurrent() + 0.14
+        while !stack.isEmpty && visited < 160 && CFAbsoluteTimeGetCurrent() < deadline {
             let (el, depth) = stack.removeLast()
             visited += 1
+            AXUIElementSetMessagingTimeout(el, 0.05)
             let role = axStringAttr(el, kAXRoleAttribute as String)
             if role == (kAXStaticTextRole as String) || role == (kAXGroupRole as String) {
                 for raw in [axStringAttr(el, kAXValueAttribute as String), axStringAttr(el, kAXTitleAttribute as String), axStringAttr(el, kAXDescriptionAttribute as String)] {
@@ -1212,6 +1221,7 @@ extension AppDelegate {
                         return
                     }
                     // Step 1: Select the target conversation in Gemini.app's sidebar via AXPress (with CGEvent click fallback)
+                    AXUIElementSetMessagingTimeout(btn, 0.45)
                     let pressConvErr = AXUIElementPerformAction(btn, kAXPressAction as CFString)
                     if pressConvErr != .success, let f = self.axFrame(btn), f.width > 4 && f.height > 4 {
                         let pt = CGPoint(x: f.midX, y: f.midY)
@@ -1265,35 +1275,48 @@ extension AppDelegate {
                         return
                     }
 
-                    // Step 4: Wait for confirmation sheet/alert (includeDialogs: true) and click confirm "删除"
+                    // Step 4: Wait briefly for confirmation sheet/alert (if Gemini shows one) AND check
+                    // whether the conversation has ALREADY vanished from the sidebar (newer Gemini.app deletes
+                    // immediately without a confirm dialog — exit fast instead of burning 6s hunting for a dialog!).
+                    let isTargetStillInSidebar: () -> Bool? = {
+                        let (focused, all) = self.getGeminiWindows(appEl)
+                        guard let win = focused ?? all.first else { return nil }
+                        let curButtons = self.collectVisibleSidebarConversationButtons(win)
+                        if curButtons.isEmpty { return nil }
+                        return curButtons.contains { b in
+                            (!targetConvId.isEmpty && b.convId == targetConvId) ||
+                            (!targetTitle.isEmpty && self.titlesMatch(b.title, targetTitle))
+                        }
+                    }
+
                     var confirmed = false
-                    for _ in 0..<15 {
-                        Thread.sleep(forTimeInterval: 0.1)
+                    var verifiedRemoved = false
+                    for attempt in 0..<8 {
+                        Thread.sleep(forTimeInterval: 0.09)
                         if self.pressConfirmDeleteButton(appEl) {
                             confirmed = true
+                            break
+                        }
+                        if attempt >= 1, let stillPresent = isTargetStillInSidebar(), !stillPresent {
+                            verifiedRemoved = true
                             break
                         }
                     }
 
                     // Verify removal from Gemini sidebar & check for Gemini error banner ("无法删除对话。请重试。")
-                    var verifiedRemoved = false
                     var geminiErrBanner = ""
-                    for _ in 0..<6 {
-                        Thread.sleep(forTimeInterval: 0.12)
-                        geminiErrBanner = self.detectGeminiDeleteErrorBanner(appEl)
-                        if !geminiErrBanner.isEmpty { break }
-                        let (focused, all) = self.getGeminiWindows(appEl)
-                        if let win = focused ?? all.first {
-                            let curButtons = self.collectVisibleSidebarConversationButtons(win)
-                            let stillPresent = curButtons.contains { b in
-                                (!targetConvId.isEmpty && b.convId == targetConvId) ||
-                                (!targetTitle.isEmpty && self.titlesMatch(b.title, targetTitle))
-                            }
-                            if !stillPresent {
+                    if !verifiedRemoved {
+                        for _ in 0..<6 {
+                            Thread.sleep(forTimeInterval: 0.12)
+                            geminiErrBanner = self.detectGeminiDeleteErrorBanner(appEl)
+                            if !geminiErrBanner.isEmpty { break }
+                            if let stillPresent = isTargetStillInSidebar(), !stillPresent {
                                 verifiedRemoved = true
                                 break
                             }
                         }
+                    } else {
+                        geminiErrBanner = self.detectGeminiDeleteErrorBanner(appEl)
                     }
 
                     self.sidebarCacheLock.lock()

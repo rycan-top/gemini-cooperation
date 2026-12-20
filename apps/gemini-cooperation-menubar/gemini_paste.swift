@@ -759,7 +759,7 @@ extension AppDelegate {
         return ordered
     }
 
-    func selectGeminiSidebarConversation(targetConvId: String, targetTitle: String, targetKey: String) -> Bool {
+    func selectGeminiSidebarConversation(targetConvId: String, targetTitle: String, targetKey: String, allowClickFallback: Bool = false) -> Bool {
         guard AXIsProcessTrusted(),
               let geminiApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.GeminiMacOS").first else {
             return false
@@ -768,31 +768,48 @@ extension AppDelegate {
         let (focused, all) = getGeminiWindows(appEl)
         guard let win = focused ?? all.first else { return false }
 
+        let pressOrClickRow: (_ el: AXUIElement, _ desc: String) -> Bool = { el, desc in
+            // Restore a generous 450ms action timeout (tree scan left it at 60ms, which aborts SwiftUI chat switches!).
+            AXUIElementSetMessagingTimeout(el, 0.45)
+            let err = AXUIElementPerformAction(el, kAXPressAction as CFString)
+            if err == .success || err == .cannotComplete {
+                self.logPaste("AXPress \(desc) err=\(err.rawValue)")
+                return true
+            }
+            self.logPaste("AXPress \(desc) failed err=\(err.rawValue)")
+            // For explicit foreground actions (e.g. 立即发), fall back to clicking the row frame if SwiftUI rejects AXPress (-25200).
+            if allowClickFallback, let f = self.axFrame(el), f.width > 4 && f.height > 4 {
+                DispatchQueue.main.sync { self.activateGeminiApp() }
+                usleep(40_000)
+                let pt = CGPoint(x: f.midX, y: f.midY)
+                if let d = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: pt, mouseButton: .left),
+                   let u = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: pt, mouseButton: .left) {
+                    d.post(tap: .cghidEventTap)
+                    usleep(25_000)
+                    u.post(tap: .cghidEventTap)
+                    self.logPaste("CGEvent click fallback \(desc)")
+                    return true
+                }
+            }
+            return false
+        }
+
         let findAndPress = { () -> Bool in
             let buttons = self.collectVisibleSidebarConversationButtons(win)
             // Priority 1: Exact conv_id match (sidebar.conversation.<c_xxxx>)
             if !targetConvId.isEmpty, let hit = buttons.first(where: { $0.convId == targetConvId }) {
-                // Restore a generous 450ms action timeout (tree scan left it at 60ms, which aborts SwiftUI chat switches!).
-                AXUIElementSetMessagingTimeout(hit.el, 0.45)
-                let err = AXUIElementPerformAction(hit.el, kAXPressAction as CFString)
-                if err == .success || err == .cannotComplete {
-                    self.logPaste("AXPress exact sidebar.conversation.\(hit.convId) title=\(hit.title) err=\(err.rawValue)")
+                if pressOrClickRow(hit.el, "exact sidebar.conversation.\(hit.convId) title=\(hit.title)") {
                     return true
                 }
-                self.logPaste("AXPress exact sidebar failed convId=\(hit.convId) err=\(err.rawValue)")
             }
             // Priority 2: Exact session_key or cleaned title match
             if let hit = buttons.first(where: {
                 (!targetKey.isEmpty && self.makeSessionKey(from: $0.title) == targetKey) ||
                 (!targetTitle.isEmpty && self.titlesMatch($0.title, targetTitle))
             }) {
-                AXUIElementSetMessagingTimeout(hit.el, 0.45)
-                let err = AXUIElementPerformAction(hit.el, kAXPressAction as CFString)
-                if err == .success || err == .cannotComplete {
-                    self.logPaste("AXPress matched sidebar title=\(hit.title) id=\(hit.convId) err=\(err.rawValue)")
+                if pressOrClickRow(hit.el, "matched sidebar title=\(hit.title) id=\(hit.convId)") {
                     return true
                 }
-                self.logPaste("AXPress matched sidebar failed title=\(hit.title) err=\(err.rawValue)")
             }
             return false
         }

@@ -803,8 +803,9 @@ extension AppDelegate {
                             }
                             return
                         }
-                        // Keep image upload wait brisk and strictly below JS's nativePaste timeout so sends stay snappy.
-                        let maxWait = min(6.0, 2.8 + Double(decodedImages.count) * 1.2)
+                        // Give images ample time (9.5s for 1 img, capped at 14s) so 4-7s uploads succeed on attempt 1
+                        // while staying strictly below JS's 18s+ nativePaste timeout (fast uploads still send in ~1s).
+                        let maxWait = min(14.0, 7.0 + Double(decodedImages.count) * 2.5)
                         self.waitForImagesReadyThenSend(maxWaitSeconds: maxWait) { sendBtn, waitedMs in
                             DispatchQueue.main.async {
                                 finishSend(sendBtn, waitedMs)
