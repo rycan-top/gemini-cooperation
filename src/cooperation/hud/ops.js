@@ -462,6 +462,16 @@
     const layersEl = document.getElementById("mcpInlineLayers");
     if (!layersEl) return;
     const m = computeMcpStatusModel();
+    const plainEl = document.getElementById("mcpPlainStatus");
+    if (plainEl) {
+      plainEl.textContent = !m.panelOk
+        ? "○ 未连接（面板重连中）"
+        : m.local.ok === true
+          ? "● 已连接，AI 可操作本机"
+          : m.local.ok === false
+            ? "○ 未连接，AI 还不能操作本机（点下方启动）"
+            : "○ 检测中…";
+    }
 
     if (!m.panelOk) {
       layersEl.innerHTML =

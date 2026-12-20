@@ -690,6 +690,52 @@ export const COOPERATION_STYLE = `  :root {
     background: linear-gradient(90deg, transparent, var(--text) 18%, var(--text) 82%, transparent);
     border-radius: var(--r-sm);
   }
+  /* 次级「更多」导航：与一级 Tab 同款，当前页在次级时高亮 */
+  .tab-more-btn {
+    position: relative;
+    color: var(--muted);
+    padding: 6px 8px 11px;
+    cursor: pointer;
+    font-size: var(--fs-sm);
+    font-weight: 500;
+    letter-spacing: 0.06em;
+    white-space: nowrap;
+    transition: color 200ms ease;
+  }
+  .tab-more-btn:hover { color: var(--text); }
+  .tab-more-btn.active { color: var(--text); font-weight: 600; }
+  .tab-more-btn.active::after {
+    content: "";
+    position: absolute;
+    left: 6px;
+    right: 6px;
+    bottom: -1px;
+    height: 2px;
+    background: linear-gradient(90deg, transparent, var(--text) 18%, var(--text) 82%, transparent);
+    border-radius: var(--r-sm);
+  }
+  .nav-more-popover .tab-btn {
+    width: 100%;
+    text-align: left;
+    padding: 7px 10px;
+    border-radius: var(--r-md);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .nav-more-popover .tab-btn:hover { background: var(--panel-hover); }
+  .nav-more-popover .tab-btn.active { background: var(--panel-hover); }
+  .nav-more-popover .tab-btn.active::after { display: none; }
+  /* 设置弹窗两段：常用设置 / 高级与更新 */
+  .settings-section-title {
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--text);
+    margin: 18px 2px 2px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--border);
+  }
+  .settings-section-title:first-of-type { margin-top: 4px; }
   header #btnOpenSync {
     margin-bottom: 9px;
     border-color: transparent;

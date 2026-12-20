@@ -502,7 +502,7 @@ export async function handleChangesRoutes(req, res, pathname, url, ctx) {
         const result = await rollbackWorkspaceCheckpoint(String(body.checkpoint_id || ""), { workspaceDir: ws });
         const map = await generateRepoMap(ws, { maxChars: 5000 }).catch(() => null);
         const contextParts = [
-          `[已回滚到 Checkpoint「${result.checkpoint.label}」，以下为新会话上下文]`,
+          `[已回滚到存档点「${result.checkpoint.label}」，以下为新会话上下文]`,
         ];
         if (result.handoff.trim()) contextParts.push(`### HANDOFF.md\n${result.handoff.trim().slice(0, 4000)}`);
         if (map?.text) contextParts.push(`### RepoMap\n${map.text}`);

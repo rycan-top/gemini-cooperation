@@ -301,8 +301,8 @@
       btnDiff.title = !hasWs
         ? "请先在左上角选择本地工作区"
         : !isGit
-          ? "当前目录非 Git 仓库（点击查看提示，切到 Git 仓库即可提取 Diff）"
-          : "附带当前工作区 Git Diff";
+          ? "当前目录非 Git 仓库（点击查看提示，切到 Git 仓库即可附带改动）"
+          : "附带当前代码改动";
     }
     if (btnHandoff) {
       btnHandoff.classList.toggle("dimmed", !hasWs);
@@ -676,6 +676,8 @@
 
       const badge = document.getElementById("changesCountBadge");
       if (badge) badge.textContent = files.length > 0 ? String(files.length) : "";
+      const summaryText = document.getElementById("changesSummaryText");
+      if (summaryText) summaryText.textContent = files.length > 0 ? "改了 " + files.length + " 个文件" : "没有未提交的改动";
 
       const wsCps = data.workspace_checkpoints || [];
       const wsCpSelect = document.getElementById("wsCheckpointSelect");
@@ -685,7 +687,7 @@
           ? wsCps.map((cp) =>
               '<option value="' + esc(cp.id) + '">' +
               esc(cp.label || cp.id) + " (" + (cp.file_count || 0) + " 文件)</option>").join("")
-          : '<option value="">暂无工作区 Checkpoint</option>';
+          : '<option value="">暂无存档点</option>';
         if (prevWs && wsCps.some((c) => c.id === prevWs)) wsCpSelect.value = prevWs;
       }
       if (headerBar) {
@@ -867,7 +869,7 @@
         })
         .join("");
     } catch (err) {
-      bodyEl.innerHTML = '<div class="card-meta" style="padding:8px 10px;">读取 Diff 失败：' + esc(err.message) + "</div>";
+      bodyEl.innerHTML = '<div class="card-meta" style="padding:8px 10px;">读取改动详情失败：' + esc(err.message) + "</div>";
     }
   }
 
@@ -875,7 +877,7 @@
     const titleEl = document.getElementById("diffViewerTitle");
     const bodyEl = document.getElementById("diffViewerBody");
     if (!bodyEl) return;
-    if (titleEl) titleEl.textContent = file || "Diff 预览";
+    if (titleEl) titleEl.textContent = file || "改动预览";
     bodyEl.innerHTML = '<div class="card-meta" style="padding:10px;">加载中…</div>';
     try {
       const data = await api("/api/cooperation/changes/diff?file=" + encodeURIComponent(file));
@@ -890,7 +892,7 @@
         })
         .join("");
     } catch (err) {
-      bodyEl.innerHTML = '<div class="card-meta" style="padding:10px;">读取 Diff 失败：' + esc(err.message) + "</div>";
+      bodyEl.innerHTML = '<div class="card-meta" style="padding:10px;">读取改动详情失败：' + esc(err.message) + "</div>";
     }
   }
 
@@ -949,7 +951,7 @@
       });
       renderVerifyGate(res.run);
       if (res.passed) {
-        toast("Verify Gate 验证通过" + (res.plan_checked_off ? "（已自动勾选 PLAN.md）" : ""));
+        toast("自动检查通过" + (res.plan_checked_off ? "（已自动勾选 PLAN.md）" : ""));
         H().loadState?.();
         return res;
       }
@@ -972,10 +974,10 @@
         }
         return res;
       }
-      toast("Verify Gate 已达重试上限，队列已暂停，请查看报错");
+      toast("自动检查多次没通过，队列已暂停，请查看报错");
       return res;
     } catch (err) {
-      toast("Verify Gate 执行失败：" + err.message);
+      toast("自动检查执行失败：" + err.message);
       return { passed: false, action: "blocked", error: err.message };
     }
   }
@@ -1574,7 +1576,7 @@
           }),
         });
         renderVerifyGate(res.run);
-        toast("Verify Gate 配置已保存");
+        toast("自动检查配置已保存");
       } catch (err) {
         toast("保存失败：" + err.message);
       }
@@ -1609,7 +1611,7 @@
     document.getElementById("btnRollbackTurn")?.addEventListener("click", async () => {
       const cpId = document.getElementById("checkpointSelect")?.value;
       if (!cpId || cpId === "__all__") return toast("先在下拉里选一个编辑轮次，再回滚本轮");
-      if (!confirm("确认将该轮 Checkpoint 中所有修改过的文件批量回滚到编辑前快照？")) return;
+      if (!confirm("确认把这一轮改过的文件全部恢复到修改前的样子？")) return;
       try {
         const res = await api("/api/cooperation/changes/rollback", {
           method: "POST",
@@ -1623,25 +1625,25 @@
       }
     });
     document.getElementById("btnCreateWsCheckpoint")?.addEventListener("click", async () => {
-      const label = prompt("Checkpoint 名称（留空用时间）", "");
+      const label = prompt("存档点名称（留空用时间）", "");
       if (label === null) return;
       try {
         const res = await api("/api/cooperation/changes/workspace-checkpoint", {
           method: "POST",
           body: JSON.stringify({ label: label.trim(), session_key: getSessionKey() }),
         });
-        toast("已打 Checkpoint：" + (res.checkpoint?.label || "") + "（" + (res.checkpoint?.file_count || 0) + " 文件）");
+        toast("已打存档点：" + (res.checkpoint?.label || "") + "（" + (res.checkpoint?.file_count || 0) + " 文件）");
         refreshChangesTab();
       } catch (err) {
-        toast("打 Checkpoint 失败：" + err.message);
+        toast("打存档点失败：" + err.message);
       }
     });
     document.getElementById("btnRollbackWsCheckpoint")?.addEventListener("click", async () => {
       const cpId = document.getElementById("wsCheckpointSelect")?.value;
-      if (!cpId) return toast("当前没有可回滚的工作区 Checkpoint");
+      if (!cpId) return toast("当前没有可回滚的存档点");
       const label = document.getElementById("wsCheckpointSelect")?.selectedOptions?.[0]?.textContent || cpId;
-      if (!confirm("确认回滚到「" + label + "」？将覆盖当前工作区代码与 HANDOFF.md。")) return;
-      if (!confirm("二次确认：回滚前会自动给当前状态打一个安全 Checkpoint 以便反悔。确定继续？")) return;
+      if (!confirm("确认回滚到「" + label + "」？将覆盖当前代码与交接文件。")) return;
+      if (!confirm("二次确认：回滚前会自动给当前状态打一个安全存档点以便反悔。确定继续？")) return;
       try {
         const res = await api("/api/cooperation/changes/workspace-checkpoint-rollback", {
           method: "POST",
@@ -1649,7 +1651,7 @@
         });
         if (!res.ok) return toast(res.message || "回滚未执行");
         if (res.context_text) {
-          addAttachedChip({ kind: "checkpoint", label: "+ Checkpoint 上下文 (HANDOFF+RepoMap)", text: res.context_text });
+          addAttachedChip({ kind: "checkpoint", label: "+ 存档点上下文（交接进度+项目结构图）", text: res.context_text });
         }
         H().selectNewChatTarget?.({ toggle: false, focusInput: true, silent: true });
         document.querySelector('.tab-btn[data-tab="queue"]')?.click();
@@ -1664,18 +1666,18 @@
     document.getElementById("btnReviewDiffGemini")?.addEventListener("click", async () => {
       await attachContextChipByKind("diff");
       const qIn = document.getElementById("queueInput");
-      if (qIn) qIn.value = "请帮我逐文件审查上述 Git Diff，重点检查逻辑漏洞、边界条件、安全隐患与回归风险：";
+      if (qIn) qIn.value = "请帮我逐文件检查上面这些代码改动，重点看逻辑漏洞、边界情况、安全隐患与回归风险：";
       document.querySelector('.tab-btn[data-tab="queue"]')?.click();
     });
     document.getElementById("btnCommitChanges")?.addEventListener("click", async () => {
-      const msg = prompt("输入 Commit Message（留空取消）：", "");
+      const msg = prompt("给这次提交写一句话说明（留空取消）：", "");
       if (!msg || !msg.trim()) return;
       try {
         await api("/api/cooperation/changes/commit", {
           method: "POST",
           body: JSON.stringify({ message: msg.trim() }),
         });
-        toast("Git 提交成功");
+        toast("代码已提交");
         refreshChangesTab();
         refreshWorkspaceBar();
       } catch (err) {

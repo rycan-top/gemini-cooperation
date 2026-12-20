@@ -85,7 +85,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       });
       const nextOn = Boolean(res?.settings?.mcp_enabled);
       applyMcpFeatureUi(nextOn);
-      toast(nextOn ? "✓ 已开启 Mac MCP 扩展能力，顶部已显示 MCP 标签页" : "✓ 已关闭 Mac MCP 扩展能力，MCP 标签页已隐藏");
+      toast(nextOn ? "✓ 已开启 Mac MCP 扩展能力，「更多」里已显示 MCP 入口" : "✓ 已关闭 Mac MCP 扩展能力，MCP 入口已隐藏");
     } catch (err) {
       applyMcpFeatureUi(mcpFeatureEnabled);
       toast("保存 MCP 开关失败：" + (err?.message || err));
@@ -130,7 +130,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     ["chkAutoRepoMap", "auto_repo_map", "自动附带项目结构图"],
     ["chkAutoHandoff", "auto_handoff", "自动附带交接进度"],
     ["chkAutoWriteHandoff", "auto_write_handoff", "自动写交接进度"],
-    ["chkAutoVerifyGate", "auto_verify_gate", "自动 Verify Gate"],
+    ["chkAutoVerifyGate", "auto_verify_gate", "答完自动检查改动"],
   ];
   function applyQueueAutomationSettingsUi(settings) {
     if (!settings) return;
@@ -180,7 +180,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
           body: JSON.stringify({ verify_max_retries: value }),
         });
         applyQueueAutomationSettingsUi(res?.settings);
-        toast("✓ Verify Gate 自修上限已设为 " + value);
+        toast("✓ 自动修复次数上限已设为 " + value);
       } catch (err) {
         toast("保存自修上限失败：" + (err?.message || err));
       }
@@ -1712,7 +1712,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       }
 
       const sc = gemApp.silent_channel || {};
-      const scText = sc.label || "后台无感同步（A 优先 → B 备选）";
+      const scText = sc.label || "后台自动同步（A 优先 → B 备选）";
       const gemAppOpenAttr = getQuotaFoldOpen("gemapp", true) ? " open" : "";
       gemAppHtml =
         '<details class="quota-section-fold" data-quota-fold="gemapp"' + gemAppOpenAttr + '>' +
@@ -2205,9 +2205,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
           await Promise.all(tasks);
           await refreshQuotaPill(true);
           if (gemChannelUsed === "A") {
-            toast("已通过通道 A (Chrome 扩展) 无感刷新全部额度");
+            toast("已通过通道 A（Chrome 扩展）刷新全部额度");
           } else if (gemChannelUsed === "B") {
-            toast("已通过通道 B 刷新最新额度（已自动最小化保活，后续全自动无感刷新）");
+            toast("已通过通道 B 刷新最新额度（之后会自动刷新）");
           } else {
             toast("已刷新 Antigravity 额度（请确认 Gemini.app 正在运行）");
           }

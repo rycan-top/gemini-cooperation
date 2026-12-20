@@ -404,11 +404,15 @@ export const CLIENT_SCRIPT_PART = `(() => {
   window.addEventListener("scroll", updateQuotaFloatRefresh, { passive: true });
   document.addEventListener("scroll", updateQuotaFloatRefresh, { passive: true, capture: true });
   window.addEventListener("resize", updateQuotaFloatRefresh, { passive: true });
-  document.querySelectorAll(".tab-btn").forEach((btn) => {
+  const SECONDARY_TABS = new Set(["prompts", "preview", "news", "mcp"]);
+  document.querySelectorAll(".tab-btn[data-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
       document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
       document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
       btn.classList.add("active");
+      // 当前页在次级「更多」里时高亮「更多」入口，并收起下拉
+      document.getElementById("navMoreBtn")?.classList.toggle("active", SECONDARY_TABS.has(btn.dataset.tab));
+      btn.closest("details.more-menu")?.removeAttribute("open");
       document.getElementById("view-" + btn.dataset.tab).classList.add("active");
       syncHeaderTabActions(btn.dataset.tab);
       if (btn.dataset.tab === "quota") refreshQuotaPill(false);
@@ -904,7 +908,7 @@ export const CLIENT_SCRIPT_PART = `(() => {
     }
   };
 
-  // ===== CONVERSATIONS + FTS5 SEARCH + FINDER OPEN =====
+  // ===== CONVERSATIONS + FULL-TEXT SEARCH + FINDER OPEN =====
   function formatSnippetHtml(raw) {
     return esc(raw || "").replace(/\\[\\[([\\s\\S]*?)\\]\\]/g, "<mark>$1</mark>");
   }

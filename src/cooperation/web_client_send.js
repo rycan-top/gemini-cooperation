@@ -1358,6 +1358,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       }
     }
 
+    const clearDoneBtn = document.getElementById("btnClearSentQueue");
+    if (clearDoneBtn) clearDoneBtn.style.display = queueSubTab === "done" ? "" : "none";
     const container = document.getElementById("queueList");
     // Preserve active inline editor draft when background SSE refreshes arrive
     if (!forceRender && editingQueueItemId && container.contains(document.activeElement)) {
@@ -1485,24 +1487,25 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
               <div class="queue-text clamp-2" data-q-expand="\${esc(item.id)}" \${isEditable ? 'data-q-dbl-edit="' + esc(item.id) + '" title="点击展开/收起，双击直接编辑"' : 'title="点击展开/收起全文"'}>\${esc(parsed.displayText || (item.has_image ? "[图片附件]" : ""))}</div>
               \${thumbHtml}
               \${(item.attachments || []).length ? '<div class="queue-file-chips">' + item.attachments.map((a) => '<span class="queue-file-chip" title="' + esc(a.name) + (a.cleaned ? '（附件已随发送清理）' : '（发送时附在消息后）') + '"><span class="queue-file-chip-name">' + esc(a.name) + '</span><span class="card-meta">' + esc(formatFileSize(a.size)) + (a.cleaned ? ' · 已清理' : '') + '</span></span>').join("") + '</div>' : ''}
-              \${isStuckInProgress ? '<div class="card-meta" style="color:var(--warn,#b56700);margin-top:3px;">⚠ 发送结果待确认（已暂停本会话后续发送以防重复；未发出请点「重发」，已发出请点「已发放行」）</div>' : ''}
-              \${isGateBlocked ? '<div class="card-meta" style="color:var(--warn,#b56700);margin-top:3px;">⛔ Verify Gate 已熔断暂停本会话队列；核对报错后可点「解除熔断继续」</div>' : ''}
+              \${isStuckInProgress ? '<div class="card-meta" style="color:var(--warn,#b56700);margin-top:3px;">⚠ 不确定这条发出去没有（先暂停后面的，避免重复发）；没发出点「重发」，已发出点「已发出，继续」</div>' : ''}
+              \${isGateBlocked ? '<div class="card-meta" style="color:var(--warn,#b56700);margin-top:3px;">⛔ 上一条的自动检查没通过，已暂停本会话后面的发送；核对报错后点「继续发送」</div>' : ''}
               \${waitReasonHint ? '<div class="card-meta" style="color:var(--warn,#b56700);margin-top:3px;">⏳ ' + esc(waitReasonHint) + '</div>' : ''}
               \${item.result_summary ? '<div class="queue-result">' + esc(item.result_summary) + '</div>' : ''}
             </div>
             <div class="queue-row-actions">
               \${isPending ? '<button class="btn xs primary" type="button" data-q-send-now="' + esc(item.id) + '" title="立即发送此条消息到目标会话">立即发</button>' : ''}
-              \${isEditable ? '<button class="btn xs" type="button" data-q-move-sess="' + esc(item.id) + '" title="选择变更此条消息发送到的目标会话">换会话</button>' : ''}
-              \${isGateBlocked ? '<button class="btn xs primary" type="button" data-q-unblock-gate="' + esc(item.id) + '" title="解除本会话的 Verify Gate 熔断暂停，继续发送后续队列">解除熔断继续</button>' : ''}
-              \${isStuckInProgress ? '<button class="btn xs primary" type="button" data-q-requeue="' + esc(item.id) + '" title="确认未发出，重新放回待发队列立即发送">重发</button><button class="btn xs" type="button" data-q-toggle="' + esc(item.id) + '" title="确认已在 Gemini 发出，标为完成并放行本会话后续消息">已发放行</button>' : ''}
-              \${isEditable ? '<button class="btn xs" type="button" data-q-edit="' + esc(item.id) + '" title="编辑此条未发送消息">编辑</button>' : ''}
-              <button class="btn xs danger" type="button" data-q-del="\${esc(item.id)}" title="删除此条消息">删除</button>
+              \${isGateBlocked ? '<button class="btn xs primary" type="button" data-q-unblock-gate="' + esc(item.id) + '" title="核对报错后继续发送本会话后面的队列">继续发送</button>' : ''}
+              \${isStuckInProgress ? '<button class="btn xs primary" type="button" data-q-requeue="' + esc(item.id) + '" title="确认未发出，重新放回待发队列立即发送">重发</button><button class="btn xs" type="button" data-q-toggle="' + esc(item.id) + '" title="确认已在 Gemini 发出，标为完成并继续发本会话后面的消息">已发出，继续</button>' : ''}
               <details class="more-menu" style="position:relative;">
                 <summary class="more-btn" aria-label="更多操作">\${MORE_SVG}</summary>
-                <div class="more-popover" style="right:0;min-width:110px;">
+                <div class="more-popover" style="right:0;min-width:130px;">
+                  \${isEditable ? '<button class="more-item" type="button" data-q-move-sess="' + esc(item.id) + '" title="选择变更此条消息发送到的目标会话">换会话</button>' : ''}
+                  \${isEditable ? '<button class="more-item" type="button" data-q-edit="' + esc(item.id) + '" title="编辑此条未发送消息">编辑</button>' : ''}
                   \${isPending && pendingInGroup > 1 ? '<button class="more-item" type="button" data-q-move="' + esc(item.id) + '" data-dir="up"' + (pendingIdx <= 1 ? ' disabled' : '') + '>上移</button>' : ''}
                   \${isPending && pendingInGroup > 1 ? '<button class="more-item" type="button" data-q-move="' + esc(item.id) + '" data-dir="down"' + (pendingIdx >= pendingInGroup ? ' disabled' : '') + '>下移</button>' : ''}
                   <button class="more-item" type="button" data-q-toggle="\${esc(item.id)}">标为完成</button>
+                  <div class="more-sep"></div>
+                  <button class="more-item danger" type="button" data-q-del="\${esc(item.id)}" title="删除此条消息">删除</button>
                 </div>
               </details>
             </div>
@@ -1965,11 +1968,11 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
             method: "PATCH",
             body: JSON.stringify({ verify_status: "dismissed", updated_by: "User" }),
           });
-          toast("✓ 已解除 Verify Gate 熔断，本会话队列继续自动发送");
+          toast("✓ 已继续发送，本会话队列恢复自动发送");
           await loadState();
           if (!autoDrainEnabled) startAutoDrainLoop();
         } catch (err) {
-          toast("解除熔断失败：" + (err?.message || err));
+          toast("继续发送失败：" + (err?.message || err));
           btn.disabled = false;
         }
       };
@@ -2389,7 +2392,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           // NEVER visibly yank Gemini.app away from Session A while the user is actively reading Gemini.app!
           // Cross-session silent dispatch runs invisibly once the user is outside Gemini.app (or switches to B).
           if (busy.geminiFrontmost) {
-            st.waitReason = "你正在看其他 Gemini 会话，为免打扰暂不抢切（切出 Gemini 或切回本会话即自动无感发送；可点「立即发」）";
+            st.waitReason = "等待切回 Gemini 发送——你正在看其他会话，先不打扰；切回这个会话会自动发，点「立即发」可现在发";
             st.crossIdleSince = 0;
             continue;
           }
@@ -2425,7 +2428,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
             focusedSess && !isBlankNewChat(focusedSess.session_title) && focusedInSidebar,
           );
           if (!canRestoreFocused) {
-            st.waitReason = "当前停留在新对话/未同步页，避免抢切已暂停；可点「立即发」";
+            st.waitReason = "等待切回 Gemini 发送——当前停在新对话页；点「立即发」可现在发";
             st.crossIdleSince = 0;
             continue;
           }
@@ -2445,7 +2448,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           st.consecutiveIdle = 0;
           st.crossIdleSince = 0;
           st.nextCheckAt = now + 2000;
-          const mediaHint = "含图片/@提及，后台不抢焦点；点「立即发」或切到 Gemini 窗口即自动发送";
+          const mediaHint = "含图片/@提及，需要切到 Gemini 窗口才会自动发；点「立即发」可现在发";
           if (st.waitReason !== mediaHint) {
             st.waitReason = mediaHint;
             renderQueue(true);
@@ -2521,8 +2524,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           st.nextCheckAt = now + 5000;
           const isMediaWait = Boolean(target.has_image || detectLeadingMention(target.content || ""));
           st.waitReason = isMediaWait
-            ? "含图片/@提及，后台不抢焦点；点「立即发」或切到 Gemini 前台即自动发送"
-            : (res.hint || "后台无感发送暂不可用，点「立即发」或切到 Gemini 前台即发送");
+            ? "含图片/@提及，需要切到 Gemini 窗口才会自动发；点「立即发」可现在发"
+            : (res.hint || "现在还不能在后台自动发；点「立即发」，或切到 Gemini 窗口后会自动发");
           if (st.deferredToastItemId !== target.id) {
             st.deferredToastItemId = target.id;
             toast(st.waitReason);
@@ -2884,7 +2887,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         let resolveNewChatTarget = null;
         inFlightNewChatPromise = new Promise((r) => { resolveNewChatTarget = r; });
         try {
-          toast(canSilentBg ? "⚡ 正在后台无感新建会话并发送…" : "⚡ 正在新建会话并推送…");
+          toast(canSilentBg ? "⚡ 正在后台新建会话并发送…" : "⚡ 正在新建会话并发送…");
           let res = await sendPayloadToGemini({
             text: directText,
             auto_send: autoSendEnabled,
@@ -2994,7 +2997,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           }
           window.__COOPERATION_HUD__?.onPromptSubmitted?.(rawVal, target.session_key).catch?.(() => {});
           recordSentQueueItem(target).catch(() => {});
-          toast("✓ 已无感送达「" + target.session_title + "」" + (res.elapsed_ms ? (" (" + res.elapsed_ms + "ms)") : ""));
+          toast("✓ 已发送到「" + target.session_title + "」" + (res.elapsed_ms ? (" (" + res.elapsed_ms + "ms)") : ""));
           refreshDispatchStatusIndicator().catch(() => {});
           return;
         }
@@ -3002,7 +3005,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           await enqueueForTarget(
             target,
             res.background_deferred
-              ? ("[" + target.session_title + "] 已安全入队，待 Gemini 可用时自动无感发送（不抢焦点）")
+              ? ("[" + target.session_title + "] 已排队，轮到时会自动发送（不打扰你当前窗口）")
               : res.target_busy
                 ? ("[" + target.session_title + "] 正在回复中，已排入队列，完成后自动发送")
                 : (res.hint || ("[" + target.session_title + "] 暂未切到目标窗口，已安全入队")),
@@ -3052,7 +3055,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         await enqueueForTarget(
           busyTarget,
           res.background_deferred
-            ? ("[" + busyTarget.session_title + "] 已安全入队，待 Gemini 可用时自动无感发送（不抢焦点）")
+            ? ("[" + busyTarget.session_title + "] 已排队，轮到时会自动发送（不打扰你当前窗口）")
             : ("[" + busyTarget.session_title + "] 回复中，已加入队列等待自动发送"),
         );
         return;
