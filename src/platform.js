@@ -568,6 +568,74 @@ export function zipDirectoryCommand({ zipPath, bundleName, cwd, ...options } = {
   return { file: "zip", args: ["-rq", String(zipPath || ""), String(bundleName || "")] };
 }
 
+let cachedNodeManagerBins = null;
+
+function discoverNodeManagerBins(home, platform) {
+  if (platform === "win32" || !home) return [];
+  if (cachedNodeManagerBins && cachedNodeManagerBins.home === home) {
+    return cachedNodeManagerBins.dirs;
+  }
+  const dirs = [];
+  const addIfDir = (dir) => {
+    try {
+      if (dir && fs.statSync(dir).isDirectory()) dirs.push(dir);
+    } catch {
+      // ignore missing path
+    }
+  };
+  // Prefer highest semver nvm Node version (so npm/npx match Node >=22 instead of legacy /usr/local/bin/node v12)
+  const nvmDir = path.posix.join(home, ".nvm", "versions", "node");
+  try {
+    const entries = fs.readdirSync(nvmDir)
+      .filter((name) => /^v\d+/.test(name))
+      .sort((a, b) => {
+        const pa = a.replace(/^v/, "").split(".").map((n) => Number(n) || 0);
+        const pb = b.replace(/^v/, "").split(".").map((n) => Number(n) || 0);
+        for (let i = 0; i < 3; i += 1) {
+          if ((pb[i] || 0) !== (pa[i] || 0)) return (pb[i] || 0) - (pa[i] || 0);
+        }
+        return 0;
+      });
+    for (const ver of entries) {
+      const bin = path.posix.join(nvmDir, ver, "bin");
+      if (fs.existsSync(path.posix.join(bin, "npm")) || fs.existsSync(path.posix.join(bin, "node"))) {
+        dirs.push(bin);
+        break;
+      }
+    }
+  } catch {
+    // nvm not installed
+  }
+  addIfDir(path.posix.join(home, ".volta", "bin"));
+  addIfDir(path.posix.join(home, ".fnm", "aliases", "default", "bin"));
+  addIfDir(path.posix.join(home, ".asdf", "shims"));
+  addIfDir(path.posix.join(home, ".mise", "shims"));
+  cachedNodeManagerBins = { home, dirs };
+  return dirs;
+}
+
+/**
+ * High-priority per-user Node / runtime bin dirs that MUST stay ahead of
+ * `/usr/local/bin` even after macOS `/etc/zprofile` runs `path_helper` in `-lc`.
+ */
+export function preferredRuntimePathPrefix({ env = process.env, platform = process.platform } = {}) {
+  if (platform === "win32") return "";
+  const home = homeDir({ env, platform });
+  const p = pathFor(platform);
+  const dirs = [
+    ...discoverNodeManagerBins(home, platform),
+    p.dirname(process.execPath),
+    p.join(home, ".local", "bin"),
+    "/opt/homebrew/bin",
+  ];
+  const seen = new Set();
+  return dirs.filter((d) => {
+    if (!d || seen.has(d)) return false;
+    seen.add(d);
+    return true;
+  }).join(pathListDelimiter(platform));
+}
+
 /** PATH augmented with per-user / package-manager bin dirs for the platform. */
 export function augmentedPath({ env = process.env, platform = process.platform } = {}) {
   const delimiter = pathListDelimiter(platform);
@@ -576,14 +644,23 @@ export function augmentedPath({ env = process.env, platform = process.platform }
   const extra = platform === "win32"
     ? [p.join(home, ".local", "bin"), p.dirname(process.execPath)]
     : [
-        p.join(home, ".local", "bin"),
+        ...discoverNodeManagerBins(home, platform),
         p.dirname(process.execPath),
+        p.join(home, ".local", "bin"),
         "/opt/homebrew/bin",
         "/usr/local/bin",
         "/usr/bin",
         "/bin",
       ];
-  return [...extra, String(env?.PATH || env?.Path || "")].filter(Boolean).join(delimiter);
+  const rawExisting = String(env?.PATH || env?.Path || "").split(delimiter).filter(Boolean);
+  const seen = new Set();
+  const merged = [];
+  for (const entry of [...extra, ...rawExisting]) {
+    if (!entry || seen.has(entry)) continue;
+    seen.add(entry);
+    merged.push(entry);
+  }
+  return merged.join(delimiter);
 }
 
 /**

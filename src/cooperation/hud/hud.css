@@ -324,19 +324,41 @@ button.mcp-layer-chip:focus-visible {
 
 /* ===== MCP TAB THREE-LAYER LAYOUT (run state / common / advanced) ===== */
 #view-mcp { font-variant-numeric: tabular-nums; }
-.mcp-run-card {
-  margin-bottom: 16px; padding: 11px 14px 12px; border-radius: 14px;
-  background: color-mix(in srgb, var(--panel-solid) 96%, transparent);
+#view-mcp .mcp-run-card {
+  margin-top: 0; margin-bottom: 14px; padding: 0; border-radius: 14px;
+  background: color-mix(in srgb, var(--panel-solid) 88%, var(--bg));
   border: 1px solid var(--border-strong); box-shadow: var(--shadow);
 }
-.mcp-run-head { display: flex; align-items: center; gap: 8px; }
+#view-mcp .mcp-run-head {
+  display: flex; align-items: center; gap: 8px;
+  background: transparent;
+}
 .mcp-run-head .mcp-tools-count, .mcp-run-head .card-meta { margin-left: auto; }
+#view-mcp #mcpAdvancedConfigFold {
+  background: color-mix(in srgb, var(--panel-solid) 88%, var(--bg));
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+}
+#view-mcp #mcpAdvancedConfigFold > .settings-advanced-summary {
+  background: transparent;
+  display: flex; align-items: center; gap: 8px;
+}
+#view-mcp #mcpAdvancedConfigFold > .settings-advanced-body {
+  padding: 0 4px 4px !important;
+  background: transparent;
+}
 .mcp-group {
   margin-bottom: 16px; border-radius: 14px; overflow: hidden;
-  background: rgba(255,255,255,0.78);
-  border: 1px solid var(--border-strong); box-shadow: var(--shadow);
+  background: var(--panel);
+  border: 1px solid var(--border); box-shadow: var(--shadow);
 }
-:root[data-theme="dark"] .mcp-group { background: color-mix(in srgb, var(--panel-solid) 96%, transparent); }
+#mcpAdvancedConfigFold .mcp-group {
+  margin-bottom: 0; border: none; border-radius: 0; box-shadow: none;
+  background: transparent;
+}
+:root[data-theme="dark"] .mcp-group { background: var(--panel); }
+:root[data-theme="dark"] #mcpAdvancedConfigFold .mcp-group { background: transparent; }
 .mcp-group-title {
   padding: 10px 14px 4px; font-size: 12px; font-weight: 700;
   letter-spacing: 0.04em; color: var(--muted);
@@ -3858,7 +3880,7 @@ button.mcp-layer-chip:focus-visible {
 
 /* ===== First-Launch Onboarding Wizard (3 Steps) ===== */
 dialog#onboardingDialog {
-  width: min(520px, 94vw);
+  width: min(560px, 94vw);
   padding: 20px 22px 18px;
 }
 
@@ -3879,23 +3901,29 @@ dialog#onboardingDialog {
 .onb-stepper {
   display: flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: nowrap;
+  gap: 5px;
   margin-bottom: 16px;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
+.onb-stepper::-webkit-scrollbar { display: none; }
 
 .onb-step-pill {
-  flex: 1;
+  flex: 1 0 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 5px 8px;
+  gap: 4px;
+  padding: 4px 7px;
   border-radius: 999px;
   border: 1px solid var(--border);
   background: var(--panel-2);
   color: var(--muted);
-  font-size: var(--fs-xs);
+  font-size: 11.5px;
   font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
   cursor: pointer;
   transition: all 180ms ease;
 }

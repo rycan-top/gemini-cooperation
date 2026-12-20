@@ -9,7 +9,7 @@ import { assertPathAllowed, resolvePath, textResult, truncateText } from "../uti
 import { distillAndPersistLog } from "../harness.js";
 import { currentCaller } from "../caller_context.js";
 import { readWorkspaceStateSync } from "./workspace.js";
-import { homeDir, resolveShell, shellCommand } from "../platform.js";
+import { augmentedPath, homeDir, resolveShell, shellCommand } from "../platform.js";
 
 export { resolveShell };
 
@@ -78,6 +78,27 @@ export function interruptActiveShells() {
   return count;
 }
 
+function buildShellExec(command) {
+  const augPath = augmentedPath();
+  const baseCmd = shellCommand(command);
+  const env = {
+    ...process.env,
+    PATH: augPath,
+    MAC_MCP_AUGMENTED_PATH: augPath,
+    TERM: "dumb",
+    MAC_MCP_CALLER_NAME: String(currentCaller()?.clientName || "").split(" · ")[0],
+  };
+  // On macOS, `/bin/zsh -lc` sources `/etc/zprofile` (`path_helper`), which
+  // moves `/usr/local/bin` back ahead of env.PATH (re-exposing legacy Node).
+  // Re-prepend augmented PATH inside the shell after login profile init.
+  if (baseCmd.kind === "posix" && Array.isArray(baseCmd.args) && baseCmd.args.length >= 2) {
+    const args = [...baseCmd.args];
+    args[args.length - 1] = `export PATH="$MAC_MCP_AUGMENTED_PATH:$PATH"\n${args[args.length - 1]}`;
+    return { file: baseCmd.file, args, env };
+  }
+  return { file: baseCmd.file, args: baseCmd.args, env };
+}
+
 export function runShellCommand({ command, cwd, timeout_ms } = {}) {
   const policy = checkShellPolicy(command);
   if (!policy.allowed) {
@@ -100,19 +121,15 @@ export function runShellCommand({ command, cwd, timeout_ms } = {}) {
   );
 
   return new Promise((resolve) => {
-    const shellCmd = shellCommand(command);
+    const shellExec = buildShellExec(command);
     const child = execFile(
-      shellCmd.file,
-      shellCmd.args,
+      shellExec.file,
+      shellExec.args,
       {
         cwd: resolvedCwd,
         timeout: effectiveTimeout,
         maxBuffer: 10 * 1024 * 1024,
-        env: {
-          ...process.env,
-          TERM: "dumb",
-          MAC_MCP_CALLER_NAME: String(currentCaller()?.clientName || "").split(" · ")[0],
-        },
+        env: shellExec.env,
       },
       (err, stdout, stderr) => {
         activeShellChildren.delete(child);
@@ -297,16 +314,12 @@ export function registerShellTools(server) {
         const logPath = path.join(jobDir, "output.log");
 
         const outFd = fs.openSync(logPath, "w");
-        const bgShellCmd = shellCommand(command);
-        const child = spawn(bgShellCmd.file, bgShellCmd.args, {
+        const bgShellExec = buildShellExec(command);
+        const child = spawn(bgShellExec.file, bgShellExec.args, {
           cwd: resolvedCwd,
           stdio: ["ignore", outFd, outFd],
           detached: true,
-          env: {
-            ...process.env,
-            TERM: "dumb",
-            MAC_MCP_CALLER_NAME: String(currentCaller()?.clientName || "").split(" · ")[0],
-          },
+          env: bgShellExec.env,
         });
         fs.closeSync(outFd);
         activeShellChildren.add(child);

@@ -8,14 +8,14 @@ export function renderCooperationBody() {
     <div class="tabs" role="tablist" aria-label="功能分区">
       <button class="tab-btn active" data-tab="quota" role="tab">额度</button>
       <button class="tab-btn" data-tab="queue" role="tab">队列<span id="queuePendingBadge" class="tab-count-badge"></span></button>
-      <button class="tab-btn" data-tab="conversations" role="tab">会话</button>
+      <button class="tab-btn" data-tab="news" role="tab">热点<span id="newsResetDot" class="news-tab-dot" style="display:none;"></span></button>
+      <button class="tab-btn" data-tab="mcp" role="tab" style="display:none;">MCP<span id="mcpPendingBadge" class="tab-count-badge"></span></button>
       <button class="tab-btn" data-tab="changes" role="tab">变更<span id="changesCountBadge" class="tab-count-badge"></span></button>
-      <button id="navMoreBtn" class="tab-more-btn" type="button" aria-expanded="false" title="展开提示词、预览、热点与 MCP">更多 ▸</button>
+      <button id="navMoreBtn" class="tab-more-btn" type="button" aria-expanded="false" title="展开会话、提示词与预览">更多 ▸</button>
       <span id="navSecondaryTabs" class="nav-secondary-tabs" hidden>
+        <button class="tab-btn" data-tab="conversations" role="tab">会话</button>
         <button class="tab-btn" data-tab="prompts" role="tab">提示词</button>
         <button class="tab-btn" data-tab="preview" role="tab">预览</button>
-        <button class="tab-btn" data-tab="news" role="tab">热点<span id="newsResetDot" class="news-tab-dot" style="display:none;"></span></button>
-        <button class="tab-btn" data-tab="mcp" role="tab" style="display:none;">MCP<span id="mcpPendingBadge" class="tab-count-badge"></span></button>
       </span>
     </div>
   </div>
@@ -47,10 +47,10 @@ export function renderCooperationBody() {
 <main>
   <!-- TAB 0 (DEFAULT): QUOTA & GOOGLE AI PRO ENTITLEMENTS -->
   <section id="view-quota" class="view active">
-    <div id="providersRoot"></div>
     <div id="quotaDashboardRoot" class="quota-dashboard">
       <div class="empty">正在读取本机实时额度与 Pro 权益…</div>
     </div>
+    <div id="providersRoot" style="margin-top:12px;"></div>
   </section>
 
   <!-- TAB 0.5: AI HOT NEWS, OFFICIAL GOOGLE RELEASES & HOT METRICS -->
@@ -149,12 +149,12 @@ export function renderCooperationBody() {
       </div>
     </div>
     <div id="researchJobsQueueSlot"></div>
-    <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+    <div class="queue-subtabs-row">
       <div class="queue-subtabs" role="tablist" aria-label="队列分类">
         <button id="queueTabPending" class="queue-subtab active" type="button" role="tab" aria-selected="true">待发送<span id="queueTabPendingCount" class="queue-subtab-count"></span></button>
         <button id="queueTabDone" class="queue-subtab" type="button" role="tab" aria-selected="false">已完成<span id="queueTabDoneCount" class="queue-subtab-count"></span></button>
       </div>
-      <button id="btnClearSentQueue" class="btn xs" type="button" style="display:none;" title="清掉已完成列表里的记录">清理已完成</button>
+      <button id="btnClearSentQueue" class="btn xs" type="button" style="display:none;flex-shrink:0;" title="清掉已完成列表里的记录">清理已完成</button>
     </div>
     <div id="queueList"></div>
   </section>
@@ -292,98 +292,91 @@ flowchart LR
       </div>
     </div>
 
-    <div class="mcp-run-card" id="mcpFoldTools">
-      <div class="mcp-run-head">
+    <details class="settings-advanced-details mcp-run-card" id="mcpFoldTools">
+      <summary class="settings-advanced-summary mcp-run-head">
         <div class="mcp-status-strip-main">
           <span class="mcp-exec-label">运行状态 · MCP 执行过程</span>
           <span id="hudStatusDot" class="hud-dot"></span>
           <span id="hudTickerText" class="hud-ticker-text">MCP 工具空闲</span>
         </div>
-        <span style="display:flex; align-items:center; gap:8px;">
+        <span style="display:flex; align-items:center; gap:8px; margin-left:auto; flex-shrink:0;">
           <span id="mcpToolsCountMeta" class="card-meta" style="white-space:nowrap;font-variant-numeric:tabular-nums;">近 5 分钟 · 0 条</span>
           <button id="btnOpenAuditModal" class="btn xs" type="button" title="查看 AI 调用工具的完整记录">审计台</button>
         </span>
-      </div>
+      </summary>
       <div class="settings-advanced-body" style="padding:10px 14px 12px;">
         <div class="card-meta" style="margin-bottom:8px;">什么时候看：想知道 AI 刚刚在这台 Mac 上做了什么、是谁调用的，看这里的实时记录。</div>
         <div id="hudDrawerTools" class="mcp-tools-list"></div>
       </div>
-    </div>
+    </details>
 
-    <div class="mcp-group">
-      <div class="mcp-group-title">高级配置（一次性配置，平时不用动）</div>
-      <details class="settings-advanced-details mcp-fold" id="mcpFoldToolsAbility">
-      <summary class="settings-advanced-summary"><span class="mcp-row-title">工具与能力</span><span id="toolProfileSummaryMeta" class="card-meta mcp-row-meta">编程模式 · 工具数加载中</span><span id="mcpCatalogCountMeta" class="card-meta mcp-row-meta"></span></summary>
-      <div class="settings-advanced-body" style="padding:4px 14px 8px;">
-    <div class="settings-row">
-      <div class="settings-row-info">
-        <div class="settings-row-label">工具档位</div>
-        <div class="settings-row-desc">什么时候用：模型能看到多少工具，平时不用管，模型自己选；想临时限制或放开时才手动覆盖。三档：编程模式（默认精简省额度）/ 操作电脑 / 全部工具。一般不用手动选——模型会按任务类型自己切换，这里只是手动覆盖，显示的是当前实际档位。切换后 Gemini 若未刷新工具列表，开新会话或重连 MCP 即可。</div>
-      </div>
-      <div class="settings-row-actions">
-        <div class="profile-dropdown" id="toolProfileDropdown">
-          <button id="btnToolProfile" class="btn profile-dropdown-btn" type="button" aria-haspopup="listbox" aria-expanded="false">
-            <span id="toolProfileBtnLabel">编程模式 · 20 个工具</span>
-            <span class="profile-dropdown-caret" aria-hidden="true">▾</span>
-          </button>
-          <div id="toolProfileMenu" class="profile-dropdown-menu" role="listbox" aria-label="工具档位" hidden></div>
+    <details class="settings-advanced-details mcp-fold" id="mcpAdvancedConfigFold" style="margin-top:10px;">
+      <summary class="settings-advanced-summary"><span class="mcp-row-title">高级配置</span><span class="card-meta mcp-row-meta">工具范围 · 网络连接 · 安全锁 · 服务名 · 委派调研（一次性配置，平时不用管）</span></summary>
+      <div class="settings-advanced-body" style="padding:8px 10px 10px;">
+        <div class="mcp-group">
+          <details class="settings-advanced-details mcp-fold" id="mcpFoldToolsAbility">
+            <summary class="settings-advanced-summary"><span class="mcp-row-title">工具与能力</span><span id="toolProfileSummaryMeta" class="card-meta mcp-row-meta">编程模式 · 工具数加载中</span><span id="mcpCatalogCountMeta" class="card-meta mcp-row-meta"></span></summary>
+            <div class="settings-advanced-body" style="padding:4px 14px 12px;">
+              <div class="settings-row">
+                <div class="settings-row-info">
+                  <div class="settings-row-label">工具档位</div>
+                  <div class="settings-row-desc">什么时候用：模型能看到多少工具，平时不用管，模型自己选；想临时限制或放开时才手动覆盖。三档：编程模式（默认精简省额度）/ 操作电脑 / 全部工具。切换后 Gemini 若未刷新工具列表，开新会话或重连 MCP 即可。</div>
+                </div>
+                <div class="settings-row-actions">
+                  <div class="profile-dropdown" id="toolProfileDropdown">
+                    <button id="btnToolProfile" class="btn profile-dropdown-btn" type="button" aria-haspopup="listbox" aria-expanded="false">
+                      <span id="toolProfileBtnLabel">编程模式 · 20 个工具</span>
+                      <span class="profile-dropdown-caret" aria-hidden="true">▾</span>
+                    </button>
+                    <div id="toolProfileMenu" class="profile-dropdown-menu" role="listbox" aria-label="工具档位" hidden></div>
+                  </div>
+                </div>
+              </div>
+              <div class="mcp-subsection-title">工具分类目录</div>
+              <div class="card-meta" style="margin-bottom:8px;">什么时候用：想确认 AI 工具到底能调用哪些能力时翻一翻，日常不用打开。</div>
+              <div id="mcpToolCatalogRoot"><div class="card-meta">正在读取已注册 MCP 工具分类…</div></div>
+            </div>
+          </details>
+          <details class="settings-advanced-details mcp-fold" id="mcpFoldTunnel">
+            <summary class="settings-advanced-summary"><span class="mcp-row-title">网络连接</span><span id="mcpTunnelSummaryMeta" class="card-meta mcp-row-meta">检测中…</span></summary>
+            <div class="settings-advanced-body" style="padding:12px 14px 14px;">
+              <div class="card-meta" style="margin-bottom:8px;">什么时候用：第一次接入、或换域名时来这里选隧道；选好后状态条「公网隧道」变绿即可，之后不用再动。</div>
+              <div id="tunnelSelectorRoot"><div class="card-meta">切换到 MCP 标签时自动检测隧道状态…</div></div>
+            </div>
+          </details>
+          <details class="settings-advanced-details mcp-fold" id="mcpFoldPin">
+            <summary class="settings-advanced-summary"><span class="mcp-row-title">写入安全锁</span><span id="mcpPinSummaryMeta" class="card-meta mcp-row-meta">首次写入需 PIN</span></summary>
+            <div class="settings-advanced-body" style="padding:12px 14px 14px;">
+              <div class="card-meta" style="margin-bottom:8px;">什么时候用：AI 第一次要改文件或跑命令时，会让你在本机输 PIN 确认，防误操作；这里可开关或重置 PIN。</div>
+              <div id="pinGateSettingsRoot"><div class="card-meta">读取 PIN 门禁配置…</div></div>
+            </div>
+          </details>
+          <details class="settings-advanced-details mcp-fold" id="mcpFoldIdentity">
+            <summary class="settings-advanced-summary"><span class="mcp-row-title">服务标识</span><span id="mcpServerNameBadge" class="card-meta mcp-row-meta">mac-mcp-server</span></summary>
+            <div class="settings-advanced-body" style="padding:12px 14px 14px;">
+              <div class="card-meta" style="margin-bottom:8px;">什么时候用：有多台电脑时给这台起个名字（如 my-mac），在 AI 工具里一眼分清连的是哪台。</div>
+              <div id="mcpIdentityRoot">
+                <div style="display:flex; gap:6px; align-items:center;">
+                  <input id="mcpServerNameInput" type="text" maxlength="80" placeholder="mac-mcp-server" style="flex:1; min-width:0;" />
+                  <button id="btnSaveMcpServerName" class="btn xs primary" type="button">保存</button>
+                  <button id="btnResetMcpServerName" class="btn xs" type="button" title="恢复默认名称">恢复默认</button>
+                </div>
+                <div id="mcpServerNameHint" class="card-meta" style="margin-top:6px;">
+                  保存后立即生效，无需重启；在 AI 工具里重新连接后就会显示这个新名字。
+                </div>
+              </div>
+            </div>
+          </details>
+          <details class="settings-advanced-details mcp-fold" id="mcpFoldResearch">
+            <summary class="settings-advanced-summary"><span class="mcp-row-title">委派 Gemini 调研</span><span class="card-meta mcp-row-meta">省额度</span></summary>
+            <div class="settings-advanced-body" style="padding:12px 14px 14px;">
+              <div class="card-meta" style="margin-bottom:8px;">怎么触发：这里不用手动点。在 agy / Claude Code / Muse 里说一句「让 Gemini 调研 X」，它们会把查资料的活交给 Gemini 做，不耗它们的额度，结果自动回传到这里。</div>
+              <div id="researchBridgeRoot"><div class="card-meta">读取调研状态…</div></div>
+            </div>
+          </details>
         </div>
       </div>
-    </div>
-      </div>
-        <div class="mcp-subsection-title">工具分类目录</div>
-        <div class="card-meta" style="margin-bottom:8px;">什么时候用：想确认 AI 工具到底能调用哪些能力时翻一翻，日常不用打开。</div>
-        <div id="mcpToolCatalogRoot"><div class="card-meta">正在读取已注册 MCP 工具分类…</div></div>
-      </div>
     </details>
-      <details class="settings-advanced-details mcp-fold" id="mcpFoldTunnel">
-      <summary class="settings-advanced-summary"><span class="mcp-row-title">网络连接</span><span class="card-meta mcp-row-meta">ngrok / Cloudflare / Tailscale / 自定义</span></summary>
-      <div class="settings-advanced-body" style="padding:12px 14px 14px;">
-        <div class="card-meta" style="margin-bottom:8px;">什么时候用：第一次接入、或换域名时来这里选隧道；选好后状态条「公网隧道」变绿即可，之后不用再动。</div>
-        <div id="tunnelSelectorRoot"><div class="card-meta">切换到 MCP 标签时自动检测隧道状态…</div></div>
-      </div>
-    </details>
-      <details class="settings-advanced-details mcp-fold" id="mcpFoldPin">
-      <summary class="settings-advanced-summary"><span class="mcp-row-title">写入安全锁</span><span class="card-meta mcp-row-meta">首次写入需 PIN</span></summary>
-      <div class="settings-advanced-body" style="padding:12px 14px 14px;">
-        <div class="card-meta" style="margin-bottom:8px;">什么时候用：AI 第一次要改文件或跑命令时，会让你在本机输 PIN 确认，防误操作；这里可开关或重置 PIN。</div>
-        <div id="pinGateSettingsRoot"><div class="card-meta">读取 PIN 门禁配置…</div></div>
-      </div>
-    </details>
-      <details class="settings-advanced-details mcp-fold" id="mcpGuideBanner">
-      <summary class="settings-advanced-summary">首次接入指南（3 步）<span class="card-meta mcp-row-meta">已接入可收起</span></summary>
-      <div class="settings-advanced-body" style="padding:10px 14px 12px;">
-        <div class="card-meta" style="line-height:1.7;">
-          ① <strong>开启</strong>：设置 → 可选功能 → 打开「启用 Mac MCP Server」；<br />
-          ② <strong>选域名</strong>：在本页「网络连接」里选一个隧道（推荐 ngrok 固定域名，重启不变），状态条两个绿点即就绪；<br />
-          ③ <strong>发提示词</strong>：点设置里开关旁的「接入说明」，复制提示词发给你的 AI 工具（Gemini / Muse / agy 等）照着配；它来连接时，授权页填本机审批密码（在 <code>~/.gemini/mac-mcp-secrets.json</code> 里，固定不变，不要发给任何人）。
-        </div>
-      </div>
-    </details>
-      <details class="settings-advanced-details mcp-fold" id="mcpFoldIdentity">
-      <summary class="settings-advanced-summary"><span class="mcp-row-title">服务标识</span><span id="mcpServerNameBadge" class="card-meta mcp-row-meta">mac-mcp-server</span></summary>
-      <div class="settings-advanced-body" style="padding:12px 14px 14px;">
-        <div class="card-meta" style="margin-bottom:8px;">什么时候用：有多台电脑时给这台起个名字（如 ry-mac），在 AI 工具里一眼分清连的是哪台。</div>
-        <div id="mcpIdentityRoot">
-          <div style="display:flex; gap:6px; align-items:center;">
-            <input id="mcpServerNameInput" type="text" maxlength="80" placeholder="mac-mcp-server" style="flex:1; min-width:0;" />
-            <button id="btnSaveMcpServerName" class="btn xs primary" type="button">保存</button>
-            <button id="btnResetMcpServerName" class="btn xs" type="button" title="恢复默认名称">恢复默认</button>
-          </div>
-          <div id="mcpServerNameHint" class="card-meta" style="margin-top:6px;">
-            实时生效于 MCP 协议 <code>serverInfo.name</code>、<code>/health</code> 与 OAuth 授权页，无需改代码或重启（已连接客户端重连后显示新名称）。
-          </div>
-        </div>
-      </div>
-    </details>
-      <details class="settings-advanced-details mcp-fold" id="mcpFoldResearch">
-      <summary class="settings-advanced-summary"><span class="mcp-row-title">委派 Gemini 调研</span><span class="card-meta mcp-row-meta">省额度</span></summary>
-      <div class="settings-advanced-body" style="padding:12px 14px 14px;">
-        <div class="card-meta" style="margin-bottom:8px;">怎么触发：这里不用手动点。在 agy / Claude Code / Muse 里说一句「让 Gemini 调研 X」，它们会把查资料的活交给 Gemini 做，不耗它们的额度，结果自动回传到这里。</div>
-        <div id="researchBridgeRoot"><div class="card-meta">读取调研状态…</div></div>
-      </div>
-    </details>
-    </div>
   </section>
 </main>
 
@@ -639,7 +632,7 @@ flowchart LR
     <div class="settings-row">
       <div class="settings-row-info">
         <div class="settings-row-label">通知通路检测</div>
-        <div class="settings-row-desc">默认走原生 App 图标通知，不再使用脚本编辑器图标；低额度告警请前往「额度」标签页配置。</div>
+        <div class="settings-row-desc">默认走原生 App 图标通知，不再使用脚本编辑器图标；低额度告警请在下方「用量告警」统一配置。</div>
       </div>
       <div class="settings-row-actions">
         <button id="btnTestReplyNotify" class="btn xs" type="button">测试通知</button>
@@ -647,17 +640,13 @@ flowchart LR
     </div>
   </div>
 
-  <div class="settings-group-title">提醒与资讯</div>
+  <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;padding-right:4px;">
+    <span>用量告警</span>
+    <span id="quotaAlertSettingsStatus" class="tag-quiet">读取中…</span>
+  </div>
   <div class="settings-group">
-    <div class="settings-row">
-      <div class="settings-row-info">
-        <div class="settings-row-label">低额度自动推送</div>
-        <div class="settings-row-desc">开关、监控模型与两档阈值统一在「额度」页「用量告警」中配置，此处只显示当前状态。</div>
-      </div>
-      <div class="settings-row-actions">
-        <span id="quotaAlertSettingsStatus" class="card-meta">读取中…</span>
-        <button id="btnGotoQuotaAlerts" class="btn xs primary" type="button">前往额度页配置</button>
-      </div>
+    <div id="quotaAlertsSettingsRoot" style="padding:10px 12px;">
+      <div class="card-meta">正在读取用量告警配置…</div>
     </div>
   </div>
 
@@ -697,36 +686,12 @@ flowchart LR
   <div class="settings-group">
     <div class="settings-row">
       <div class="settings-row-info">
-        <div class="settings-row-label">自动上下文与后台校验</div>
-        <div class="settings-row-desc">自动带上下文、答完自动跑测试校验，不用手动填。</div>
+        <div class="settings-row-label">答完自动跑测试校验</div>
+        <div class="settings-row-desc">识别到编码任务且有代码改动时，回复结束后自动运行项目校验命令，失败时自动排队修复。</div>
       </div>
       <div class="settings-row-actions">
-        <label class="hig-switch" aria-label="自动上下文与后台校验">
-          <input id="chkQueueAutoMaster" type="checkbox" checked />
-          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
-        </label>
-      </div>
-    </div>
-    <div class="settings-row">
-      <div class="settings-row-info">
-        <div class="settings-row-label">自动附带项目结构图</div>
-        <div class="settings-row-desc">默认关闭（推荐）：模型会按需通过 MCP 自主读取项目结构，不污染问答内容；仅在未接 MCP 时开启。</div>
-      </div>
-      <div class="settings-row-actions">
-        <label class="hig-switch" aria-label="自动附带项目结构图">
-          <input id="chkAutoRepoMap" type="checkbox" />
-          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
-        </label>
-      </div>
-    </div>
-    <div class="settings-row">
-      <div class="settings-row-info">
-        <div class="settings-row-label">自动附带交接进度</div>
-        <div class="settings-row-desc">默认关闭（推荐）：模型会按需通过 MCP 自主读取交接文件，不把大段文本塞进提问气泡。</div>
-      </div>
-      <div class="settings-row-actions">
-        <label class="hig-switch" aria-label="自动附带交接进度">
-          <input id="chkAutoHandoff" type="checkbox" />
+        <label class="hig-switch" aria-label="答完自动跑测试校验">
+          <input id="chkAutoVerifyGate" type="checkbox" checked />
           <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
         </label>
       </div>
@@ -897,10 +862,10 @@ flowchart LR
         <div class="settings-row">
           <div class="settings-row-info">
             <div class="settings-row-label">维护与本地数据</div>
-            <div class="settings-row-desc">重建 SQLite 全文索引或在 Finder 中打开数据库目录。</div>
+            <div class="settings-row-desc">搜不到旧会话时可重建搜索索引，或在 Finder 中打开本地数据文件夹。</div>
           </div>
           <div class="settings-row-actions">
-            <button id="btnRebuildFts" class="btn" type="button">重建全文索引</button>
+            <button id="btnRebuildFts" class="btn" type="button">重建搜索索引</button>
             <button id="btnOpenDataDir" class="btn" type="button">打开数据目录</button>
           </div>
         </div>
@@ -963,7 +928,7 @@ flowchart LR
   <div class="mcp-guide-notices">
     <div class="mcp-guide-notice">
       <div class="mcp-guide-notice-title">三步接入（和引导弹窗第 5 步一致）</div>
-      <div>① 打开本页开关开启 MCP；② 到「更多 → MCP」选一个公网隧道域名（推荐 ngrok 固定域名），状态条两个绿点即就绪；③ 复制下方提示词发给你的 AI 工具照着配，它连接时在授权页填本机审批密码（<code>~/.gemini/mac-mcp-secrets.json</code> 里的 <code>approvalPassword</code>，不要发给任何人）。</div>
+      <div>① 打开本页开关开启 MCP；② 到顶部「MCP」标签页选一个公网隧道域名（推荐 ngrok 固定域名），状态条两个绿点即就绪；③ 复制下方提示词发给你的 AI 工具照着配，它连接时在授权页填本机审批密码（<code>~/.gemini/mac-mcp-secrets.json</code> 里的 <code>approvalPassword</code>，不要发给任何人）。</div>
     </div>
     <div class="mcp-guide-notice warn">
       <div class="mcp-guide-notice-title">注意：Gemini 桌面端要在「任务」模式里用</div>
@@ -1005,11 +970,11 @@ flowchart LR
     </button>
     <button type="button" class="onb-step-pill" data-onb-step="4" role="tab">
       <span class="onb-step-num"><span>4</span></span>
-      <span>通知与合规</span>
+      <span>通知合规</span>
     </button>
     <button type="button" class="onb-step-pill" data-onb-step="5" role="tab">
       <span class="onb-step-num"><span>5</span></span>
-      <span>接入 AI 工具</span>
+      <span>接入 AI</span>
     </button>
   </div>
 
@@ -1132,7 +1097,7 @@ flowchart LR
       <div class="onb-card-title">三步接入</div>
       <div class="onb-card-desc">
         ① <strong>开启</strong>：设置 → 可选功能 → 打开「启用 Mac MCP Server」，顶部会出现「MCP」标签页；<br />
-        ② <strong>选域名</strong>：到「更多 → MCP」的「网络连接」选一个隧道（推荐 ngrok 固定域名，重启不变），顶部状态条两个绿点即就绪；<br />
+        ② <strong>选域名</strong>：到顶部「MCP」标签页的「网络连接」选一个隧道（推荐 ngrok 固定域名，重启不变），顶部状态条两个绿点即就绪；<br />
         ③ <strong>发提示词</strong>：点设置里开关旁的「接入说明」，复制提示词发给你的 AI 工具照着配。它来连接时会弹授权页，填本机审批密码即可（在 <code>~/.gemini/mac-mcp-secrets.json</code> 的 <code>approvalPassword</code>，固定不变，不要发给任何人）。
       </div>
     </div>

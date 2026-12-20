@@ -207,6 +207,16 @@ export function textResult(text, isError = false) {
  */
 const MUTATING_FILE_TOOLS = new Set(["write_file", "edit_file", "rollback_file", "apply_patch"]);
 
+function measureToolResultChars(result) {
+  if (!result || !Array.isArray(result.content)) return 0;
+  let total = 0;
+  for (const part of result.content) {
+    if (typeof part?.text === "string") total += part.text.length;
+    else if (typeof part?.data === "string") total += part.data.length;
+  }
+  return total;
+}
+
 export function withAudit(toolName, handler) {
   return async (args, extra) => {
     const start = Date.now();
@@ -217,12 +227,14 @@ export function withAudit(toolName, handler) {
     try {
       const result = await handler(args, extra);
       const durationMs = Date.now() - start;
+      const responseChars = measureToolResultChars(result);
       const ok = !result?.isError;
       appendAuditLog({
         tool: toolName,
         args,
         ok,
         durationMs,
+        response_chars: responseChars,
         caller: callerName,
         caller_detail: caller.detail || null,
         client_id: caller.clientId || null,
@@ -236,6 +248,7 @@ export function withAudit(toolName, handler) {
         client_id: caller.clientId || null,
         status: ok ? "ok" : "error",
         elapsed_ms: durationMs,
+        response_chars: responseChars,
         error: ok ? null : result?.content?.[0]?.text?.slice?.(0, 200) || null,
       });
       if (ok && MUTATING_FILE_TOOLS.has(toolName)) {

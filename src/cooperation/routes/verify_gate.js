@@ -13,6 +13,7 @@ import { distillAndPersistLog } from "../../harness.js";
 import { appendAuditLog, emitToolEvent, getRecentToolEvents } from "../../audit.js";
 import { getControlState, setControlPaused, setControlServerName, setControlReplyNotify } from "../../control.js";
 import { getMcpToolCatalog } from "../../server.js";
+import { readCurrentToolProfile } from "../../tool_profile.js";
 import { interruptActiveShells, runShellCommand } from "../../tools/shell.js";
 import { listTerminalSessions, readTerminalOutput, sendTerminalCommand } from "../../tools/terminal.js";
 import { getEffectiveWorkspaceDir } from "../../tools/workspace.js";
@@ -125,9 +126,10 @@ export async function handleVerifyGateRoutes(req, res, pathname, url, ctx) {
   }
 
   if (pathname === "/api/cooperation/tools/catalog" && req.method === "GET") {
+    const reqProfile = url?.searchParams?.get("profile") || readCurrentToolProfile();
     sendJson(res, 200, {
       ok: true,
-      ...getMcpToolCatalog(),
+      ...getMcpToolCatalog(reqProfile),
     });
     return true;
   }

@@ -85,7 +85,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       });
       const nextOn = Boolean(res?.settings?.mcp_enabled);
       applyMcpFeatureUi(nextOn);
-      toast(nextOn ? "✓ 已开启 Mac MCP 扩展能力，「更多」里已显示 MCP 入口" : "✓ 已关闭 Mac MCP 扩展能力，MCP 入口已隐藏");
+      toast(nextOn ? "✓ 已开启 Mac MCP 扩展能力，顶部导航已显示「MCP」标签页" : "✓ 已关闭 Mac MCP 扩展能力，MCP 入口已隐藏");
     } catch (err) {
       applyMcpFeatureUi(mcpFeatureEnabled);
       toast("保存 MCP 开关失败：" + (err?.message || err));
@@ -107,31 +107,27 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     }
   }
 
-  // Low-quota alert config lives ONLY on the quota page （用量告警）;
-  // the settings page just mirrors status + jumps there.
+  // Low-quota alert config lives inside Settings (用量告警).
   function applyQuotaAlertSettingsUi(notifyCfg) {
     const cfg = notifyCfg || latestQuotaData?.quota_config?.notify || {};
     const el = document.getElementById("quotaAlertSettingsStatus");
     if (!el) return;
     if (cfg.enabled === false) {
-      el.textContent = "当前：已关闭";
+      el.textContent = "已关闭";
       return;
     }
     const tiers = Array.isArray(cfg.thresholds_pct) && cfg.thresholds_pct.length
       ? cfg.thresholds_pct
       : [cfg.threshold_pct || 20, 10];
     const pools = Array.isArray(cfg.selected_pools) ? cfg.selected_pools : [];
-    el.textContent = "当前：已开启 · " + (pools.length ? ("已选 " + pools.length + " 个模型") : "全部模型")
-      + " · " + (tiers[0] ?? 20) + "% / " + (tiers[1] ?? 10) + "% 两档";
+    el.textContent = "已开启 · " + (pools.length ? ("已选 " + pools.length + " 个模型") : "全部模型")
+      + " · " + (tiers[0] ?? 20) + "% / " + (tiers[1] ?? 10) + "%";
   }
 
-  // Queue automation toggles (Phase 4): auto_repo_map / auto_handoff default OFF
-  // (model fetches them via MCP on demand without polluting Q&A); write-handoff & verify default ON.
+  // Queue automation toggles: write-handoff & silent verify gate default ON.
   const QUEUE_AUTO_TOGGLES = [
-    ["chkAutoRepoMap", "auto_repo_map", "自动附带项目结构图", false],
-    ["chkAutoHandoff", "auto_handoff", "自动附带交接进度", false],
+    ["chkAutoVerifyGate", "auto_verify_gate", "答完自动跑测试校验", true],
     ["chkAutoWriteHandoff", "auto_write_handoff", "自动写交接进度", true],
-    ["chkAutoVerifyGate", "auto_verify_gate", "答完自动检查改动", true],
   ];
   function applyQueueAutomationSettingsUi(settings) {
     if (!settings) return;
@@ -141,8 +137,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     }
     window.__QUEUE_AUTOMATION_SETTINGS__ = {
       auto_enabled: settings.queue_automation_enabled !== false,
-      auto_repo_map: settings.auto_repo_map === true,
-      auto_handoff: settings.auto_handoff === true,
       auto_write_handoff: settings.auto_write_handoff !== false,
       auto_verify_gate: settings.auto_verify_gate !== false,
       verify_max_retries: Number(settings.verify_max_retries ?? 3),
@@ -219,18 +213,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       applyNewsFeatureUi(!on);
       toast("保存资讯开关失败：" + (err?.message || err));
     }
-  });
-  document.getElementById("btnGotoQuotaAlerts")?.addEventListener("click", () => {
-    document.getElementById("syncDialog")?.close();
-    setQuotaFoldOpen("alerts", true);
-    document.querySelector('.tab-btn[data-tab="quota"]')?.click();
-    setTimeout(() => {
-      const det = document.querySelector('details[data-quota-fold="alerts"]');
-      if (det) {
-        det.open = true;
-        det.scrollIntoView({ behavior: "smooth", block: "start" });
-      }
-    }, 60);
   });
 
   function renderMcpGuidePrompts() {
@@ -400,6 +382,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       });
       toolProfileCurrent = res?.settings?.tool_profile || res?.tool_profile || next;
       renderToolProfileUi();
+      window.dispatchEvent(new CustomEvent("cooperation:tool-profile-changed", { detail: { profile: toolProfileCurrent } }));
       toast("✓ 工具档位已切到 " + toolProfileCurrent + "（手动覆盖；模型也会按任务自己切），Gemini 开新会话或重连 MCP 后刷新工具列表");
     } catch (err) {
       toolProfileCurrent = prev;
@@ -1137,7 +1120,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     const s = String(resetLabel || "").trim();
     if (!s) return "";
     let target = null;
-    const m = s.match(/(\d{1,2})月(\d{1,2})日\s*(\d{1,2}):(\d{2})/);
+    const m = s.match(/(\\d{1,2})月(\\d{1,2})日\\s*(\\d{1,2}):(\\d{2})/);
     if (m) {
       const d = new Date(now);
       target = new Date(d.getFullYear(), Number(m[1]) - 1, Number(m[2]), Number(m[3]), Number(m[4]));
@@ -1171,7 +1154,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     });
     document.querySelectorAll(".card-meta").forEach((el) => {
       if (el.querySelector(".quota-reset-countdown")) return;
-      const m = String(el.textContent || "").match(/重置时间：\s*(\d{1,2}月\d{1,2}日\s*\d{1,2}:\d{2})/);
+      const m = String(el.textContent || "").match(/重置时间：\\s*(\\d{1,2}月\\d{1,2}日\\s*\\d{1,2}:\\d{2})/);
       if (!m) return;
       const cd = resetCountdownText(m[1]);
       if (!cd) return;
@@ -1445,53 +1428,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         '</div>' +
       '</div>';
 
-    // 1.2 Quota channel health: last sync per channel, stale flag, doctor entry
-    const healthChannels = Array.isArray(data.health_channels) ? data.health_channels : [];
-    const fmtSyncTime = (iso) => {
-      if (!iso) return "尚未同步";
-      const d = new Date(iso);
-      return Number.isNaN(d.getTime()) ? "时间未知" : d.toLocaleString([], { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
-    };
-    // Collapsed to a one-line status by default; auto-expands only when
-    // a channel is stale/expired (or the user opens it manually).
-    const staleChannels = healthChannels.filter((ch) => ch.stale);
-    const healthStaleSig = staleChannels.map((ch) => ch.channel).join(",");
-    const healthOpen = staleChannels.length
-      ? healthStaleDismissedSig !== healthStaleSig
-      : getQuotaFoldOpen("health", false);
-    const latestSyncIso = healthChannels
-      .map((ch) => ch.last_synced_at)
-      .filter(Boolean)
-      .sort()
-      .pop() || "";
-    const healthSummaryText = staleChannels.length
-      ? (staleChannels.length + " 个通道可能已过期：" + staleChannels.map((ch) => ch.label_text || ch.channel).join("、"))
-      : ("全部已同步" + (latestSyncIso ? (" · 最近同步 " + fmtSyncTime(latestSyncIso)) : ""));
-    const healthHtml = healthChannels.length
-      ? '<details class="quota-health-fold' + (staleChannels.length ? " is-stale" : "") + '" data-health-sig="' + esc(healthStaleSig) + '"' + (healthOpen ? " open" : "") + '>' +
-          '<summary class="quota-health-summary">' +
-            '<span class="ink-dot ' + (staleChannels.length ? "warn" : "ok") + '"></span>' +
-            '<span class="quota-health-title">额度同步健康</span>' +
-            '<span class="card-meta' + (staleChannels.length ? " quota-health-stale-text" : "") + '">' + esc(healthSummaryText) + '</span>' +
-            '<span class="fold-caret" aria-hidden="true">▸</span>' +
-          '</summary>' +
-          '<div class="quota-health-body">' +
-            healthChannels.map((ch) => {
-              const dotCls = ch.stale ? "warn" : "ok";
-              const statusText = ch.stale ? (ch.label || "数据可能已过期") : "已同步";
-              return '<span class="card-meta" title="' + esc(ch.hint || "") + '">' +
-                '<span class="ink-dot ' + dotCls + '"></span>' +
-                esc(ch.label_text || ch.channel) + ' · 最近同步 ' + esc(fmtSyncTime(ch.last_synced_at)) +
-                ' · <strong style="' + (ch.stale ? "color:var(--warn,#d97706);" : "") + '">' + esc(statusText) + '</strong>' +
-                (ch.stale
-                  ? ' <button class="btn xs" type="button" data-quota-doctor="' + esc(ch.hint || "") + '" style="padding:1px 7px;font-size:11px;">一键排查</button>'
-                  : '') +
-              '</span>';
-            }).join("") +
-          '</div>' +
-        '</details>'
-      : "";
-
     // 1.5 Collapsible Multi-Account Comparison Bar
     const fmtRemPill = (label, pct) => {
       if (pct === null || pct === undefined || !Number.isFinite(Number(pct))) {
@@ -1545,45 +1481,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         '</details>';
     } else {
       compareHtml = "";
-    }
-
-    // 1.7 Dismissible Burn Advisor Banner + Auto Low-Quota macOS Notification
-    const advisorList = Array.isArray(data.advisor) ? data.advisor.filter((a) => a && a.title) : [];
-    const dismissedKey = "gemini_cooperation_advisor_dismissed_v1";
-    const advisorSig = advisorList.map((a) => a.title).join("|").slice(0, 120);
-    const isAdvisorDismissed = advisorSig && sessionStorage.getItem(dismissedKey) === advisorSig;
-    let advisorHtml = "";
-    if (advisorList.length && !isAdvisorDismissed) {
-      const topAdv = advisorList[0];
-      const sevClass = topAdv.severity === "critical" || topAdv.severity === "high"
-        ? "critical"
-        : (topAdv.severity === "warn" ? "warn" : "");
-      const sevDot = sevClass === "critical"
-        ? '<span class="ink-dot danger" style="margin-right:6px;"></span>'
-        : (sevClass === "warn"
-            ? '<span class="ink-dot warn" style="margin-right:6px;"></span>'
-            : '<span class="ink-dot accent" style="margin-right:6px;"></span>');
-      const extraAdvHtml = advisorList.length > 1
-        ? '<details style="margin-top:2px;"><summary class="card-meta" style="cursor:pointer;">展开其余 ' + (advisorList.length - 1) + ' 条顾问建议</summary>' +
-            advisorList.slice(1).map((a) =>
-              '<div style="margin-top:5px;padding-top:5px;border-top:1px dashed var(--border);">' +
-                '<div class="quota-advisor-title" style="font-size:11.5px;">' + esc(a.title) + '</div>' +
-                (a.action ? '<div class="quota-advisor-action">' + esc(a.action) + '</div>' : '') +
-              '</div>'
-            ).join("") +
-          '</details>'
-        : "";
-      advisorHtml =
-        '<div class="quota-advisor-bar ' + sevClass + '">' +
-          '<div class="quota-advisor-head">' +
-            '<div style="min-width:0;flex:1;">' +
-              '<div class="quota-advisor-title">' + sevDot + esc(topAdv.title) + '</div>' +
-              (topAdv.action ? '<div class="quota-advisor-action">' + esc(topAdv.action) + '</div>' : '') +
-            '</div>' +
-            '<button id="btnDismissAdvisor" class="quota-acct-del-btn" type="button" title="本次关闭提示" aria-label="关闭建议">×</button>' +
-          '</div>' +
-          extraAdvHtml +
-        '</div>';
     }
 
     // Desktop push is decided server-side by the quota alert engine
@@ -1835,66 +1732,57 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         + ' · <strong>' + esc(winModeText) + '</strong> 剩余跌破 <strong>' + alertThreshold + '% / ' + alertThreshold2 + '%</strong> 两档时各推送一次桌面通知，额度恢复后自动重新武装。</div>';
     }
 
-    const alertsOpenAttr = getQuotaFoldOpen("alerts", true) ? " open" : "";
-    const quotaAlertSectionHtml =
-      '<details class="quota-section-fold" data-quota-fold="alerts"' + alertsOpenAttr + '>' +
-        '<summary class="quota-section-head">' +
-          '<span class="quota-section-fold-title"><span class="fold-caret" aria-hidden="true">▸</span><span>用量告警</span></span>' +
-          alertHeaderBadge +
-        '</summary>' +
-        '<div class="quota-section-fold-body">' +
-          '<div class="quota-card quota-alert-card">' +
-            '<div class="quota-alert-row">' +
-              '<div style="min-width:0;flex:1;">' +
-                '<div class="quota-card-title" style="font-size:13.5px;">低额度桌面通知告警</div>' +
-                '<div class="card-meta">默认开启 · 跌破两档阈值各提醒一次；不选模型则监控全部，点选后仅监控所选</div>' +
-              '</div>' +
-              '<div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">' +
-                '<button id="btnTestQuotaAlertInline" class="btn xs" type="button">测试告警</button>' +
-                '<label class="hig-switch" aria-label="开启用量低余量桌面告警">' +
-                  '<input id="chkQuotaAlertEnabled" type="checkbox"' + (alertEnabled ? ' checked' : '') + ' />' +
-                  '<span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>' +
-                '</label>' +
-              '</div>' +
-            '</div>' +
-            '<div class="quota-alert-block' + (alertEnabled ? '' : ' is-muted') + '">' +
-              '<div class="quota-alert-subhead">' +
-                '<span>1. 选择告警模型（多选 · 未选则监控全部）</span>' +
-                (selectedAlertPools.length > 0
-                  ? '<button id="btnClearAlertModels" class="btn xs" type="button" style="padding:1px 7px;font-size:11px;">恢复监控全部</button>'
-                  : '<span class="card-meta" style="font-weight:400;">当前监控全部（默认）</span>') +
-              '</div>' +
-              '<div class="quota-alert-models">' + modelChipsHtml + '</div>' +
-            '</div>' +
-            '<div class="quota-alert-block' + (alertEnabled ? '' : ' is-muted') + '">' +
-              '<div class="quota-alert-controls">' +
-                '<div style="display:flex;flex-direction:column;gap:5px;">' +
-                  '<span class="quota-alert-subhead">2. 监控额度池</span>' +
-                  '<div class="style-seg" role="group" aria-label="监控额度池窗口">' +
-                    '<button type="button" class="style-seg-btn' + (alertWinMode === '5h' ? ' active' : '') + '" data-alert-win="5h" style="padding:4px 10px;font-size:12px;">5h 滚动池</button>' +
-                    '<button type="button" class="style-seg-btn' + (alertWinMode === 'weekly' ? ' active' : '') + '" data-alert-win="weekly" style="padding:4px 10px;font-size:12px;">Weekly 周池</button>' +
-                    '<button type="button" class="style-seg-btn' + (alertWinMode === 'both' ? ' active' : '') + '" data-alert-win="both" style="padding:4px 10px;font-size:12px;">5h + Weekly</button>' +
-                  '</div>' +
-                '</div>' +
-                '<div style="display:flex;flex-direction:column;gap:5px;">' +
-                  '<span class="quota-alert-subhead">3. 剩余额度两档阈值（跌破各提醒一次）</span>' +
-                  '<div class="quota-alert-pct-presets">' +
-                    pctPresetsHtml +
-                    '<span class="quota-alert-pct-input-wrap">' +
-                      '<input id="inpQuotaAlertThreshold" class="quota-alert-pct-input" type="number" min="5" max="80" step="1" value="' + alertThreshold + '" aria-label="第一档告警比例" />' +
-                      '<span>% /</span>' +
-                      '<input id="inpQuotaAlertThreshold2" class="quota-alert-pct-input" type="number" min="1" max="79" step="1" value="' + alertThreshold2 + '" aria-label="第二档告警比例" />' +
-                      '<span>%</span>' +
-                      '<button id="btnSaveQuotaAlertThreshold" class="btn xs primary" type="button" style="padding:3px 8px;">应用</button>' +
-                    '</span>' +
-                  '</div>' +
-                '</div>' +
-              '</div>' +
-            '</div>' +
-            alertFootHtml +
+    const quotaAlertCardHtml =
+      '<div class="quota-alert-card" style="display:flex;flex-direction:column;gap:10px;">' +
+        '<div class="quota-alert-row">' +
+          '<div style="min-width:0;flex:1;">' +
+            '<div class="quota-card-title" style="font-size:13px;">低额度桌面通知告警</div>' +
+            '<div class="card-meta">默认开启 · 跌破两档阈值各提醒一次；不选模型则监控全部，点选后仅监控所选</div>' +
+          '</div>' +
+          '<div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">' +
+            '<button id="btnTestQuotaAlertInline" class="btn xs" type="button">测试告警</button>' +
+            '<label class="hig-switch" aria-label="开启用量低余量桌面告警">' +
+              '<input id="chkQuotaAlertEnabled" type="checkbox"' + (alertEnabled ? ' checked' : '') + ' />' +
+              '<span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>' +
+            '</label>' +
           '</div>' +
         '</div>' +
-      '</details>';
+        '<div class="quota-alert-block' + (alertEnabled ? '' : ' is-muted') + '">' +
+          '<div class="quota-alert-subhead">' +
+            '<span>1. 选择告警模型（多选 · 未选则监控全部）</span>' +
+            (selectedAlertPools.length > 0
+              ? '<button id="btnClearAlertModels" class="btn xs" type="button" style="padding:1px 7px;font-size:11px;">恢复监控全部</button>'
+              : '<span class="card-meta" style="font-weight:400;">当前监控全部（默认）</span>') +
+          '</div>' +
+          '<div class="quota-alert-models">' + modelChipsHtml + '</div>' +
+        '</div>' +
+        '<div class="quota-alert-block' + (alertEnabled ? '' : ' is-muted') + '">' +
+          '<div class="quota-alert-controls">' +
+            '<div style="display:flex;flex-direction:column;gap:5px;">' +
+              '<span class="quota-alert-subhead">2. 监控额度池</span>' +
+              '<div class="style-seg" role="group" aria-label="监控额度池窗口">' +
+                '<button type="button" class="style-seg-btn' + (alertWinMode === '5h' ? ' active' : '') + '" data-alert-win="5h" style="padding:4px 10px;font-size:12px;">5h 滚动池</button>' +
+                '<button type="button" class="style-seg-btn' + (alertWinMode === 'weekly' ? ' active' : '') + '" data-alert-win="weekly" style="padding:4px 10px;font-size:12px;">Weekly 周池</button>' +
+                '<button type="button" class="style-seg-btn' + (alertWinMode === 'both' ? ' active' : '') + '" data-alert-win="both" style="padding:4px 10px;font-size:12px;">5h + Weekly</button>' +
+              '</div>' +
+            '</div>' +
+            '<div style="display:flex;flex-direction:column;gap:5px;">' +
+              '<span class="quota-alert-subhead">3. 剩余额度两档阈值（跌破各提醒一次）</span>' +
+              '<div class="quota-alert-pct-presets">' +
+                pctPresetsHtml +
+                '<span class="quota-alert-pct-input-wrap">' +
+                  '<input id="inpQuotaAlertThreshold" class="quota-alert-pct-input" type="number" min="5" max="80" step="1" value="' + alertThreshold + '" aria-label="第一档告警比例" />' +
+                  '<span>% /</span>' +
+                  '<input id="inpQuotaAlertThreshold2" class="quota-alert-pct-input" type="number" min="1" max="79" step="1" value="' + alertThreshold2 + '" aria-label="第二档告警比例" />' +
+                  '<span>%</span>' +
+                  '<button id="btnSaveQuotaAlertThreshold" class="btn xs primary" type="button" style="padding:3px 8px;">应用</button>' +
+                '</span>' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+        alertFootHtml +
+      '</div>';
 
     // 3.5 Standalone Section: DeepSeek Official Balance (¥ / $) & Spending Ledger
     const ds = data.deepseek || null;
@@ -2079,34 +1967,16 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
 
     root.innerHTML =
       heroHtml +
-      healthHtml +
       compareHtml +
-      advisorHtml +
       agySectionHtml +
       gemAppHtml +
-      quotaAlertSectionHtml +
       externalApiHtml +
       commonSectionHtml +
       exclusiveHtml;
 
-    root.querySelectorAll("[data-quota-doctor]").forEach((btn) => {
-      btn.onclick = async () => {
-        const hint = btn.dataset.quotaDoctor || "";
-        try { await copyText("npm run doctor"); } catch {}
-        toast("已复制排查命令 npm run doctor" + (hint ? "；" + hint : ""));
-      };
-    });
-
-    const healthFold = root.querySelector(".quota-health-fold");
-    if (healthFold) {
-      healthFold.addEventListener("toggle", () => {
-        const sig = healthFold.dataset.healthSig || "";
-        if (sig) {
-          if (!healthFold.open) healthStaleDismissedSig = sig;
-        } else {
-          setQuotaFoldOpen("health", healthFold.open);
-        }
-      });
+    const alertSettingsRoot = document.getElementById("quotaAlertsSettingsRoot");
+    if (alertSettingsRoot) {
+      alertSettingsRoot.innerHTML = quotaAlertCardHtml;
     }
 
     root.querySelectorAll("details[data-quota-fold]").forEach((det) => {
@@ -2447,14 +2317,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     const inlineAddBtn = document.getElementById("btnAddMoreAccountInline");
     if (inlineAddBtn) inlineAddBtn.onclick = openAccountManager;
 
-    const dismissAdvBtn = document.getElementById("btnDismissAdvisor");
-    if (dismissAdvBtn) {
-      dismissAdvBtn.onclick = () => {
-        try { if (advisorSig) sessionStorage.setItem(dismissedKey, advisorSig); } catch {}
-        dismissAdvBtn.closest(".quota-advisor-bar")?.remove();
-      };
-    }
-
     const refreshDsBtn = document.getElementById("btnRefreshDeepseekBal");
     if (refreshDsBtn) {
       refreshDsBtn.onclick = async () => {
@@ -2539,7 +2401,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       };
     }
 
-    root.querySelectorAll("[data-alert-pool]").forEach((chip) => {
+    const alertScope = alertSettingsRoot || root;
+    alertScope.querySelectorAll("[data-alert-pool]").forEach((chip) => {
       chip.onclick = () => {
         const poolId = chip.dataset.alertPool || "";
         if (!poolId) return;
@@ -2563,7 +2426,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       };
     }
 
-    root.querySelectorAll("[data-alert-win]").forEach((btn) => {
+    alertScope.querySelectorAll("[data-alert-win]").forEach((btn) => {
       btn.onclick = () => {
         const mode = btn.dataset.alertWin || "both";
         const label = mode === "5h" ? "5h 滚动池" : (mode === "weekly" ? "Weekly 周池" : "5h + Weekly 双池");
@@ -2571,7 +2434,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       };
     });
 
-    root.querySelectorAll("[data-alert-pct]").forEach((btn) => {
+    alertScope.querySelectorAll("[data-alert-pct]").forEach((btn) => {
       btn.onclick = () => {
         const pct = Number(btn.dataset.alertPct || 20);
         saveInlineQuotaAlertPatch({ low_quota_threshold_pct: pct }, "告警剩余比例阈值已设为 ≤ " + pct + "%");

@@ -903,6 +903,36 @@ export function organizeConversation({
     );
 
     const updated = getConversationById(existing.id);
+    // When Gemini auto-renames a conversation (same gemini_conv_id, new title/session_key),
+    // keep active queue items in sync so they don't stay orphaned under the stale prompt title.
+    if (
+      cleanGeminiId &&
+      (nextSessionKey !== existing.session_key || nextTitle !== existing.title)
+    ) {
+      try {
+        const resSync = db
+          .prepare(
+            `UPDATE queue_items
+             SET session_key = ?, session_title = ?, updated_at = ?
+             WHERE status IN ('pending', 'in_progress')
+               AND (gemini_conv_id = ? OR (? != '' AND ? != 'sess_default' AND session_key = ?))`,
+          )
+          .run(
+            nextSessionKey,
+            nextTitle,
+            ts,
+            cleanGeminiId,
+            existing.session_key || "",
+            existing.session_key || "",
+            existing.session_key || "",
+          );
+        if (resSync?.changes > 0) {
+          emitChange("queue", "session_renamed", cleanGeminiId);
+        }
+      } catch {
+        // non-fatal queue sync
+      }
+    }
     try {
       indexConversationContent(updated.id);
     } catch {
@@ -1914,9 +1944,9 @@ export function clearQueueItems(mode = "sent") {
     emitChange("queue", "cleared", null);
     return { cleared: Number(info.changes || 0), mode: "all" };
   }
-  const imgs = db.prepare("SELECT image_path, images_json, attachments_json FROM queue_items WHERE status IN ('sent', 'done', 'failed') AND (image_path != '' OR images_json != '[]' OR attachments_json != '[]')").all();
+  const imgs = db.prepare("SELECT image_path, images_json, attachments_json FROM queue_items WHERE (status IN ('sent', 'done') OR (status = 'failed' AND COALESCE(verify_status, '') != 'blocked')) AND (image_path != '' OR images_json != '[]' OR attachments_json != '[]')").all();
   for (const r of imgs) { removeAllQueueRowImages(r); removeAllQueueRowAttachments(r); }
-  const info = db.prepare("DELETE FROM queue_items WHERE status IN ('sent', 'done', 'failed')").run();
+  const info = db.prepare("DELETE FROM queue_items WHERE status IN ('sent', 'done') OR (status = 'failed' AND COALESCE(verify_status, '') != 'blocked')").run();
   emitChange("queue", "cleared", null);
   return { cleared: Number(info.changes || 0), mode: "sent" };
 }

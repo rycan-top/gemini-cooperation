@@ -799,10 +799,15 @@ extension AppDelegate {
         }
 
         // Strategy -1 (INSTANT ~1ms): Already on the target conversation -> zero switch overhead!
+        // Also resolve targetConvId via cached sidebar scan so auto-renamed Gemini conversations
+        // (same convId, new summary title/session_key) immediately hit already_active instead of
+        // calling AXPress on an already-selected SwiftUI row (which fails with err=-25200).
+        let sidebarTitleForTargetId = sidebarTitleForConvId(targetConvId)
         if (!targetKey.isEmpty && curActive.key == targetKey) ||
-           (!targetTitle.isEmpty && titlesMatch(curActive.title, targetTitle)) {
+           (!targetTitle.isEmpty && titlesMatch(curActive.title, targetTitle)) ||
+           (!sidebarTitleForTargetId.isEmpty && titlesMatch(curActive.title, sidebarTitleForTargetId)) {
             let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - t0) * 1000)
-            logPaste("verifiedSwitch matched=true method=already_active title=\(curActive.title) elapsedMs=\(elapsedMs)")
+            logPaste("verifiedSwitch matched=true method=already_active title=\(curActive.title) convId=\(targetConvId) elapsedMs=\(elapsedMs)")
             completion([
                 "switched": true,
                 "method": "already_active",
@@ -836,7 +841,15 @@ extension AppDelegate {
         // Silent background queue sends must NEVER activate Gemini (focus steal):
         // defer instead and let the scheduler retry when Gemini is frontmost.
         if silentBackground {
-            completion(["switched": false, "background_deferred": true, "hint": "Gemini 窗口不可见，后台无感发送已延期，不抢焦点"])
+            let hasVisibleWin: Bool = {
+                guard let geminiApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.GeminiMacOS").first else { return false }
+                let (_, wins) = getGeminiWindows(AXUIElementCreateApplication(geminiApp.processIdentifier))
+                return !wins.isEmpty
+            }()
+            let hint = hasVisibleWin
+                ? "后台切换目标会话受阻，已延期等待切到 Gemini 后发送，不抢焦点"
+                : "Gemini 窗口不可见，后台无感发送已延期，不抢焦点"
+            completion(["switched": false, "background_deferred": true, "hint": hint])
             return
         }
         DispatchQueue.main.async { [weak self] in
@@ -864,6 +877,20 @@ extension AppDelegate {
         }
     }
 
+    func sidebarTitleForConvId(_ convId: String) -> String {
+        guard !convId.isEmpty else { return "" }
+        sidebarCacheLock.lock()
+        let cached = cachedSidebarScanResult
+        sidebarCacheLock.unlock()
+        for item in cached {
+            if let cid = item["conv_id"] as? String, cid == convId,
+               let title = item["title"] as? String, !title.isEmpty {
+                return title
+            }
+        }
+        return ""
+    }
+
     func waitForWindowMatch(
         targetKey: String,
         targetTitle: String,
@@ -874,12 +901,15 @@ extension AppDelegate {
         completion: @escaping (Bool, String, String) -> Void
     ) {
         let cur = currentFocusedGeminiTitleAndKey()
+        let convSidebarTitle = sidebarTitleForConvId(targetConvId)
         let hasIdentityHint = (!targetKey.isEmpty && targetKey != "sess_default")
             || (!targetTitle.isEmpty && !isGenericSessionTitle(targetTitle))
+            || !convSidebarTitle.isEmpty
         let matched: Bool
         if hasIdentityHint {
             matched = (!targetKey.isEmpty && cur.key == targetKey)
                 || (!targetTitle.isEmpty && titlesMatch(cur.title, targetTitle))
+                || (!convSidebarTitle.isEmpty && titlesMatch(cur.title, convSidebarTitle))
         } else {
             // Only when caller gave solely targetConvId (no key/title) accept a title change to a non-generic chat.
             matched = !targetConvId.isEmpty

@@ -1,4 +1,5 @@
 import { homeDir } from "./platform.js";
+import { normalizeMcpCaller } from "./caller_context.js";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
@@ -48,7 +49,10 @@ export function emitToolEvent(evt) {
     status: evt.status || "ok",
     hint: evt.hint !== undefined ? redactSecrets(String(evt.hint)) : formatToolArgHint(evt.tool, evt.args),
     elapsed_ms: typeof evt.elapsed_ms === "number" ? evt.elapsed_ms : null,
+    response_chars: typeof evt.response_chars === "number" ? evt.response_chars : null,
     error: evt.error ? redactSecrets(String(evt.error)).slice(0, 300) : null,
+    caller: normalizeMcpCaller(evt.caller),
+    client_id: evt.client_id ? String(evt.client_id) : "",
     ts: evt.ts || new Date().toISOString(),
   };
   pruneExpiredToolEvents();
@@ -92,14 +96,19 @@ function readRecentDiskAuditEvents(maxAgeMs, limit) {
       const tsStr = String(rec.timestamp || rec.ts || "");
       const tsMs = tsStr ? Date.parse(tsStr) : 0;
       if (!Number.isFinite(tsMs) || tsMs < cutoff) break;
+      // Exclude local test-runner and internal non-MCP entries from the live MCP execution feed.
+      if (rec.client_id === "local-test" || String(rec.caller || "").includes("本地测试")) continue;
+      const cleanCaller = normalizeMcpCaller(rec.caller);
+      if (!cleanCaller) continue;
       out.push({
         id: `disk-${tsMs}-${rec.tool || "unknown"}-${i}`,
         tool: String(rec.tool || "unknown"),
         status: rec.ok === false ? "error" : "ok",
         hint: formatToolArgHint(rec.tool, rec.args),
         elapsed_ms: typeof rec.durationMs === "number" ? rec.durationMs : null,
+        response_chars: typeof rec.response_chars === "number" ? rec.response_chars : null,
         error: rec.error ? redactSecrets(String(rec.error)).slice(0, 300) : null,
-        caller: rec.caller || "",
+        caller: cleanCaller,
         client_id: rec.client_id || "",
         ts: tsStr,
       });

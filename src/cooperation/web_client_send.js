@@ -11,6 +11,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
   };
 
   let pendingImageAttachments = []; // Array<{ name, base64, dataUrl }>
+  const activeDispatchingIds = new Set(); // queue item IDs actively in-flight in sendPayloadToGemini
   const MAX_QUEUE_IMAGES = 10;
   // Non-image file attachments: Gemini's paste channels only carry text +
   // images, so text-like files are inlined into the message at send time and
@@ -1199,7 +1200,13 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       localStorage.setItem(QUEUE_COLLAPSED_KEY, JSON.stringify([...collapsedQueueGroups].slice(-200)));
     } catch {}
   }
-  function isQueueDoneItem(x) { return x.status === "done" || x.status === "sent"; }
+  function isQueueDoneItem(x) {
+    if (x.status === "done" || x.status === "sent") return true;
+    // Historical / retried / dismissed Verify Gate failures belong in 已完成,
+    // never cluttering 待发送; only an actively-blocked gate stays in 待发送 until unblocked.
+    if (x.status === "failed" && x.verify_status !== "blocked") return true;
+    return false;
+  }
 
   // Portaled custom session switcher for pending/failed queue items (no native <select>).
   let _qItemSessPopoverEl = null;
@@ -1513,7 +1520,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         }
 
         const canDrag = isPending && pendingInGroup > 1;
-        const isStuckInProgress = st === "in_progress" && !String(item.id || "").startsWith("opt_");
+        const isActivelySending = st === "in_progress" && activeDispatchingIds.has(item.id);
+        const isStuckInProgress = st === "in_progress" && !isActivelySending && !String(item.id || "").startsWith("opt_");
         const isGateBlocked = item.verify_status === "blocked";
         const drainStForGroup = sessionDrainState.get(g.key);
         const waitReasonHint = (isPending && pendingIdx === 1 && drainStForGroup?.waitReason) ? drainStForGroup.waitReason : "";
@@ -1525,6 +1533,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
               <div class="queue-text clamp-2" data-q-expand="\${esc(item.id)}" \${isEditable ? 'data-q-dbl-edit="' + esc(item.id) + '" title="点击展开/收起，双击直接编辑"' : 'title="点击展开/收起全文"'}>\${esc(parsed.displayText || (item.has_image ? "[图片附件]" : ""))}</div>
               \${thumbHtml}
               \${(item.attachments || []).length ? '<div class="queue-file-chips">' + item.attachments.map((a) => '<span class="queue-file-chip" title="' + esc(a.name) + (a.cleaned ? '（附件已随发送清理）' : '（发送时附在消息后）') + '"><span class="queue-file-chip-name">' + esc(a.name) + '</span><span class="card-meta">' + esc(formatFileSize(a.size)) + (a.cleaned ? ' · 已清理' : '') + '</span></span>').join("") + '</div>' : ''}
+              \${isActivelySending ? '<div class="card-meta" style="color:var(--accent);margin-top:3px;">⏳ 正在发送到 Gemini…</div>' : ''}
               \${isStuckInProgress ? '<div class="card-meta" style="color:var(--warn,#b56700);margin-top:3px;">⚠ 不确定这条发出去没有（先暂停后面的，避免重复发）；没发出点「重发」，已发出点「已发出，继续」</div>' : ''}
               \${isGateBlocked ? '<div class="card-meta" style="color:var(--warn,#b56700);margin-top:3px;">⛔ 上一条的自动检查没通过，已暂停本会话后面的发送；核对报错后点「继续发送」</div>' : ''}
               \${waitReasonHint ? '<div class="card-meta" style="color:var(--warn,#b56700);margin-top:3px;">⏳ ' + esc(waitReasonHint) + '</div>' : ''}
@@ -2733,6 +2742,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       if (!textToSend && !imagesToSend.length) return { ok: true, item: null, copied: false, pasted: false };
     }
     let nativeRes;
+    if (item && item.id) activeDispatchingIds.add(item.id);
     try {
       nativeRes = await callNativePasteGlobal({
         text: textToSend,
@@ -2767,6 +2777,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         } catch {}
       }
       throw err;
+    } finally {
+      if (item && item.id) activeDispatchingIds.delete(item.id);
     }
     // Settle the atomic claim: confirmed delivery -> sent; explicit
     // not-pasted (busy/mismatch/deferred) -> release back to pending;

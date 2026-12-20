@@ -796,8 +796,13 @@ extension AppDelegate {
 
         let findAndPress = { () -> Bool in
             let buttons = self.collectVisibleSidebarConversationButtons(win)
+            let curActiveTitle = self.currentFocusedGeminiTitleAndKey().title
             // Priority 1: Exact conv_id match (sidebar.conversation.<c_xxxx>)
             if !targetConvId.isEmpty, let hit = buttons.first(where: { $0.convId == targetConvId }) {
+                if !curActiveTitle.isEmpty && self.titlesMatch(curActiveTitle, hit.title) {
+                    self.logPaste("sidebar already active convId=\(hit.convId) title=\(hit.title)")
+                    return true
+                }
                 if pressOrClickRow(hit.el, "exact sidebar.conversation.\(hit.convId) title=\(hit.title)") {
                     return true
                 }
@@ -807,6 +812,10 @@ extension AppDelegate {
                 (!targetKey.isEmpty && self.makeSessionKey(from: $0.title) == targetKey) ||
                 (!targetTitle.isEmpty && self.titlesMatch($0.title, targetTitle))
             }) {
+                if !curActiveTitle.isEmpty && self.titlesMatch(curActiveTitle, hit.title) {
+                    self.logPaste("sidebar already active title=\(hit.title) id=\(hit.convId)")
+                    return true
+                }
                 if pressOrClickRow(hit.el, "matched sidebar title=\(hit.title) id=\(hit.convId)") {
                     return true
                 }

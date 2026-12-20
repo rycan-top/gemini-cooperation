@@ -404,8 +404,8 @@ export const CLIENT_SCRIPT_PART = `(() => {
   window.addEventListener("scroll", updateQuotaFloatRefresh, { passive: true });
   document.addEventListener("scroll", updateQuotaFloatRefresh, { passive: true, capture: true });
   window.addEventListener("resize", updateQuotaFloatRefresh, { passive: true });
-  const SECONDARY_TABS = new Set(["prompts", "preview", "news", "mcp"]);
-  // 「更多」横向展开剩余 Tab 一行展示；再次点击收起。状态不持久化，重启恢复 4+更多
+  const SECONDARY_TABS = new Set(["conversations", "prompts", "preview"]);
+  // 「更多」横向展开剩余 Tab 一行展示；再次点击收起。状态不持久化，重启恢复首屏+更多
   document.getElementById("navMoreBtn")?.addEventListener("click", (e) => {
     const btn = e.currentTarget;
     const secondary = document.getElementById("navSecondaryTabs");
@@ -415,7 +415,7 @@ export const CLIENT_SCRIPT_PART = `(() => {
     // 展开后「更多」文字隐藏，按钮本身变成分隔线「|」，点击分隔线收起
     btn.classList.toggle("expanded", expanded);
     btn.textContent = expanded ? "|" : "更多 ▸";
-    btn.title = expanded ? "收起提示词、预览、热点与 MCP" : "展开提示词、预览、热点与 MCP";
+    btn.title = expanded ? "收起会话、提示词与预览" : "展开会话、提示词与预览";
     btn.setAttribute("aria-label", expanded ? "收起更多标签" : "展开更多标签");
   });
   document.querySelectorAll(".tab-btn[data-tab]").forEach((btn) => {

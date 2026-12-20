@@ -306,6 +306,20 @@ extension AppDelegate {
             return
         }
 
+        if message.name == "syncMuseAppQuota" {
+            let body = message.body as? [String: Any] ?? [:]
+            let reqId = body["reqId"] as? String ?? ""
+            let silentOnly = body["silentOnly"] as? Bool ?? false
+            let accountId = body["accountId"] as? String ?? ""
+            DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+                guard let self else { return }
+                self.syncMuseAppQuota(silentOnly: silentOnly, accountId: accountId) { outcome in
+                    self.sendNativeBridgeResult(callbackName: "__onNativeMuseQuotaResult", reqId: reqId, payload: outcome)
+                }
+            }
+            return
+        }
+
         if message.name == "pickFolder" {
             let body = message.body as? [String: Any] ?? [:]
             let reqId = body["reqId"] as? String ?? ""

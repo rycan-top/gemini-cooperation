@@ -697,6 +697,7 @@ extension AppDelegate {
                 self?.webView?.evaluateJavaScript("window.__onPassiveGeminiQuotaUpdate && window.__onPassiveGeminiQuotaUpdate(\(jsonStr));", completionHandler: nil)
             }
         }
+        maybePassiveReadMuseQuota()
     }
 
     func syncGeminiAppOfficialQuota(silentOnly: Bool = true, completion: @escaping ([String: Any]) -> Void) {
@@ -959,5 +960,214 @@ extension AppDelegate {
                 }
             }
         }
+    }
+
+    // MARK: - Muse.app (com.meta.endo) Settings -> Usage AX Sync (Zero Focus Steal)
+
+    func readMuseUsageSnapshotFromWindow(_ win: AXUIElement) -> [String: Any]? {
+        var stack: [(AXUIElement, Int)] = [(win, 0)]
+        var visited = 0
+        var seenUsageHeading = false
+        var usedPct: Double? = nil
+        var planLabel = ""
+        var resetLabel = ""
+
+        while !stack.isEmpty && visited < 2200 {
+            let (el, depth) = stack.removeLast()
+            visited += 1
+            let role = axStringAttr(el, kAXRoleAttribute as String)
+            let title = axStringAttr(el, kAXTitleAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
+            let desc = axStringAttr(el, kAXDescriptionAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
+            let valStr = axStringAttr(el, kAXValueAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
+            let combined = [title, desc, valStr].filter { !$0.isEmpty }.joined(separator: " ")
+
+            if role == "AXHeading" {
+                let lower = combined.lowercased()
+                if combined.contains("使用情况") || lower.contains("usage") {
+                    seenUsageHeading = true
+                } else if seenUsageHeading {
+                    // Reached the next Settings section (e.g. 外观 / Appearance) -> done!
+                    break
+                }
+            }
+
+            if seenUsageHeading {
+                if role == "AXProgressIndicator" || role == "AXValueIndicator" {
+                    var vRef: CFTypeRef?
+                    if AXUIElementCopyAttributeValue(el, kAXValueAttribute as CFString, &vRef) == .success {
+                        if let n = vRef as? NSNumber {
+                            let d = n.doubleValue
+                            if d >= 0 && d <= 100 { usedPct = d }
+                        } else if let s = vRef as? String, let d = Double(s.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                            if d >= 0 && d <= 100 { usedPct = d }
+                        }
+                    }
+                    if planLabel.isEmpty {
+                        let cand = !title.isEmpty ? title : desc
+                        if !cand.isEmpty && !cand.contains("使用情况") { planLabel = cand }
+                    }
+                } else if role == (kAXStaticTextRole as String) {
+                    let txt = !valStr.isEmpty ? valStr : (!title.isEmpty ? title : desc)
+                    if txt.isEmpty || txt == "使用情况" || txt.lowercased() == "usage" {
+                        // skip heading mirror
+                    } else if txt.contains("重置") || txt.lowercased().contains("reset") {
+                        resetLabel = txt
+                    } else if let pctMatch = txt.range(of: #"\d+(?:\.\d+)?\s*%"#, options: .regularExpression) {
+                        let numStr = String(txt[pctMatch]).replacingOccurrences(of: "%", with: "").trimmingCharacters(in: .whitespaces)
+                        if usedPct == nil, let d = Double(numStr), d >= 0 && d <= 100 {
+                            usedPct = d
+                        }
+                    } else if planLabel.isEmpty && txt.count <= 24 {
+                        planLabel = txt
+                    }
+                }
+            }
+
+            if depth < 16 {
+                let kids = axChildren(el)
+                for k in kids.reversed() { stack.append((k, depth + 1)) }
+            }
+        }
+
+        guard let pct = usedPct else { return nil }
+        return [
+            "ok": true,
+            "used_pct": pct,
+            "plan": planLabel,
+            "reset_label": resetLabel,
+            "source": "muse_app_ax",
+        ]
+    }
+
+    @discardableResult
+    func openMuseSettingsViaMenuBar(_ appEl: AXUIElement) -> Bool {
+        var mbRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appEl, kAXMenuBarAttribute as CFString, &mbRef) == .success,
+              let mb = mbRef else {
+            return false
+        }
+        let barItems = axChildren(mb as! AXUIElement)
+        for item in barItems.dropFirst().prefix(2) {
+            let mt = axStringAttr(item, kAXTitleAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if mt == "apple" || mt == "" { continue }
+            for sub in axChildren(item) {
+                for mi in axChildren(sub) {
+                    let t = axStringAttr(mi, kAXTitleAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let low = t.lowercased()
+                    if t.contains("系统") || low.contains("system") { continue }
+                    if t == "设置" || t.hasPrefix("设置") || t.contains("偏好") || low.hasPrefix("settings") || low.hasPrefix("preferences") {
+                        AXUIElementSetMessagingTimeout(mi, 0.45)
+                        if AXUIElementPerformAction(mi, kAXPressAction as CFString) == .success {
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    func closeMuseSettingsOverlay(_ win: AXUIElement) {
+        var stack: [(AXUIElement, Int)] = [(win, 0)]
+        var visited = 0
+        while !stack.isEmpty && visited < 800 {
+            let (el, d) = stack.removeLast()
+            visited += 1
+            let role = axStringAttr(el, kAXRoleAttribute as String)
+            if role == (kAXButtonRole as String) {
+                let title = axStringAttr(el, kAXTitleAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
+                let desc = axStringAttr(el, kAXDescriptionAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines)
+                if title == "关闭" || desc == "关闭" || title.lowercased() == "close" || desc.lowercased() == "close" {
+                    AXUIElementSetMessagingTimeout(el, 0.45)
+                    _ = AXUIElementPerformAction(el, kAXPressAction as CFString)
+                    return
+                }
+            }
+            if d < 12 {
+                for k in axChildren(el).reversed() { stack.append((k, d + 1)) }
+            }
+        }
+    }
+
+    func postMuseQuotaToServer(_ payload: [String: Any], accountId: String = "") {
+        guard !cooperationToken.isEmpty else { return }
+        guard let url = URL(string: "http://127.0.0.1:3848/api/cooperation/providers/muse-sync") else { return }
+        var body: [String: Any] = [
+            "usedPercent": payload["used_pct"] ?? 0,
+            "plan": payload["plan"] ?? "",
+            "resetLabel": payload["reset_label"] ?? "",
+            "source": "muse_app_ax",
+        ]
+        if !accountId.isEmpty { body["accountId"] = accountId }
+        guard let jsonData = try? JSONSerialization.data(withJSONObject: body) else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(cooperationToken, forHTTPHeaderField: "X-Cooperation-Token")
+        req.httpBody = jsonData
+        req.timeoutInterval = 4.0
+        URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
+    }
+
+    func syncMuseAppQuota(silentOnly: Bool = true, accountId: String = "", completion: @escaping ([String: Any]) -> Void) {
+        guard AXIsProcessTrusted() else {
+            completion(["ok": false, "hint": "需要辅助功能权限才能自动读取 Muse.app 设置里的用量"])
+            return
+        }
+        guard let museApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.meta.endo").first else {
+            completion(["ok": false, "hint": "Muse.app 未运行，请先打开 Muse.app"])
+            return
+        }
+        let appEl = AXUIElementCreateApplication(museApp.processIdentifier)
+        var winsRef: CFTypeRef?
+        AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute as CFString, &winsRef)
+        guard let win = ((winsRef as? [AXUIElement]) ?? []).first else {
+            completion(["ok": false, "hint": "未找到 Muse.app 窗口"])
+            return
+        }
+
+        // Fast path: if Settings -> Usage is ALREADY open, read it without touching UI
+        if let direct = readMuseUsageSnapshotFromWindow(win) {
+            postMuseQuotaToServer(direct, accountId: accountId)
+            logPaste("syncMuseAppQuota directHit used=\(direct["used_pct"] ?? "?") plan=\(direct["plan"] ?? "")")
+            completion(direct)
+            return
+        }
+
+        // Never interrupt the user while they are actively using Muse.app in foreground during passive ticks
+        if silentOnly && museApp.isActive {
+            completion(["ok": false, "silent_skip": true, "hint": "Muse.app 正在前台使用，已跳过后台读取"])
+            return
+        }
+
+        // Open Muse -> 设置 via menu bar AXPress (zero focus steal!), read usage, then close Settings overlay cleanly
+        guard openMuseSettingsViaMenuBar(appEl) else {
+            completion(["ok": false, "hint": "未能通过菜单栏打开 Muse.app 设置"])
+            return
+        }
+        var found: [String: Any]? = nil
+        for _ in 0..<12 {
+            Thread.sleep(forTimeInterval: 0.12)
+            if let snap = readMuseUsageSnapshotFromWindow(win) {
+                found = snap
+                break
+            }
+        }
+        closeMuseSettingsOverlay(win)
+
+        if let snap = found {
+            postMuseQuotaToServer(snap, accountId: accountId)
+            logPaste("syncMuseAppQuota menuSyncOk used=\(snap["used_pct"] ?? "?") plan=\(snap["plan"] ?? "") reset=\(snap["reset_label"] ?? "")")
+            completion(snap)
+        } else {
+            completion(["ok": false, "hint": "已打开 Muse 设置但未读到使用情况数据，请确认 Muse 已登录"])
+        }
+    }
+
+    func maybePassiveReadMuseQuota() {
+        let now = Date().timeIntervalSince1970
+        if now - lastPassiveMuseQuotaTime < 180.0 { return }
+        lastPassiveMuseQuotaTime = now
+        syncMuseAppQuota(silentOnly: true) { _ in }
     }
 }

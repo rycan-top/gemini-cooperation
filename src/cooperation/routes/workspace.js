@@ -14,26 +14,16 @@ import {
   getSetting,
   listFolders,
   listPromptHistory,
-  listQueueItems,
   saveSessionDraft,
   setSetting,
   upsertFolder,
   upsertQueueRun,
 } from "../db.js";
 import {
-  AUTO_CONTEXT_STATE_KEY,
   VERIFY_BY_PROJECT_KEY,
   computeGitSnapshot,
-  contextEligible,
-  decideAutoChips,
-  handoffDowngrade,
-  hashText,
   inferVerifyCommand,
   isCodingTask,
-  parseAutoContextState,
-  parseHandoffBranch,
-  repoMapStructure,
-  shouldResendRepoMap,
   verifyNeedsConfirm,
 } from "../queue_automation.js";
 import {
@@ -474,11 +464,8 @@ export async function handleWorkspaceRoutes(req, res, pathname, url, ctx) {
       }
 
       if (pathname === "/api/cooperation/queue/automation/prepare" && req.method === "POST") {
-        // Phase 4 queue automation: decide auto RepoMap/HANDOFF chips for
-        // this session+workspace and (when task text is given) infer a
-        // Verify Gate command for coding tasks. Chips are returned to the
-        // composer UI where they stay visible and removable before send;
-        // nothing is sent or enqueued here.
+        // Queue automation: infer silent Verify Gate command for coding tasks
+        // and optionally compute the pre-send git snapshot.
         const body = await readJsonBody(req);
         const allSettings = getAllSettings();
         const settings = { ...allSettings, auto_enabled: allSettings.queue_automation_enabled };
@@ -496,116 +483,6 @@ export async function handleWorkspaceRoutes(req, res, pathname, url, ctx) {
             git_snapshot: ws ? await computeGitSnapshot(ws) : "",
           });
           return true;
-        }
-        const eligible = contextEligible(taskText);
-        const state = parseAutoContextState(getSetting(AUTO_CONTEXT_STATE_KEY, "{}"));
-        const record = state[sessionKey] || null;
-
-        // Short confirmations / chat: never inject; withdraw unsent auto
-        // chips and un-consume their one-shot state so a later coding
-        // message in this session can still receive context.
-        if (!eligible) {
-          const attached = Array.isArray(body.auto_chips_attached) ? body.auto_chips_attached : [];
-          if (record && attached.length) {
-            const reset = { ...record };
-            if (attached.includes("repo_map")) { reset.repo_head = ""; reset.repo_map_hash = ""; reset.repo_map_files = []; }
-            if (attached.includes("handoff")) { reset.handoff_hash = ""; reset.handoff_workspace = ""; }
-            state[sessionKey] = reset;
-            setSetting(AUTO_CONTEXT_STATE_KEY, JSON.stringify(parseAutoContextState(JSON.stringify(state))));
-          }
-          sendJson(res, 200, {
-            ok: true, workspace: ws || null, session_key: sessionKey,
-            chips: [], withdraw_auto_chips: true, coding_task: false, verify: null,
-            reasons: { repo_map: "chat_or_short", handoff: "chat_or_short" },
-          });
-          return true;
-        }
-
-        let gitHead = "";
-        let gitBranch = "";
-        if (ws) {
-          try {
-            const { stdout } = await runGit(ws, ["rev-parse", "HEAD"], 4000);
-            gitHead = stdout.trim();
-          } catch { gitHead = ""; }
-          try {
-            const { stdout } = await runGit(ws, ["rev-parse", "--abbrev-ref", "HEAD"], 4000);
-            gitBranch = stdout.trim();
-          } catch { gitBranch = ""; }
-        }
-        const handoff = ws ? await findWorkspaceDoc(ws, "HANDOFF.md") : { content: "", foundDir: ws, mtimeMs: 0 };
-        const handoffHash = handoff.content.trim() ? hashText(handoff.content) : "";
-        const sessionHasHistory = !record && !body.is_new_session && !body.workspace_changed && !body.force_handoff && (
-          listPromptHistory({ session_key: sessionKey, limit: 5 }).some((h) => h.session_key === sessionKey)
-          || listQueueItems().some((q) => (q.session_key || "sess_default") === sessionKey)
-        );
-        const decision = decideAutoChips({
-          settings,
-          record,
-          workspace: ws,
-          gitHead,
-          handoffHash,
-          isNewSession: Boolean(body.is_new_session),
-          workspaceChanged: Boolean(body.workspace_changed),
-          sessionHasHistory,
-          forceHandoff: Boolean(body.force_handoff),
-        });
-        const nextRecord = { ...decision.nextRecord, repo_map_hash: record?.repo_map_hash || "", repo_map_files: record?.repo_map_files || [] };
-        const chips = [];
-        if (decision.attachRepoMap && ws) {
-          const map = await generateRepoMap(ws, { maxChars: 5000 });
-          if (map.total > 0) {
-            const files = repoMapStructure(map.text);
-            const mapHash = hashText(map.text);
-            // HEAD moved but structure barely changed: do not resend.
-            const structureGate = decision.reasons.repo_map === "head_changed"
-              && record?.repo_map_hash && !shouldResendRepoMap(record.repo_map_files || [], files);
-            nextRecord.repo_map_hash = mapHash;
-            nextRecord.repo_map_files = files.slice(0, 200);
-            if (structureGate) {
-              decision.reasons.repo_map = "structure_unchanged";
-            } else {
-              chips.push({
-                kind: "repo_map",
-                label: `项目结构图 (${path.basename(ws)})`,
-                text: `### RepoMap\n${map.text}`,
-                auto: true,
-                reason: decision.reasons.repo_map,
-              });
-            }
-          }
-        }
-        if (decision.attachHandoff && handoff.content.trim()) {
-          const down = handoffDowngrade({
-            mtimeMs: handoff.mtimeMs,
-            handoffBranch: parseHandoffBranch(handoff.content),
-            currentBranch: gitBranch,
-          });
-          if (down.downgrade) {
-            const ageH = handoff.mtimeMs ? Math.max(1, Math.round((Date.now() - handoff.mtimeMs) / 3600000)) : 0;
-            chips.push({
-              kind: "handoff",
-              label: `交接进度提示 (${path.basename(handoff.foundDir)})`,
-              text: down.reason === "branch_mismatch"
-                ? `提示：工作区有 HANDOFF.md，但其记录的分支与当前分支（${gitBranch}）不一致，未自动注入摘要；需要时请先确认再手动 +HANDOFF。`
-                : `提示：工作区有 HANDOFF.md，但已 ${ageH} 小时未更新（>72h），未自动注入摘要；需要时可手动 +HANDOFF。`,
-              auto: true,
-              reason: down.reason,
-            });
-          } else {
-            chips.push({
-              kind: "handoff",
-              label: `交接进度 (${path.basename(handoff.foundDir)})`,
-              text: `### HANDOFF.md (${handoff.foundDir})\n${summarizeHandoffMarkdown(handoff.content, 4000)}`,
-              auto: true,
-              reason: decision.reasons.handoff,
-            });
-          }
-        }
-        const material = (r) => r ? [r.workspace, r.repo_head, r.repo_map_hash, r.handoff_hash, r.handoff_workspace].join("|") : "";
-        if (material(record) !== material(nextRecord)) {
-          state[sessionKey] = nextRecord;
-          setSetting(AUTO_CONTEXT_STATE_KEY, JSON.stringify(parseAutoContextState(JSON.stringify(state))));
         }
 
         let verify = null;
@@ -637,18 +514,14 @@ export async function handleWorkspaceRoutes(req, res, pathname, url, ctx) {
           ok: true,
           settings: {
             auto_enabled: settings.auto_enabled,
-            auto_repo_map: settings.auto_repo_map,
-            auto_handoff: settings.auto_handoff,
             auto_verify_gate: settings.auto_verify_gate,
             verify_max_retries: settings.verify_max_retries,
           },
           workspace: ws || null,
-          git_head: gitHead || null,
           git_snapshot: gitSnapshot,
           session_key: sessionKey,
-          chips,
+          chips: [],
           withdraw_auto_chips: false,
-          reasons: decision.reasons,
           coding_task: coding,
           verify,
         });

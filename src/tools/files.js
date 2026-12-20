@@ -331,10 +331,30 @@ const WRITE_ANNOTATIONS = {
   openWorldHint: false,
 };
 
+const DEFAULT_READ_FILE_MAX_CHARS = 24_000;
+const RANGE_READ_FILE_MAX_CHARS = 48_000;
+const DEFAULT_BATCH_READ_MAX_CHARS = 24_000;
+const DEFAULT_SEARCH_MAX_RESULTS = 30;
+const MAX_SEARCH_LINE_CHARS = 240;
+const MAX_SEARCH_TOTAL_CHARS = 16_000;
+
+function clipSearchLine(line) {
+  const s = String(line || "");
+  if (s.length <= MAX_SEARCH_LINE_CHARS) return s;
+  return `${s.slice(0, MAX_SEARCH_LINE_CHARS)}… [line truncated +${s.length - MAX_SEARCH_LINE_CHARS} chars]`;
+}
+
+function formatSearchOutput(lines, maxResults, emptyMsg = "No matches found.") {
+  if (!lines.length) return emptyMsg;
+  const shown = lines.slice(0, maxResults).map(clipSearchLine);
+  const extra = lines.length > maxResults ? `\n... (${lines.length - maxResults} more matches; narrow query or raise max_results)` : "";
+  return truncateText(shown.join("\n") + extra, MAX_SEARCH_TOTAL_CHARS);
+}
+
 export function registerFileTools(server) {
   server.tool(
     "read_file",
-    "Read the contents of a local text file on this Mac, with optional 1-based start_line and end_line.",
+    "Read a local text file on this Mac (supports 1-based start_line/end_line). Full-file reads are capped at 24,000 chars to save tokens; use file_outline or search_files first and pass start_line/end_line for large files.",
     {
       path: z.string().describe("File path (supports ~ expansion)"),
       start_line: z.number().int().min(1).optional().describe("1-based start line (inclusive)"),
@@ -358,7 +378,14 @@ export function registerFileTools(server) {
         const slice = lines.slice(start - 1, end);
         const numbered = slice.map((line, i) => `${start + i}: ${line}`).join("\n");
         const header = `File: ${fullPath} (lines ${start}-${end} of ${lines.length})\n\n`;
-        return textResult(truncateText(header + numbered));
+        const hasExplicitRange = Boolean(start_line || end_line);
+        const cap = hasExplicitRange ? RANGE_READ_FILE_MAX_CHARS : DEFAULT_READ_FILE_MAX_CHARS;
+        const fullOut = header + numbered;
+        if (fullOut.length <= cap) return textResult(fullOut);
+        const omitted = fullOut.length - cap;
+        return textResult(
+          `${fullOut.slice(0, cap)}\n\n...[truncated ${omitted} chars (file has ${lines.length} lines). Use file_outline / search_files and pass start_line & end_line to read specific sections.]`,
+        );
       } catch (err) {
         return textResult(`Error reading file: ${err.message}`, true);
       }
@@ -582,12 +609,12 @@ export function registerFileTools(server) {
 
   server.tool(
     "search_files",
-    "Search for files by filename pattern or search text content inside a directory.",
+    "Search for files by filename pattern or search text content inside a directory (defaults to 30 results, 240 chars/line to stay token-lean).",
     {
       directory: z.string().describe("Root directory to search (supports ~ expansion)"),
       name_pattern: z.string().optional().describe("Case-insensitive filename glob (e.g. '*.ts', '*config*')"),
       content_query: z.string().optional().describe("Text or regex to search inside file contents"),
-      max_results: z.number().int().min(1).max(500).optional().default(100),
+      max_results: z.number().int().min(1).max(200).optional().default(DEFAULT_SEARCH_MAX_RESULTS),
     },
     READ_ONLY_ANNOTATIONS,
     async ({ directory, name_pattern, content_query, max_results }) => {
@@ -602,7 +629,7 @@ export function registerFileTools(server) {
         if (content_query) {
           const rgBin = findRipgrepBinary();
           if (rgBin) {
-            const rgArgs = ["--no-heading", "--line-number", "--color=never", "--max-count", "50"];
+            const rgArgs = ["--no-heading", "--line-number", "--color=never", "--max-count", "30"];
             if (name_pattern) rgArgs.push("--glob", name_pattern);
             rgArgs.push("--", content_query, fullDir);
             try {
@@ -611,9 +638,7 @@ export function registerFileTools(server) {
                 maxBuffer: 4 * 1024 * 1024,
               });
               const lines = stdout.trim().split("\n").filter(Boolean);
-              const shown = lines.slice(0, max_results);
-              const extra = lines.length > max_results ? `\n... (${lines.length - max_results} more matches)` : "";
-              return textResult(truncateText(shown.join("\n") + extra || "No matches found."));
+              return textResult(formatSearchOutput(lines, max_results));
             } catch (err) {
               if (err.code === 1) return textResult("No matches found.");
               // fall through to git grep / grep
@@ -630,9 +655,7 @@ export function registerFileTools(server) {
                 maxBuffer: 4 * 1024 * 1024,
               });
               const lines = stdout.trim().split("\n").filter(Boolean);
-              const shown = lines.slice(0, max_results);
-              const extra = lines.length > max_results ? `\n... (${lines.length - max_results} more matches)` : "";
-              return textResult(truncateText(shown.join("\n") + extra || "No matches found."));
+              return textResult(formatSearchOutput(lines, max_results));
             } catch (err) {
               if (err.code === 1) return textResult("No matches found.");
               // fall through to /usr/bin/grep
@@ -640,7 +663,8 @@ export function registerFileTools(server) {
           }
 
           if (process.platform === "win32") {
-            return textResult(truncateText(await nodeSearchFallback(fullDir, { name_pattern, content_query, max_results })));
+            const raw = await nodeSearchFallback(fullDir, { name_pattern, content_query, max_results });
+            return textResult(formatSearchOutput(raw.split("\n").filter(Boolean), max_results));
           }
           const args = [
             "-rnI",
@@ -660,15 +684,14 @@ export function registerFileTools(server) {
               maxBuffer: 4 * 1024 * 1024,
             });
             const lines = stdout.trim().split("\n").filter(Boolean);
-            const shown = lines.slice(0, max_results);
-            const extra = lines.length > max_results ? `\n... (${lines.length - max_results} more matches)` : "";
-            return textResult(truncateText(shown.join("\n") + extra || "No matches found."));
+            return textResult(formatSearchOutput(lines, max_results));
           } catch (err) {
             if (err.code === 1) {
               return textResult("No matches found.");
             }
             if (err.code === "ENOENT") {
-              return textResult(truncateText(await nodeSearchFallback(fullDir, { name_pattern, content_query, max_results })));
+              const raw = await nodeSearchFallback(fullDir, { name_pattern, content_query, max_results });
+              return textResult(formatSearchOutput(raw.split("\n").filter(Boolean), max_results));
             }
             throw err;
           }
@@ -884,13 +907,14 @@ export function registerFileTools(server) {
         .number()
         .int()
         .min(2000)
-        .max(200_000)
+        .max(100_000)
         .optional()
-        .default(100_000)
-        .describe("Max combined characters returned across all files (default 100000)"),
+        .default(DEFAULT_BATCH_READ_MAX_CHARS)
+        .describe("Max combined characters returned across all files (default 24000; pass start_line/end_line on large files)"),
     },
     READ_ONLY_ANNOTATIONS,
     async ({ files, max_total_chars }) => {
+      const perFileBudget = files.length > 1 ? Math.max(4000, Math.floor(max_total_chars / files.length) + 2000) : max_total_chars;
       const sections = [];
       for (const item of files) {
         try {
@@ -909,7 +933,13 @@ export function registerFileTools(server) {
 
           const slice = lines.slice(start - 1, end);
           const numbered = slice.map((line, i) => `${start + i}: ${line}`).join("\n");
-          sections.push(`=== File: ${fullPath} (lines ${start}-${end} of ${lines.length}) ===\n${numbered}`);
+          const body = `=== File: ${fullPath} (lines ${start}-${end} of ${lines.length}) ===\n${numbered}`;
+          const fileCap = (item.start_line || item.end_line) ? max_total_chars : perFileBudget;
+          sections.push(
+            body.length <= fileCap
+              ? body
+              : `${body.slice(0, fileCap)}\n...[truncated +${body.length - fileCap} chars; pass start_line/end_line for targeted lines]`,
+          );
         } catch (err) {
           sections.push(`=== File: ${item.path} ===\n[ERROR] ${err.message}`);
         }

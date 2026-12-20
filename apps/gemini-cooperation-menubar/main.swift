@@ -80,6 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     var lastNativeSendTimeBySession: [String: CFAbsoluteTime] = [:]
     var seenBusySinceSendBySession: Set<String> = []
     var lastSilentSettingsBootstrapTime: TimeInterval = 0
+    var lastPassiveMuseQuotaTime: TimeInterval = 0
     var cooperationToken: String = ""
 
     func isWithinPostSendAntiMergeGrace(_ sessionKey: String) -> Bool {

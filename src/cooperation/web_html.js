@@ -41,8 +41,8 @@ ${renderCooperationBody()}
 <script>
 ${CLIENT_CORE}
 ${CLIENT_SEND}
-${CLIENT_SETTINGS}
 ${CLIENT_PROVIDERS}
+${CLIENT_SETTINGS}
 </script>
 <script src="/cooperation/hud/hud.js"></script>
 <script src="/cooperation/hud/news.js"></script>

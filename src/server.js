@@ -68,8 +68,8 @@ export function getMcpServerName() {
   return getEffectiveServerName();
 }
 
-export function createMacMcpServer() {
-  const profile = getToolProfile();
+export function createMacMcpServer(profileOverride) {
+  const profile = profileOverride ? resolveToolProfile(profileOverride) : getToolProfile();
   const serverName = getMcpServerName();
   const server = new McpServer(
     {
@@ -79,9 +79,9 @@ export function createMacMcpServer() {
     {
       instructions: [
         `Efficiency rules for ${serverName} (minimize round-trips & token burn):`,
-        "1. Batch reads & searches: use `batch_read_files`, `search_files`, `find_symbol_refs`, or one compound `run_shell` instead of serial single-file `read_file` or repeated `grep`/`sed` calls.",
+        "1. Targeted reads only: for files >300 lines, call `file_outline` or `search_files` first, then `read_file` / `batch_read_files` with tight `start_line`/`end_line` ranges instead of dumping whole files.",
         "2. Batch edits: bundle all changes across one or more files into a SINGLE `edit_file({ edits: [...] })` or `apply_patch` call. Every write auto-snapshots for 1-click rollback.",
-        `3. Tool tiers (current: "${profile}"): call \`switch_tool_profile\` yourself when needed -- "coding" (20 core tools), "desktop" (21 GUI/terminal/browser tools), "all" (69 tools, adds agy/worktree/bg-shell/research).`,
+        `3. Tool tiers (current: "${profile}"): call \`switch_tool_profile\` only for the current session when needed -- "coding" (20 core tools), "desktop" (21 GUI/terminal/browser tools), "all" (69 tools). Stay in "coding" whenever possible.`,
         "4. Context & verification: decide autonomously when to call `get_repo_map`, `read_handoff`, `diagnose_changes`, or pass `verify_cmd` to write/shell tools; never ask the user to fill them manually.",
       ].join("\n"),
       capabilities: {
@@ -219,14 +219,15 @@ export function createMacMcpServer() {
   server.tool(
     "switch_tool_profile",
     [
-      "Switch visible MCP tools by task type (do not ask user):",
+      "Switch visible MCP tools for the current session (do not ask user):",
       '- "coding" (20 tools, default): lean file/search/edit/shell/git/handoff loop.',
       '- "desktop" (21 tools): apps/clipboard/screenshot/AppleScript/terminal/browser check.',
       '- "all" (69 tools): everything (adds agy tasks/worktree, background shell, research bridge, desktop).',
-      "Prefer the leanest tier to save context tokens.",
+      "Defaults to session-only (does not overwrite user .env) so future sessions stay lean in coding.",
     ].join("\n"),
     {
       profile: z.enum(["coding", "desktop", "all"]).describe("Target tier: coding | desktop | all"),
+      persist: z.boolean().optional().default(false).describe("Persist to user .env for future sessions (default false: session-only)"),
     },
     {
       readOnlyHint: true,
@@ -234,20 +235,21 @@ export function createMacMcpServer() {
       idempotentHint: true,
       openWorldHint: false,
     },
-    async ({ profile: requested }) => {
+    async ({ profile: requested, persist = false }) => {
       const previous = currentProfile;
-      if (requested === previous) {
-        return textResult(JSON.stringify({ ok: true, profile: requested, previous, changed: false, message: `Already in the "${requested}" tier.` }, null, 2));
+      if (requested === previous && !persist) {
+        return textResult(JSON.stringify({ ok: true, profile: requested, previous, changed: false, persisted: false, message: `Already in the "${requested}" tier.` }, null, 2));
       }
-      // Persist (HUD dropdown reflects this) + apply to this process so the
-      // next per-request HTTP server and any tools/list re-request agree.
-      let persisted = true;
-      try {
-        writeToolProfileToEnvFile(requested);
-      } catch {
-        persisted = false;
+      let persisted = false;
+      if (persist) {
+        try {
+          writeToolProfileToEnvFile(requested);
+          process.env.MAC_MCP_TOOL_PROFILE = requested;
+          persisted = true;
+        } catch {
+          persisted = false;
+        }
       }
-      process.env.MAC_MCP_TOOL_PROFILE = requested;
       applyToolProfile(requested);
       let notified = false;
       try {
@@ -258,10 +260,12 @@ export function createMacMcpServer() {
         ok: true,
         profile: requested,
         previous,
-        changed: true,
+        changed: requested !== previous,
         persisted,
         list_changed_notified: notified,
-        message: `Switched to the "${requested}" tier. If the new tools are not visible yet in this session, they will appear after the client refreshes the tool list (new session / reconnect MCP); the switch is saved either way.`,
+        message: persisted
+          ? `Switched to "${requested}" tier and saved to .env.`
+          : `Switched to "${requested}" tier for this session only (new sessions stay lean in default tier).`,
       }, null, 2));
     },
   );
@@ -337,12 +341,12 @@ const toolCatalogCache = new Map();
 /**
  * Return categorized list of all registered MCP tools for the current profile.
  */
-export function getMcpToolCatalog() {
-  const profile = getToolProfile();
+export function getMcpToolCatalog(requestedProfile) {
+  const profile = requestedProfile ? resolveToolProfile(requestedProfile) : getToolProfile();
   if (toolCatalogCache.has(profile)) {
     return toolCatalogCache.get(profile);
   }
-  const server = createMacMcpServer();
+  const server = createMacMcpServer(profile);
   const reg = server?._registeredTools || {};
   const toolMetaByName = new Map();
   for (const [name, info] of Object.entries(reg)) {

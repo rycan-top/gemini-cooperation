@@ -655,6 +655,8 @@ export const COOPERATION_STYLE = `  :root {
   }
   .tab-btn {
     position: relative;
+    display: inline-flex;
+    align-items: center;
     border: 0;
     background: transparent;
     color: var(--muted);
@@ -666,6 +668,7 @@ export const COOPERATION_STYLE = `  :root {
     font-family: inherit;
     font-variant-numeric: tabular-nums;
     letter-spacing: 0.06em;
+    line-height: 1.3;
     white-space: nowrap;
     flex-shrink: 0;
     transition: color 200ms ease;
@@ -692,6 +695,8 @@ export const COOPERATION_STYLE = `  :root {
   /* 次级「更多」导航：与一级 Tab 同款，当前页在次级时高亮 */
   .tab-more-btn {
     position: relative;
+    display: inline-flex;
+    align-items: center;
     border: 0;
     background: transparent;
     color: var(--muted);
@@ -703,7 +708,7 @@ export const COOPERATION_STYLE = `  :root {
     font-family: inherit;
     font-variant-numeric: tabular-nums;
     letter-spacing: 0.06em;
-    line-height: inherit;
+    line-height: 1.3;
     white-space: nowrap;
     flex-shrink: 0;
     transition: color 200ms ease;
@@ -728,7 +733,7 @@ export const COOPERATION_STYLE = `  :root {
   }
   .tab-more-btn.expanded:hover { color: var(--text); }
   .tab-more-btn.expanded.active::after { content: none; }
-  .nav-secondary-tabs { display: inline-flex; align-items: center; gap: inherit; }
+  .nav-secondary-tabs { display: inline-flex; align-items: flex-end; gap: inherit; }
   .nav-secondary-tabs[hidden] { display: none; }
   /* 设置弹窗两段：常用设置 / 高级与更新 */
   .settings-section-title {
@@ -762,7 +767,8 @@ export const COOPERATION_STYLE = `  :root {
     header { padding: 8px 12px 0; gap: 6px; }
     main { padding: 14px 14px 28px; }
     .brand { font-size: 14px; gap: 6px; }
-    .tab-btn { padding: 5px 6px 9px; font-size: var(--fs-xs); }
+    .tab-btn, .tab-more-btn { padding: 5px 6px 9px; font-size: var(--fs-xs); }
+    .tab-more-btn.expanded { padding: 5px 2px 9px; }
     .tab-sep { padding: 0 2px 9px; }
   }
   .toolbar {
@@ -1088,10 +1094,18 @@ export const COOPERATION_STYLE = `  :root {
   }
   .sess-marker.live { background: var(--ok); }
   .sess-marker.open { background: var(--accent); }
+  .queue-subtabs-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
   .queue-subtabs {
+    flex: 1;
+    min-width: 0;
     display: flex;
     gap: 4px;
-    margin-bottom: 10px;
     padding: 3px;
     border: 1px solid var(--border);
     border-radius: var(--r-lg);
@@ -1099,17 +1113,19 @@ export const COOPERATION_STYLE = `  :root {
   }
   .queue-subtab {
     flex: 1;
+    min-width: 0;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 6px;
-    padding: 6px 10px;
+    padding: 6px 12px;
     border: 0;
     border-radius: var(--r-md);
     background: transparent;
     color: var(--muted);
     font-size: var(--fs-sm);
     font-weight: 600;
+    white-space: nowrap;
     cursor: pointer;
     transition: background-color 160ms ease, color 160ms ease;
   }

@@ -273,6 +273,7 @@ extension AppDelegate {
         config.userContentController.add(self, name: "switchGeminiConversation")
         config.userContentController.add(self, name: "deleteGeminiConversation")
         config.userContentController.add(self, name: "syncGeminiAppQuota")
+        config.userContentController.add(self, name: "syncMuseAppQuota")
         config.userContentController.add(self, name: "openGeminiAccountSwitcher")
         config.userContentController.add(self, name: "notifyLowQuota")
         config.userContentController.add(self, name: "setReplyNotifyConfig")

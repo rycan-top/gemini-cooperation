@@ -135,17 +135,24 @@ assert.ok(!/<details[^>]*class="[^"]*mcp-fold[^"]*"[^>]*\bopen\b/.test(hudHtml),
     assert.equal(payload.profile, "desktop");
     assert.equal(payload.previous, "coding");
     assert.equal(payload.changed, true);
+    assert.equal(payload.persisted, false, "model self-switch defaults to session-only (does not overwrite .env)");
     assert.equal(enabledNames().length, 21);
     assert.ok(enabledNames().includes("take_screenshot"));
     assert.ok(!enabledNames().includes("edit_file"), "desktop tier has no coding tools");
-    assert.equal(process.env.MAC_MCP_TOOL_PROFILE, "desktop");
-    assert.equal(readCurrentToolProfile(swEnv), "desktop", "switch persists to .env for HUD display");
+    assert.equal(process.env.MAC_MCP_TOOL_PROFILE, "coding", "session-only switch does not mutate process default");
+    assert.equal(readCurrentToolProfile(swEnv), "coding", "session-only switch does not pollute .env");
+
+    // Explicit persist: true writes to .env when requested
+    const persistedRes = JSON.parse((await handler({ profile: "desktop", persist: true }, {})).content[0].text);
+    assert.equal(persistedRes.persisted, true);
+    assert.equal(readCurrentToolProfile(swEnv), "desktop", "explicit persist writes to .env");
 
     const again = JSON.parse((await handler({ profile: "desktop" }, {})).content[0].text);
     assert.equal(again.changed, false);
 
     const toAll = JSON.parse((await handler({ profile: "all" }, {})).content[0].text);
     assert.equal(toAll.changed, true);
+    assert.equal(toAll.persisted, false, "escalating to all stays session-only by default");
     assert.equal(enabledNames().length, 69);
   } finally {
     if (prevEnvFile === undefined) delete process.env.GEMINI_COOPERATION_ENV_FILE;

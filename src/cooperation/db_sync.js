@@ -381,11 +381,7 @@ export function getAllSettings() {
     onboarding_completed: map.onboarding_completed === "1",
     auto_check_updates: map.auto_check_updates !== "0",
     auto_hot_update: map.auto_hot_update !== "0",
-    // Queue automation (Phase 4): auto-write HANDOFF & silent Verify Gate default ON;
-    // auto-attaching RepoMap/HANDOFF into the user's prompt bubble defaults OFF because
-    // the model autonomously pulls get_repo_map / read_handoff via MCP on demand.
-    auto_repo_map: map.auto_repo_map === "1",
-    auto_handoff: map.auto_handoff === "1",
+    // Queue automation: auto-write HANDOFF & silent Verify Gate default ON.
     auto_write_handoff: map.auto_write_handoff !== "0",
     auto_verify_gate: map.auto_verify_gate !== "0",
     queue_automation_enabled: map.queue_automation_enabled !== "0",

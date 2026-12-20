@@ -481,91 +481,32 @@
     return target;
   }
 
-  function pruneDisabledAutoChips(settingsObj) {
-    if (!settingsObj) return;
-    const before = attachedChips.length;
-    attachedChips = attachedChips.filter((c) => {
-      if (!c.auto) return true;
-      if (settingsObj.auto_enabled === false) return false;
-      if (c.kind === "repo_map" && settingsObj.auto_repo_map === false) return false;
-      if (c.kind === "handoff" && settingsObj.auto_handoff === false) return false;
-      return true;
-    });
-    if (attachedChips.length !== before) renderAttachedChips();
-  }
-
-  function isAutoChipDismissed(sessionKey, isNewSession, kind) {
-    if (!kind) return false;
-    if (sessionKey && dismissedAutoChips.has(sessionKey + "::" + kind)) return true;
-    if (isNewSession && dismissedAutoChips.has("__new__::" + kind)) return true;
-    return false;
-  }
-
-  function dropStaleAutoChips(sessionKey, workspace) {
-    const before = attachedChips.length;
-    attachedChips = attachedChips.filter(
-      (c) => !c.auto || (c.auto_session_key === sessionKey && (!workspace || c.auto_workspace === workspace)),
-    );
-    if (attachedChips.length !== before) renderAttachedChips();
-  }
-
-  async function prepareQueueAutomation({ workspaceChanged = false, includeText = false, forceHandoff = false } = {}) {
+  async function prepareQueueAutomation({ includeText = false } = {}) {
+    if (!includeText) return;
     const target = autoTargetInfo();
     const sessionKey = String(target.session_key || "").trim();
-    // Unknown current session: wait until the native bridge identifies it
-    // instead of recording against a placeholder and re-attaching later.
     if (!sessionKey || sessionKey === "sess_default") return;
+    const text = document.getElementById("queueInput")?.value || "";
+    if (!text.trim()) {
+      autoVerifyValue = "";
+      return;
+    }
     const seq = ++autoPrepareSeq;
-    const text = includeText ? (document.getElementById("queueInput")?.value || "") : "";
     let data;
     try {
       data = await api("/api/cooperation/queue/automation/prepare", {
         method: "POST",
         body: JSON.stringify({
           session_key: sessionKey,
-          is_new_session: Boolean(target.is_new_session),
-          workspace_changed: Boolean(workspaceChanged),
-          force_handoff: Boolean(forceHandoff),
-          auto_chips_attached: attachedChips.filter((c) => c.auto).map((c) => c.kind),
           text,
         }),
       });
     } catch {
-      return; // automation is best-effort; manual controls still work
-    }
-    if (seq !== autoPrepareSeq) return;
-    // Target may have changed while the request was in flight.
-    if (autoTargetInfo().session_key !== sessionKey) return;
-    if (data.withdraw_auto_chips) {
-      // Short confirmation / chat draft: auto context must not inject.
-      attachedChips = attachedChips.filter((c) => !c.auto);
-      renderAttachedChips();
-      if (includeText) applyAutoVerifySuggestion(data);
       return;
     }
-    if (data.settings) pruneDisabledAutoChips(data.settings);
-    dropStaleAutoChips(sessionKey, data.workspace || "");
-    const addedChips = [];
-    for (const chip of data.chips || []) {
-      if (!forceHandoff && isAutoChipDismissed(sessionKey, Boolean(target.is_new_session), chip.kind)) continue;
-      if (attachedChips.some((c) => c.kind === chip.kind)) continue;
-      addAttachedChip({
-        kind: chip.kind,
-        label: chip.label,
-        text: chip.text,
-        auto: true,
-        auto_session_key: sessionKey,
-        auto_is_new_session: Boolean(target.is_new_session),
-        auto_workspace: data.workspace || "",
-      });
-      addedChips.push(chip);
-    }
-    if (addedChips.length) {
-      toast("已自动附带 " + addedChips.map((c) => c.label).join("、") + "（发送前可移除）");
-    }
-    // Only text-bearing prepares may fill/withdraw the Verify command;
-    // session/workspace triggers must not clear an existing auto fill.
-    if (includeText) applyAutoVerifySuggestion(data);
+    if (seq !== autoPrepareSeq) return;
+    if (autoTargetInfo().session_key !== sessionKey) return;
+    applyAutoVerifySuggestion(data);
   }
 
   function scheduleQueueAutomation(opts = {}) {
@@ -1230,23 +1171,44 @@
     renderDrawerBody();
   }
 
+  function normalizeHudMcpCaller(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return "";
+    const low = s.toLowerCase();
+    if (low.includes("本地测试") || low.includes("local-test")) return "";
+    if (low === "muse" || low.startsWith("muse.") || low.startsWith("muse ")) return "Muse";
+    if (low === "gemini" || low === "google" || low.startsWith("gemini") || low.startsWith("google ")) return "Gemini";
+    return "";
+  }
+
   function renderDrawerBody() {
     const toolsPane = document.getElementById("hudDrawerTools");
     if (!toolsPane) return;
-    if (!recentToolEvents.length) {
+    // MCP execution feed shows only real MCP callers (Gemini / Muse), no 3rd local/test category.
+    const visibleEvents = recentToolEvents.filter((e) => Boolean(normalizeHudMcpCaller(e.caller)));
+    const countEl = document.getElementById("mcpToolsCountMeta");
+    if (countEl) {
+      countEl.textContent = "近 5 分钟 · " + visibleEvents.length + " 条";
+    }
+    if (!visibleEvents.length) {
       toolsPane.innerHTML = '<div class="card-meta" style="padding:8px 4px;">近 5 分钟内暂无 MCP 工具调用记录</div>';
     } else {
-      toolsPane.innerHTML = recentToolEvents
+      toolsPane.innerHTML = visibleEvents
         .map((e) => {
           const stIcon = e.status === "running" ? "⏳" : e.status === "error" ? "✗" : "✓";
+          const caller = normalizeHudMcpCaller(e.caller);
           const dur = e.elapsed_ms != null ? (e.elapsed_ms / 1000).toFixed(1) + "s" : "";
+          const sizeLabel = typeof e.response_chars === "number" && e.response_chars > 0
+            ? (e.response_chars >= 1000 ? (e.response_chars / 1000).toFixed(1) + "k字" : e.response_chars + "字")
+            : "";
           const tsLabel = e.ts ? new Date(e.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "";
-          const rightMeta = [e.caller ? "来源 " + (e.caller === "本地" ? "本机界面" : e.caller) : "", dur, tsLabel].filter(Boolean).join(" · ");
+          const rightMeta = [sizeLabel, dur, tsLabel].filter(Boolean).join(" · ");
           return (
             '<div class="tool-feed-row">' +
-            '<div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' +
+            '<div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:flex;align-items:center;gap:6px;">' +
+            '<span class="tag-quiet" style="flex-shrink:0;">' + esc(caller) + "</span>" +
             "<strong>" + stIcon + " " + esc(e.tool) + "</strong> " +
-            '<span class="card-meta">' + esc(e.hint || e.error || "") + "</span>" +
+            '<span class="card-meta" style="overflow:hidden;text-overflow:ellipsis;">' + esc(e.hint || e.error || "") + "</span>" +
             "</div>" +
             '<span class="card-meta" style="flex-shrink:0;font-variant-numeric:tabular-nums;">' + esc(rightMeta) + "</span>" +
             "</div>"
@@ -1492,7 +1454,6 @@
       scheduleQueueAutomation({ includeText: Boolean(document.getElementById("queueInput")?.value.trim()) });
     },
     onQueueAutomationSettingsChanged() {
-      pruneDisabledAutoChips(window.__QUEUE_AUTOMATION_SETTINGS__);
       scheduleQueueAutomation({ includeText: Boolean(document.getElementById("queueInput")?.value.trim()) });
     },
     getAutoVerifyCommand() {

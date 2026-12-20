@@ -234,47 +234,22 @@ async function reqJson(method, pathname, body = undefined) {
 }
 
 try {
-  // Settings defaults: auto RepoMap & HANDOFF prompt chips default OFF (model pulls via MCP on demand);
-  // silent Verify Gate defaults ON.
+  // Settings defaults: silent Verify Gate & auto-write HANDOFF default ON;
+  // auto RepoMap/HANDOFF prompt chip injection has been removed.
   let r = await reqJson("GET", "/api/cooperation/settings");
-  assert.equal(r.data.auto_repo_map, false, "auto RepoMap chip defaults off");
-  assert.equal(r.data.auto_handoff, false, "auto HANDOFF chip defaults off");
   assert.equal(r.data.auto_verify_gate, true, "auto Verify Gate defaults on");
+  assert.equal(r.data.auto_write_handoff, true, "auto write HANDOFF defaults on");
 
-  // Default state: no auto chips injected into user Q&A, while Verify Gate still infers silently
-  r = await reqJson("POST", "/api/cooperation/queue/automation/prepare", {
-    session_key: "sess_auto_default", is_new_session: true,
-    text: "帮我实现队列自动化功能",
-  });
-  assert.equal(r.status, 200);
-  assert.deepEqual(r.data.chips, [], "default settings do not inject auto chips into Q&A");
-  assert.equal(r.data.verify.cmd, "npm run test:core", "PLAN.md command still inferred by default");
-
-  // Opt-in auto chips: enable both to verify full chip-attachment lifecycle
-  await reqJson("POST", "/api/cooperation/settings", {
-    auto_repo_map: true, auto_handoff: true,
-  });
-
-  // New session first prepare: both chips + verify for coding task
+  // Coding task: no auto chips injected into user Q&A, while Verify Gate infers silently
   r = await reqJson("POST", "/api/cooperation/queue/automation/prepare", {
     session_key: "sess_auto_1", is_new_session: true,
     text: "帮我实现队列自动化功能",
   });
   assert.equal(r.status, 200);
-  assert.deepEqual(r.data.chips.map((c) => c.kind).sort(), ["handoff", "repo_map"]);
-  assert.ok(r.data.chips.every((c) => c.auto === true), "chips marked auto (visible/removable in UI)");
-  assert.ok(r.data.chips.find((c) => c.kind === "repo_map").text.includes("app.js"));
-  assert.ok(r.data.chips.find((c) => c.kind === "handoff").text.includes("ship automation"));
+  assert.deepEqual(r.data.chips, [], "no auto chips injected into Q&A");
   assert.equal(r.data.coding_task, true);
   assert.equal(r.data.verify.cmd, "npm run test:core", "PLAN.md command inferred");
   assert.equal(r.data.verify.max_retries, 3, "self-heal cap defaults to 3");
-
-  // Same session again: no repeat chips
-  r = await reqJson("POST", "/api/cooperation/queue/automation/prepare", {
-    session_key: "sess_auto_1", is_new_session: false, text: "继续改代码，修复报错",
-  });
-  assert.deepEqual(r.data.chips, [], "same session: chips not repeated");
-  assert.equal(r.data.reasons.repo_map, "already_attached");
 
   // Chat task: no verify binding
   r = await reqJson("POST", "/api/cooperation/queue/automation/prepare", {
@@ -283,38 +258,15 @@ try {
   assert.equal(r.data.coding_task, false);
   assert.equal(r.data.verify, null, "chat is never bound to Verify Gate");
 
-  // HEAD moves -> RepoMap re-attaches, HANDOFF does not
-  fs.writeFileSync(path.join(repoDir, "src", "extra.js"), "export const x = 2;\n");
-  execFileSync("git", ["-C", repoDir, "add", "-A"]);
-  execFileSync("git", ["-C", repoDir, "commit", "-q", "-m", "extra"]);
-  r = await reqJson("POST", "/api/cooperation/queue/automation/prepare", {
-    session_key: "sess_auto_1", text: "",
-  });
-  assert.deepEqual(r.data.chips.map((c) => c.kind), ["repo_map"], "HEAD change re-attaches RepoMap only");
-  assert.equal(r.data.reasons.repo_map, "head_changed");
-
-  // Workspace switch -> RepoMap again; repo2 has no HANDOFF
-  await setActiveWorkspaceDirect(repo2Dir);
-  r = await reqJson("POST", "/api/cooperation/queue/automation/prepare", {
-    session_key: "sess_auto_1", workspace_changed: true, text: "",
-  });
-  assert.deepEqual(r.data.chips.map((c) => c.kind), ["repo_map"]);
-  assert.equal(r.data.reasons.handoff, "no_handoff");
-  await setActiveWorkspaceDirect(repoDir);
-
-  // Toggles off -> no chips, no verify
-  r = await reqJson("POST", "/api/cooperation/settings", {
-    auto_repo_map: false, auto_handoff: false, auto_verify_gate: false,
-  });
-  assert.equal(r.data.settings.auto_repo_map, false);
+  // Verify toggle off -> no verify
+  r = await reqJson("POST", "/api/cooperation/settings", { auto_verify_gate: false });
+  assert.equal(r.data.settings.auto_verify_gate, false);
   r = await reqJson("POST", "/api/cooperation/queue/automation/prepare", {
     session_key: "sess_auto_2", is_new_session: true, text: "帮我实现新功能并修复 bug",
   });
-  assert.deepEqual(r.data.chips, [], "toggles off: no auto chips");
-  assert.equal(r.data.verify, null, "toggles off: no auto verify");
-  await reqJson("POST", "/api/cooperation/settings", {
-    auto_repo_map: true, auto_handoff: true, auto_verify_gate: true,
-  });
+  assert.deepEqual(r.data.chips, []);
+  assert.equal(r.data.verify, null, "toggle off: no auto verify");
+  await reqJson("POST", "/api/cooperation/settings", { auto_verify_gate: true });
 
   // Sent queue item carrying a gate (new-chat direct send path):
   // created already-sent, verify pending, never dispatched again.
@@ -330,31 +282,6 @@ try {
   assert.equal(r.data.item.verify_cmd, "npm run test:core", "verify cmd editable on queue item");
   r = await reqJson("PATCH", `/api/cooperation/queue/${r.data.item.id}`, { verify_cmd: "", verify_status: "" });
   assert.equal(r.data.item.verify_cmd, "", "verify cmd deletable on queue item");
-
-
-  // Short confirmation / chat withdraws unsent auto chips
-  r = await reqJson("POST", "/api/cooperation/queue/automation/prepare", {
-    session_key: "sess_auto_1", text: "好的", auto_chips_attached: ["repo_map", "handoff"],
-  });
-  assert.equal(r.data.withdraw_auto_chips, true, "short confirmation withdraws auto chips");
-  assert.deepEqual(r.data.chips, []);
-  r = await reqJson("POST", "/api/cooperation/queue/automation/prepare", {
-    session_key: "sess_auto_1", text: "你好", auto_chips_attached: [],
-  });
-  assert.equal(r.data.withdraw_auto_chips, true, "chat withdraws auto chips");
-
-  // Stale HANDOFF downgrades to lightweight pointer
-  const handoffPath = path.join(repoDir, "HANDOFF.md");
-  const oldTime = new Date(Date.now() - 100 * 3600e3);
-  fs.utimesSync(handoffPath, oldTime, oldTime);
-  r = await reqJson("POST", "/api/cooperation/queue/automation/prepare", {
-    session_key: "sess_auto_stale", is_new_session: true, text: "帮我实现功能",
-  });
-  const staleChip = r.data.chips.find((c) => c.kind === "handoff");
-  assert.ok(staleChip && staleChip.label.includes("提示"), "stale HANDOFF is a lightweight hint");
-  assert.ok(!staleChip.text.includes("ship automation"), "stale HANDOFF summary not injected");
-  const nowTime = new Date();
-  fs.utimesSync(handoffPath, nowTime, nowTime);
 
   // Global self-heal cap + master switch
   r = await reqJson("POST", "/api/cooperation/settings", { verify_max_retries: 2 });

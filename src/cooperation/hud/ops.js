@@ -464,13 +464,24 @@
     const m = computeMcpStatusModel();
     const plainEl = document.getElementById("mcpPlainStatus");
     if (plainEl) {
+      const connected = m.panelOk && m.local.ok === true;
       plainEl.textContent = !m.panelOk
         ? "○ 未连接（面板重连中）"
-        : m.local.ok === true
+        : connected
           ? "● 已连接，AI 可操作本机"
           : m.local.ok === false
             ? "○ 未连接，AI 还不能操作本机（点下方启动）"
             : "○ 检测中…";
+      plainEl.style.color = connected ? "var(--ok, #1f7a53)" : "var(--muted)";
+    }
+    const tunnelSummaryEl = document.getElementById("mcpTunnelSummaryMeta");
+    if (tunnelSummaryEl) {
+      tunnelSummaryEl.textContent = m.tunnel.state === "off"
+        ? "未开启"
+        : (m.tunnel.state === "connected"
+            ? (m.tunnel.providerLabel + " · 已连通")
+            : (m.tunnel.providerLabel + " · " + (m.tunnel.state === "connecting" ? "连接中" : (m.tunnel.state === "unknown" || m.tunnel.state === "checking" ? "检测中" : "未连通"))));
+      tunnelSummaryEl.style.color = m.tunnel.state === "connected" ? "var(--ok, #1f7a53)" : "";
     }
 
     if (!m.panelOk) {
@@ -569,6 +580,13 @@
       ? new Date(pinState.unlocked_until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
       : "";
     const ttl = Number(pinState.ttl_minutes || 30);
+    const pinSummaryEl = document.getElementById("mcpPinSummaryMeta");
+    if (pinSummaryEl) {
+      pinSummaryEl.textContent = !enabled
+        ? "未开启"
+        : (unlocked ? ("临时放行至 " + unlockTime) : "已启用 · 首次写入需 PIN");
+      pinSummaryEl.style.color = enabled ? "var(--ok, #1f7a53)" : "";
+    }
 
     root.innerHTML =
       '<div class="ops-inline-row">' +
@@ -1010,12 +1028,17 @@
     });
   }
 
-  async function refreshToolCatalog() {
+  async function refreshToolCatalog(profileOverride = "") {
     try {
-      toolCatalogState = await api("/api/cooperation/tools/catalog");
+      const qs = profileOverride ? ("?profile=" + encodeURIComponent(profileOverride)) : "";
+      toolCatalogState = await api("/api/cooperation/tools/catalog" + qs);
       renderToolCatalog();
     } catch {}
   }
+
+  window.addEventListener("cooperation:tool-profile-changed", (e) => {
+    refreshToolCatalog(e?.detail?.profile || "");
+  });
 
   // ===== 6. IN-APP AUDIT MODAL (NO EXTERNAL LINK JUMP) =====
   function renderAuditModalControl() {
@@ -1054,22 +1077,35 @@
       const all = Array.isArray(auditModalData.audit?.entries) ? auditModalData.audit.entries : [];
       const rows = all.filter((e) => !q || JSON.stringify(e).toLowerCase().includes(q));
       if (pathEl) pathEl.textContent = "日志文件：" + (auditModalData.audit?.path || "(disabled)");
-      if (countPill) countPill.textContent = "审计 " + rows.length + " 条";
-      if (!rows.length) {
+      const normalizeAuditCaller = (raw) => {
+        const s = String(raw || "").trim();
+        const low = s.toLowerCase();
+        if (!s || low.includes("本地测试") || low.includes("local-test")) return "";
+        if (low === "muse" || low.startsWith("muse.") || low.startsWith("muse ")) return "Muse";
+        if (low === "gemini" || low === "google" || low.startsWith("gemini") || low.startsWith("google ")) return "Gemini";
+        return "";
+      };
+      const mcpRows = rows.filter((e) => Boolean(normalizeAuditCaller(e.caller)));
+      if (countPill) countPill.textContent = "审计 " + mcpRows.length + " 条";
+      if (!mcpRows.length) {
         contentEl.innerHTML = '<div class="empty">暂无匹配的审计记录</div>';
         return;
       }
       contentEl.innerHTML =
-        '<table class="audit-table"><thead><tr><th>时间</th><th>来源</th><th>工具</th><th>状态</th><th>耗时</th><th>参数摘要</th></tr></thead><tbody>' +
-        rows.map((e) => (
-          '<tr>' +
+        '<table class="audit-table"><thead><tr><th>时间</th><th>调用方</th><th>工具</th><th>状态</th><th>返回体积</th><th>耗时</th><th>参数摘要</th></tr></thead><tbody>' +
+        mcpRows.map((e) => {
+          const rc = typeof e.response_chars === "number" ? e.response_chars : null;
+          const rcText = rc === null ? "-" : (rc >= 1000 ? (rc / 1000).toFixed(1) + "k 字" : rc + " 字");
+          const rcStyle = rc !== null && rc >= 15000 ? ' style="color:var(--warn,#b56700);font-weight:600;"' : "";
+          return '<tr>' +
             '<td class="audit-td-time">' + esc(e.timestamp ? new Date(e.timestamp).toLocaleString('zh-CN',{hour12:false}) : '') + '</td>' +
-            '<td>' + esc(e.caller === '本地' ? '本机界面' : (e.caller || '本机界面')) + '</td>' + '<td><code>' + esc(e.tool) + '</code></td>' +
+            '<td><span class="tag-quiet">' + esc(normalizeAuditCaller(e.caller)) + '</span></td>' + '<td><code>' + esc(e.tool) + '</code></td>' +
             '<td><span class="news-badge ' + (e.ok ? "ok" : "bad") + '">' + (e.ok ? "OK" : "ERR") + '</span></td>' +
+            '<td class="audit-td-num"' + rcStyle + '>' + esc(rcText) + '</td>' +
             '<td class="audit-td-num">' + esc(e.durationMs ?? "-") + ' ms</td>' +
             '<td class="audit-td-args"><code>' + esc(JSON.stringify(e.args || {})) + (e.error ? (" | ERR: " + esc(e.error)) : "") + '</code></td>' +
-          '</tr>'
-        )).join("") +
+          '</tr>';
+        }).join("") +
         '</tbody></table>';
     } else if (auditModalTab === "snapshots") {
       const all = Array.isArray(auditModalData.snapshots?.snapshots) ? auditModalData.snapshots.snapshots : [];
@@ -1349,16 +1385,6 @@
   }
 
   // 静态分组布局，不再提供拖拽排序（去掉六点手柄）
-  // MCP guide banner: remember collapsed state so it stops taking space once connected.
-  const mcpGuideBanner = document.getElementById("mcpGuideBanner");
-  if (mcpGuideBanner) {
-    try {
-      mcpGuideBanner.open = localStorage.getItem("cooperation_mcp_guide_collapsed") !== "1";
-      mcpGuideBanner.addEventListener("toggle", () => {
-        try { localStorage.setItem("cooperation_mcp_guide_collapsed", mcpGuideBanner.open ? "0" : "1"); } catch {}
-      });
-    } catch {}
-  }
 
   // Initial lightweight checks
   setTimeout(() => {
