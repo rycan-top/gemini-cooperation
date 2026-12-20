@@ -45,6 +45,7 @@ export function renderCooperationBody() {
 <main>
   <!-- TAB 0 (DEFAULT): QUOTA & GOOGLE AI PRO ENTITLEMENTS -->
   <section id="view-quota" class="view active">
+    <div id="providersRoot"></div>
     <div id="quotaDashboardRoot" class="quota-dashboard">
       <div class="empty">正在读取本机实时额度与 Pro 权益…</div>
     </div>

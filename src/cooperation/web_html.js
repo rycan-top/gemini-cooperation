@@ -6,6 +6,7 @@ import { renderCooperationBody } from "./web_html_body.js";
 import { CLIENT_SCRIPT_PART as CLIENT_CORE } from "./web_client_core.js";
 import { CLIENT_SCRIPT_PART as CLIENT_SEND } from "./web_client_send.js";
 import { CLIENT_SCRIPT_PART as CLIENT_SETTINGS } from "./web_client_settings.js";
+import { CLIENT_SCRIPT_PART as CLIENT_PROVIDERS } from "./web_client_providers.js";
 
 export function renderCooperationHtml(token) {
   return `<!DOCTYPE html>
@@ -41,6 +42,7 @@ ${renderCooperationBody()}
 ${CLIENT_CORE}
 ${CLIENT_SEND}
 ${CLIENT_SETTINGS}
+${CLIENT_PROVIDERS}
 </script>
 <script src="/cooperation/hud/hud.js"></script>
 <script src="/cooperation/hud/news.js"></script>
