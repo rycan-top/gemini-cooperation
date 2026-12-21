@@ -421,6 +421,8 @@ extension AppDelegate {
         let checkBusyAfterSwitch = body["checkBusyAfterSwitch"] as? Bool ?? true
         let requestedSilent = body["silentBackground"] as? Bool ?? false
         let allowMediaAutoActivate = body["allowMediaAutoActivate"] as? Bool ?? false
+        let clientIdleSeconds = (body["clientIdleSeconds"] as? Double) ?? 999.0
+        let clientComposing = (body["clientComposing"] as? Bool) ?? false
         let previousFrontmostApp = NSWorkspace.shared.frontmostApplication
         let cooperationWasKey = (self.panel?.isKeyWindow == true) || NSApp.isActive
         let geminiReallyFrontmost = (previousFrontmostApp?.bundleIdentifier == "com.google.GeminiMacOS") && !cooperationWasKey
@@ -448,14 +450,16 @@ extension AppDelegate {
         //   activateGeminiApp(), even when Cooperation's .accessory FloatingPanel sits over Gemini.app.
         // - For images/@mention: when allowMediaAutoActivate is enabled, briefly activate Gemini to deliver
         //   the image/@mention and immediately restore the user's previous app/panel on completion, UNLESS
-        //   the user is actively typing/mousing in another app (idle < 2.5s), in which case we wait cleanly.
-        let mediaNeedsIdleGate = requestedSilent && (hasImages || !leadingMention.isEmpty) && allowMediaAutoActivate && !geminiReallyFrontmost && !cooperationWasKey
-        let userIdleSeconds = mediaNeedsIdleGate ? currentUserInputIdleSeconds() : 999.0
-        let blockedByUserTyping = mediaNeedsIdleGate && userIdleSeconds < 2.5
+        //   the user is actively typing/mousing anywhere (including inside Cooperation's own panel, idle < 2.5s),
+        //   in which case we wait cleanly without stealing focus mid-keystroke.
+        let mediaNeedsIdleGate = requestedSilent && (hasImages || !leadingMention.isEmpty) && allowMediaAutoActivate && (!geminiReallyFrontmost || clientIdleSeconds < 2.5 || clientComposing)
+        let userIdleSeconds = mediaNeedsIdleGate ? min(currentUserInputIdleSeconds(), clientIdleSeconds) : 999.0
+        let blockedByUserTyping = mediaNeedsIdleGate && (clientComposing || userIdleSeconds < 2.5)
 
         let silentBackground = requestedSilent && (
             (!hasImages && leadingMention.isEmpty) ||
-            (!geminiReallyFrontmost && (!allowMediaAutoActivate || blockedByUserTyping))
+            blockedByUserTyping ||
+            (!geminiReallyFrontmost && !allowMediaAutoActivate)
         )
 
         if !hasImages && !hasText {

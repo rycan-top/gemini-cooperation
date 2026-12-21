@@ -960,6 +960,23 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     });
   }
 
+  // Track local keyboard/IME/pointer activity inside Cooperation's own panel so
+  // held-key repeats (e.g. "111111111") and Chinese IME composition — which macOS
+  // CGEventSource.secondsSinceLastEventType(.keyDown) does not refresh — still
+  // block foreground-stealing media dispatches until 2.5s of true inactivity.
+  let lastLocalUserInputAt = 0;
+  let localUserComposing = false;
+  const markLocalUserInput = () => { lastLocalUserInputAt = Date.now(); };
+  window.addEventListener("keydown", markLocalUserInput, true);
+  window.addEventListener("keyup", markLocalUserInput, true);
+  window.addEventListener("input", markLocalUserInput, true);
+  window.addEventListener("pointerdown", markLocalUserInput, true);
+  window.addEventListener("wheel", markLocalUserInput, { capture: true, passive: true });
+  window.addEventListener("compositionstart", () => { localUserComposing = true; markLocalUserInput(); }, true);
+  window.addEventListener("compositionupdate", () => { localUserComposing = true; markLocalUserInput(); }, true);
+  window.addEventListener("compositionend", () => { localUserComposing = false; markLocalUserInput(); }, true);
+  const getLocalUserIdleSeconds = () => (lastLocalUserInputAt ? (Date.now() - lastLocalUserInputAt) / 1000 : 999);
+
   function callNativeSwitchConversation({ targetSessionKey = "", targetSessionTitle = "", targetConvId = "", createNewChat = false, silentBackground = false, verifyAfterSwitch = false } = {}) {
     if (!window.webkit?.messageHandlers?.switchGeminiConversation) {
       return Promise.resolve({ switched: false, reason: "no_native_bridge" });
@@ -2541,15 +2558,21 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           if (now - st.crossIdleSince < 400) continue;
         }
         // Images / @mention need a brief foreground paste into Gemini.app:
-        // - If Gemini is frontmost OR user is in Cooperation panel -> flash-send immediately.
-        // - If user is actively typing/mousing in another app (idle < 2.5s) -> wait quietly
-        //   without claiming/stealing focus; as soon as they pause 2.5s, flash-send & restore.
+        // - If user is typing/holding a key/using IME in Cooperation panel (localIdleSec < 2.5 or composing),
+        //   OR active in another app (!geminiFrontmost && userIdleSeconds < 2.5) -> wait quietly without
+        //   stealing focus; once idle >= 2.5s, flash-send & restore the previous app/panel.
         const needsForegroundMedia = Boolean(target.has_image || detectLeadingMention(target.content || ""));
-        const mediaWaitingUserIdle = hasNativeBridge && needsForegroundMedia && !busy.geminiFrontmost && !busy.cooperationKey && busy.userIdleSeconds < 2.5;
+        const localIdleSec = getLocalUserIdleSeconds();
+        const effectiveIdleSec = Math.min(busy.userIdleSeconds, localIdleSec);
+        const mediaWaitingUserIdle = hasNativeBridge && needsForegroundMedia && (
+          localUserComposing ||
+          localIdleSec < 2.5 ||
+          (!busy.geminiFrontmost && effectiveIdleSec < 2.5)
+        );
         if (mediaWaitingUserIdle) {
           st.consecutiveIdle = 0;
           st.crossIdleSince = 0;
-          st.nextCheckAt = now + 1200;
+          st.nextCheckAt = now + 800;
           const idleHint = "检测到键鼠操作，停手 2.5 秒后自动闪切发图并切回；点「立即发」可现在发";
           if (st.waitReason !== idleHint) {
             st.waitReason = idleHint;
@@ -2567,6 +2590,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           checkBusyAfterSwitch: true,
           silentBackground: true,
           allowMediaAutoActivate: needsForegroundMedia,
+          clientIdleSeconds: localIdleSec,
+          clientComposing: localUserComposing,
         });
         // After a cross-session attempt, return Gemini.app to the session the
         // user was viewing (A) and VERIFY the switch back succeeded so we never trap them in B.
@@ -2750,6 +2775,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         createNewChat: Boolean(opts.createNewChat),
         silentBackground: Boolean(opts.silentBackground),
         allowMediaAutoActivate: Boolean(opts.allowMediaAutoActivate),
+        clientIdleSeconds: typeof opts.clientIdleSeconds === "number" ? opts.clientIdleSeconds : 999,
+        clientComposing: Boolean(opts.clientComposing),
       };
       if (imgs.length) {
         msg.imagesBase64 = imgs;
@@ -2815,6 +2842,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         checkBusyAfterSwitch: payload.checkBusyAfterSwitch !== false,
         silentBackground: Boolean(payload.silentBackground),
         allowMediaAutoActivate: Boolean(payload.allowMediaAutoActivate),
+        clientIdleSeconds: typeof payload.clientIdleSeconds === "number" ? payload.clientIdleSeconds : 999,
+        clientComposing: Boolean(payload.clientComposing),
         onLateResult: (item && item.id && claimToken) ? async (lateRes) => {
           if (lateRes && lateRes.pasted) {
             try {
