@@ -583,12 +583,21 @@ if [[ "${DO_DMG}" -eq 1 ]]; then
   ln -s /Applications "${DMG_STAGE}/Applications"
   rm -f "${DMG_PATH}"
   echo "→ 正在生成 macOS .dmg 安装镜像（${VARIANT_TAG}，ULMO/LZMA 高压缩）..."
-  /usr/bin/hdiutil create \
-    -volname "Gemini Cooperation" \
-    -srcfolder "${DMG_STAGE}" \
-    -ov \
-    -format ULMO \
-    "${DMG_PATH}" >/dev/null
+  # hdiutil occasionally fails with Resource busy on CI; retry.
+  DMG_OK=0
+  for attempt in 1 2 3 4 5; do
+    if /usr/bin/hdiutil create  \
+      -volname "Gemini Cooperation" \
+      -srcfolder "${DMG_STAGE}" \
+      -ov \
+      -format ULMO \
+      "${DMG_PATH}"  >/dev/null; then
+      DMG_OK=1; break
+    fi
+    echo "hdiutil create failed (attempt ${attempt}/5), retrying in 10s..."
+    rm -f "${DMG_PATH}"; sleep 10
+  done
+  if [[ "${DMG_OK}" -ne 1 ]]; then echo "hdiutil create failed after 5 attempts" >&2; exit 1; fi
   rm -rf "${DMG_STAGE}"
 
   if [[ "${IS_DEV_ID}" -eq 1 ]]; then
