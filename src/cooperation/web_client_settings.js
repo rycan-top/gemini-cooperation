@@ -497,6 +497,80 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       fn(payload || { ok: false, error: "无响应" });
     }
   };
+  let availableUpdateState = null;
+  let lastUnifiedUpdateCheckAt = 0;
+  let unifiedUpdateInFlight = false;
+  const HOME_UPDATE_DISMISS_KEY = "gc_dismissed_update_sig_v1";
+
+  function getUpdateSig(avail) {
+    if (!avail) return "";
+    return [avail.kind || "", avail.version || "", avail.build || ""].join("@");
+  }
+
+  function updateAvailableIndicators(avail) {
+    availableUpdateState = avail || null;
+    const hasAvail = Boolean(avail && (avail.kind === "shell" || avail.kind === "hot"));
+    const gearDot = document.getElementById("gearUpdateDot");
+    const settingsDot = document.getElementById("settingsUpdateDot");
+    const checkBtn = document.getElementById("btnCheckAppUpdates");
+    const homeBanner = document.getElementById("homeUpdateBanner");
+    const homeText = document.getElementById("homeUpdateBannerText");
+    const homeBtn = document.getElementById("btnHomeApplyUpdate");
+
+    if (gearDot) gearDot.style.display = hasAvail ? "inline-block" : "none";
+    if (settingsDot) settingsDot.style.display = hasAvail ? "inline-block" : "none";
+
+    if (checkBtn && !checkBtn.disabled) {
+      const cleanVer = String(avail?.version || "").replace(/^v/, "");
+      checkBtn.textContent = hasAvail
+        ? (cleanVer ? ("立即更新 v" + cleanVer) : "立即更新")
+        : "检查更新";
+      checkBtn.classList.toggle("primary", hasAvail);
+    }
+
+    if (homeBanner) {
+      let dismissed = false;
+      if (hasAvail) {
+        try {
+          dismissed = sessionStorage.getItem(HOME_UPDATE_DISMISS_KEY) === getUpdateSig(avail);
+        } catch {}
+      }
+      if (hasAvail && !dismissed) {
+        const cleanVer = String(avail.version || "").replace(/^v/, "");
+        if (homeText) {
+          homeText.textContent = avail.kind === "hot"
+            ? ("发现小更新" + (cleanVer ? (" v" + cleanVer) : "") + "，点击即可无感更新")
+            : ("发现新版本" + (cleanVer ? (" v" + cleanVer) : "") + "，点击即可自动更新");
+        }
+        if (homeBtn && !homeBtn.disabled) {
+          homeBtn.textContent = "立即更新";
+        }
+        homeBanner.style.display = "flex";
+      } else {
+        homeBanner.style.display = "none";
+      }
+    }
+  }
+
+  function setUpdateButtonsBusy(busy, label) {
+    const checkBtn = document.getElementById("btnCheckAppUpdates");
+    const homeBtn = document.getElementById("btnHomeApplyUpdate");
+    const dlBtn = document.getElementById("btnOpenUpdateDownload");
+    if (checkBtn) {
+      checkBtn.disabled = busy;
+      if (busy && label) checkBtn.textContent = label;
+    }
+    if (homeBtn) {
+      homeBtn.disabled = busy;
+      if (busy && label) homeBtn.textContent = label;
+      else if (!busy) homeBtn.textContent = "立即更新";
+    }
+    if (dlBtn) dlBtn.disabled = busy;
+    if (!busy) {
+      updateAvailableIndicators(availableUpdateState);
+    }
+  }
+
   window.__onNativeShellUpdateProgress = (payload) => {
     const msg = String(payload?.message || "").trim();
     if (!msg) return;
@@ -506,12 +580,21 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       banner.style.display = "flex";
       txt.textContent = msg;
     }
-    const btn = document.getElementById("btnCheckAppUpdates");
-    if (btn && btn.disabled) {
-      const stage = String(payload?.stage || "");
-      if (stage === "downloading") btn.textContent = "下载中…";
-      else if (stage === "verifying") btn.textContent = "校验中…";
-      else if (stage === "installing") btn.textContent = "替换重启中…";
+    const homeText = document.getElementById("homeUpdateBannerText");
+    if (homeText) homeText.textContent = msg;
+    const stage = String(payload?.stage || "");
+    const stageLabel = stage === "downloading"
+      ? "下载中…"
+      : stage === "verifying"
+        ? "校验中…"
+        : stage === "installing"
+          ? "替换重启中…"
+          : "";
+    if (stageLabel) {
+      const checkBtn = document.getElementById("btnCheckAppUpdates");
+      const homeBtn = document.getElementById("btnHomeApplyUpdate");
+      if (checkBtn && checkBtn.disabled) checkBtn.textContent = stageLabel;
+      if (homeBtn && homeBtn.disabled) homeBtn.textContent = stageLabel;
     }
   };
 
@@ -522,10 +605,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       if (fallbackUrl) window.open(fallbackUrl, "_blank", "noopener");
       return;
     }
-    const btn = document.getElementById("btnCheckAppUpdates");
-    const dlBtn = document.getElementById("btnOpenUpdateDownload");
-    if (btn) { btn.disabled = true; btn.textContent = "下载中…"; }
-    if (dlBtn) dlBtn.disabled = true;
+    setUpdateButtonsBusy(true, "下载中…");
     toast("正在后台下载并校验安装包，完成后将自动替换并重启…");
     try {
       const reqId = "shellupd_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
@@ -557,8 +637,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         closeLabel: "好",
       });
     } finally {
-      if (btn) { btn.disabled = false; btn.textContent = "检查更新"; }
-      if (dlBtn) dlBtn.disabled = false;
+      setUpdateButtonsBusy(false);
     }
   }
 
@@ -806,202 +885,66 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     }
   };
 
-  async function runCheckAppUpdates() {
-    const btn = document.getElementById("btnCheckAppUpdates");
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = "检查中…";
-    }
-    try {
-      const checkRes = await api("/api/cooperation/updates/check");
-      renderUpdateCheckResult(checkRes);
-
-      // If hot-update already brought running version to latest (only shell lags behind),
-      // show clear centered modal instead of letting Sparkle confusingly re-update to the same version.
-      if (checkRes?.hot_already_at_latest || !checkRes?.has_update) {
-        showUpdateCheckModal(checkRes);
-        return;
-      }
-
-      // Genuine newer release available: prefer native Sparkle updater when available, else show centered download modal.
-      const nativeHandler = window.webkit?.messageHandlers?.checkForUpdates;
-      if (nativeHandler) {
-        const reqId = "upd_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7);
-        const res = await new Promise((resolve) => {
-          const timer = setTimeout(() => {
-            nativeUpdateWaiters.delete(reqId);
-            resolve(null);
-          }, 20000);
-          nativeUpdateWaiters.set(reqId, (p) => {
-            clearTimeout(timer);
-            resolve(p);
-          });
-          nativeHandler.postMessage({ reqId });
-        });
-        if (res && res.status === "sparkle_opened") {
-          renderUpdateCheckResult(checkRes);
-          // Sparkle 2 already presents its own native macOS update window; do not stack a second alert on top.
-          return;
-        }
-        if (res) {
-          renderUpdateCheckResult(res);
-          showUpdateCheckModal(res);
-          return;
-        }
-      }
-      showUpdateCheckModal(checkRes);
-    } catch (err) {
-      const failRes = { ok: false, status: "offline", has_update: false, message: "检查更新失败：" + (err?.message || err) };
-      renderUpdateCheckResult(failRes);
-      showUpdateCheckModal(failRes);
-    } finally {
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = "检查更新";
-      }
-    }
-  }
-
-  function applyAutoUpdateSettingUi(enabled) {
-    const on = enabled !== false;
-    const c1 = document.getElementById("chkAutoCheckUpdates");
-    const c2 = document.getElementById("chkOnbAutoUpdate");
-    if (c1) c1.checked = on;
-    if (c2) c2.checked = on;
-  }
-
-  function applyAutoHotUpdateSettingUi(enabled) {
-    const on = enabled !== false && enabled !== "0";
-    const c = document.getElementById("chkAutoHotUpdate");
-    if (c) c.checked = on;
-  }
-
-  const nativeHotUpdateWaiters = new Map();
-  window.__onNativeHotUpdateResult = (reqId, payload) => {
-    const fn = nativeHotUpdateWaiters.get(reqId);
-    if (fn) {
-      nativeHotUpdateWaiters.delete(reqId);
-      fn(payload || { ok: false, error: "无响应" });
-    }
-  };
-
-  async function runHotUpdateFlow({ silent = false, autoApply = true } = {}) {
-    const btn = document.getElementById("btnCheckHotUpdate");
-    if (btn && !silent) {
-      btn.disabled = true;
-      btn.textContent = "检测中…";
-    }
-    try {
-      const info = await api("/api/cooperation/updates/hot");
-      const metaLine = info?.current_version ? ("当前版本 v" + String(info.current_version).replace(/^v/, "")) : "";
-
-      if (!info?.has_hot_update) {
-        if (info?.needs_shell_upgrade) {
-          const cleanLatest = String(info?.latest_version || "").replace(/^v/, "");
-          const canNativeInstall = Boolean(window.webkit?.messageHandlers?.installAppUpdate);
-          renderUpdateCheckResult({
-            has_update: true,
-            latest_version: cleanLatest,
-            message: info.message,
-            notes: info.notes,
-            download_url: info.releases_url,
-          });
-          if (!silent) {
-            openUpdateResultDialog({
-              title: "需要升级原生安装包",
-              badge: "需要新版壳",
-              badgeTone: "warn",
-              message: info.message,
-              meta: metaLine,
-              notes: info.notes || "",
-              actionUrl: canNativeInstall ? "" : (info.releases_url || ""),
-              primaryFn: canNativeInstall ? () => runShellAppUpdate({ version: cleanLatest, downloadUrl: info.releases_url || "" }) : null,
-              actionLabel: canNativeInstall ? "立即更新并重启" : "前往下载新版 .dmg ↗",
-              closeLabel: "好",
-            });
-          }
-        } else if (!silent) {
-          const isErr = info?.status === "offline" || info?.status === "invalid_manifest" || info?.ok === false;
-          const cleanCur = String(info?.current_version || "").replace(/^v/, "");
-          renderUpdateCheckResult({ has_update: false, message: info?.message || "热更新已是最新" });
-          openUpdateResultDialog({
-            title: isErr ? "热更新检查失败" : "您使用的就是最新版！",
-            badge: isErr ? "连接异常" : "已是最新",
-            badgeTone: isErr ? "danger" : "ok",
-            message: isErr
-              ? (info?.message || "检查热更新失败")
-              : (cleanCur ? ("Gemini Cooperation " + cleanCur + " 是当前的最新版本。") : "当前已是最新版本。"),
-            meta: metaLine,
-            retryFn: isErr ? () => runHotUpdateFlow({ silent: false, autoApply: true }) : null,
-            closeLabel: "好",
-          });
-        }
-        return info;
-      }
-
-      const nativeHandler = window.webkit?.messageHandlers?.applyHotUpdate;
-      if (!nativeHandler) {
-        if (!silent) {
-          renderUpdateCheckResult({ has_update: true, message: info.message + "（请在原生 .app 内应用热更新）", download_url: info.releases_url });
-          openUpdateResultDialog({
-            title: "发现热更新",
-            badge: "可热更新",
-            badgeTone: "warn",
-            message: info.message + "（请在原生 Gemini Cooperation.app 内一键应用）",
-            meta: metaLine,
-            notes: info.notes || "",
-            actionUrl: info.releases_url || "",
-            actionLabel: "前往 Releases ↗",
-          });
-        }
-        return info;
-      }
-
-      if (!autoApply) {
-        renderUpdateCheckResult({ has_update: true, message: info.message, notes: info.notes });
-        if (!silent) {
-          openUpdateResultDialog({
-            title: "发现热更新",
-            badge: "可热更新",
-            badgeTone: "warn",
-            message: info.message,
-            meta: metaLine,
-            notes: info.notes || "",
-          });
-        }
-        return info;
-      }
-
-      // Guard against silent reload loops: never silently re-attempt the exact
-      // same hot build within the same session if it was already tried.
-      const attemptKey = "gc_hot_attempted_build_v1";
-      const buildSig = (info.latest_version || "") + "@" + (info.latest_build || "");
-      if (silent && buildSig !== "@") {
-        try {
-          if (sessionStorage.getItem(attemptKey) === buildSig) return info;
-          sessionStorage.setItem(attemptKey, buildSig);
-        } catch {}
-      }
-
-      const sizeKb = Math.max(1, Math.round((info.size_bytes || 0) / 1024));
-      if (btn && !silent) btn.textContent = "更新中…";
+  async function applyHotUpdateNow(info, { silent = false } = {}) {
+    const nativeHandler = window.webkit?.messageHandlers?.applyHotUpdate;
+    const cleanVer = String(info?.latest_version || "").replace(/^v/, "");
+    const metaLine = info?.current_version ? ("当前版本 v" + String(info.current_version).replace(/^v/, "")) : "";
+    if (!nativeHandler) {
+      updateAvailableIndicators({
+        kind: "hot",
+        version: cleanVer,
+        build: info?.latest_build || "",
+        message: info?.message || "发现小更新",
+        notes: info?.notes || "",
+        downloadUrl: info?.releases_url || "",
+        hotInfo: info,
+      });
       if (!silent) {
         openUpdateResultDialog({
-          title: "正在应用热更新",
-          badge: "下载中",
+          title: "发现小更新" + (cleanVer ? (" v" + cleanVer) : ""),
+          badge: "可更新",
           badgeTone: "warn",
-          message: "正在下载并校验热更新包 v" + info.latest_version + "（约 " + sizeKb + " KB），请稍候…",
+          message: (info?.message || "发现小更新") + "（请在原生 Gemini Cooperation.app 内一键更新）",
           meta: metaLine,
-          closeLabel: "后台等待",
-          isProgress: true,
+          notes: info?.notes || "",
+          actionUrl: info?.releases_url || "",
+          actionLabel: "前往 Releases ↗",
+          closeLabel: "好",
         });
       }
+      return { ok: false, no_native: true };
+    }
 
+    // Guard against silent reload loops: never silently re-attempt the exact same hot build within one session.
+    const attemptKey = "gc_hot_attempted_build_v1";
+    const buildSig = (info?.latest_version || "") + "@" + (info?.latest_build || "");
+    if (silent && buildSig !== "@") {
+      try {
+        if (sessionStorage.getItem(attemptKey) === buildSig) return { ok: false, skipped: true };
+        sessionStorage.setItem(attemptKey, buildSig);
+      } catch {}
+    }
+
+    const sizeKb = Math.max(1, Math.round((info?.size_bytes || 0) / 1024));
+    if (!silent) {
+      setUpdateButtonsBusy(true, "更新中…");
+      openUpdateResultDialog({
+        title: "正在应用小更新",
+        badge: "下载中",
+        badgeTone: "warn",
+        message: "正在下载并校验更新包 v" + cleanVer + "（约 " + sizeKb + " KB），请稍候…",
+        meta: metaLine,
+        closeLabel: "后台等待",
+        isProgress: true,
+      });
+    }
+
+    try {
       const reqId = "hot_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
       const applyRes = await new Promise((resolve) => {
         const timer = setTimeout(() => {
           nativeHotUpdateWaiters.delete(reqId);
-          resolve({ ok: false, timeout: true, error: "下载或校验热更新包超过 90 秒（常见原因：当前网络直连 GitHub 较慢或代理未开启）" });
+          resolve({ ok: false, timeout: true, error: "下载或校验更新包超过 90 秒（常见原因：当前网络直连 GitHub 较慢或代理未开启）" });
         }, 90000);
         nativeHotUpdateWaiters.set(reqId, (p) => {
           clearTimeout(timer);
@@ -1018,64 +961,208 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       });
 
       if (applyRes?.ok) {
+        updateAvailableIndicators(null);
         if (!silent) {
           openUpdateResultDialog({
-            title: "热更新已完成！",
+            title: "更新已完成！",
             badge: "已生效",
             badgeTone: "ok",
-            message: "Gemini Cooperation " + String(info.latest_version || "").replace(/^v/, "") + " 已更新并正在无感重载界面。",
+            message: "Gemini Cooperation " + cleanVer + " 已更新并正在无感重载界面。",
             meta: metaLine,
             closeLabel: "好",
           });
         } else {
-          toast("✓ 已自动热更新至 v" + info.latest_version + "（免重装生效）");
+          toast("✓ 已自动更新至 v" + cleanVer + "（免重装生效）");
         }
-      } else if (!silent) {
-        openUpdateResultDialog({
-          title: applyRes?.skipped ? "无需重复热更新" : "热更新失败",
-          badge: applyRes?.skipped ? "已跳过" : applyRes?.timeout ? "超时" : "失败",
-          badgeTone: applyRes?.skipped ? "ok" : "danger",
-          message: applyRes?.error || "未知错误",
-          meta: metaLine,
-          retryFn: applyRes?.skipped ? null : () => runHotUpdateFlow({ silent: false, autoApply: true }),
-        });
+      } else {
+        if (!applyRes?.skipped) {
+          updateAvailableIndicators({
+            kind: "hot",
+            version: cleanVer,
+            build: info?.latest_build || "",
+            message: info?.message || "发现小更新",
+            notes: info?.notes || "",
+            downloadUrl: info?.releases_url || "",
+            hotInfo: info,
+          });
+        }
+        if (!silent) {
+          openUpdateResultDialog({
+            title: applyRes?.skipped ? "无需重复更新" : "更新失败",
+            badge: applyRes?.skipped ? "已跳过" : applyRes?.timeout ? "超时" : "失败",
+            badgeTone: applyRes?.skipped ? "ok" : "danger",
+            message: applyRes?.error || "未知错误",
+            meta: metaLine,
+            retryFn: applyRes?.skipped ? null : () => applyHotUpdateNow(info, { silent: false }),
+            closeLabel: "好",
+          });
+        }
       }
       return applyRes;
-    } catch (err) {
-      if (!silent) {
-        openUpdateResultDialog({
-          title: "热更新检查失败",
-          badge: "异常",
-          badgeTone: "danger",
-          message: "热更新检查失败：" + (err?.message || err),
-          retryFn: () => runHotUpdateFlow({ silent: false, autoApply: true }),
-        });
-      }
-      return null;
     } finally {
-      if (btn && !silent) {
-        btn.disabled = false;
-        btn.textContent = "热更新";
-      }
+      if (!silent) setUpdateButtonsBusy(false);
     }
   }
 
-  document.getElementById("chkAutoHotUpdate")?.addEventListener("change", async (e) => {
-    const on = Boolean(e.target.checked);
-    applyAutoHotUpdateSettingUi(on);
+  async function checkUnifiedUpdates({ silent = false, autoApplyHot = true } = {}) {
+    if (unifiedUpdateInFlight) return null;
+    unifiedUpdateInFlight = true;
+    lastUnifiedUpdateCheckAt = Date.now();
+    if (!silent) setUpdateButtonsBusy(true, "检查中…");
     try {
-      await api("/api/cooperation/settings", {
-        method: "POST",
-        body: JSON.stringify({ auto_hot_update: on }),
-      });
-      toast(on ? "✓ 已开启自动热更新（免换包）" : "已关闭自动热更新");
+      const [appSettled, hotSettled] = await Promise.allSettled([
+        api("/api/cooperation/updates/check"),
+        api("/api/cooperation/updates/hot"),
+      ]);
+      const appRes = appSettled.status === "fulfilled" ? appSettled.value : null;
+      const hotRes = hotSettled.status === "fulfilled" ? hotSettled.value : null;
+
+      // 1. Shell upgrade required or genuine newer release version (e.g. v1.5.8 -> v1.5.9)
+      const needsShell = Boolean(hotRes?.needs_shell_upgrade) || Boolean(appRes?.has_update);
+      if (needsShell) {
+        const cleanVer = String(appRes?.latest_version || hotRes?.latest_version || "").replace(/^v/, "");
+        const dlUrl = String(appRes?.download_url || appRes?.releases_url || hotRes?.releases_url || "").trim();
+        const merged = {
+          ...(appRes || {}),
+          ok: true,
+          has_update: true,
+          latest_version: cleanVer,
+          current_version: appRes?.current_version || hotRes?.current_version || "",
+          download_url: dlUrl,
+          releases_url: appRes?.releases_url || hotRes?.releases_url || dlUrl,
+          message: hotRes?.needs_shell_upgrade ? (hotRes.message || appRes?.message) : (appRes?.message || ("发现新版本 v" + cleanVer)),
+          notes: appRes?.notes || hotRes?.notes || "",
+        };
+        renderUpdateCheckResult(merged);
+        updateAvailableIndicators({
+          kind: "shell",
+          version: cleanVer,
+          build: "",
+          message: merged.message,
+          notes: merged.notes,
+          downloadUrl: dlUrl,
+        });
+        if (!silent) {
+          showUpdateCheckModal(merged);
+        }
+        return merged;
+      }
+
+      // 2. Small hot update on current version (JS/UI/MCP patch — always auto-applied by default)
+      if (hotRes?.has_hot_update) {
+        const cleanVer = String(hotRes.latest_version || "").replace(/^v/, "");
+        const shouldAutoApply = Boolean(autoApplyHot) && Boolean(window.webkit?.messageHandlers?.applyHotUpdate);
+        if (shouldAutoApply) {
+          if (!silent) setUpdateButtonsBusy(false);
+          return await applyHotUpdateNow(hotRes, { silent });
+        }
+        renderUpdateCheckResult({
+          has_update: true,
+          latest_version: cleanVer,
+          message: hotRes.message,
+          notes: hotRes.notes,
+          download_url: hotRes.releases_url,
+        });
+        updateAvailableIndicators({
+          kind: "hot",
+          version: cleanVer,
+          build: hotRes.latest_build || "",
+          message: hotRes.message,
+          notes: hotRes.notes || "",
+          downloadUrl: hotRes.releases_url || "",
+          hotInfo: hotRes,
+        });
+        if (!silent) {
+          openUpdateResultDialog({
+            title: "发现小更新" + (cleanVer ? (" v" + cleanVer) : ""),
+            badge: "可更新",
+            badgeTone: "warn",
+            message: hotRes.message || "发现小更新，点击即可无感生效。",
+            notes: hotRes.notes || "",
+            primaryFn: () => applyHotUpdateNow(hotRes, { silent: false }),
+            actionLabel: "立即更新",
+            closeLabel: "好",
+          });
+        }
+        return hotRes;
+      }
+
+      // 3. Up to date (or offline error)
+      const appErr = !appRes || appRes.status === "offline" || appRes.ok === false;
+      const hotErr = !hotRes || hotRes.status === "offline" || hotRes.status === "invalid_manifest" || hotRes.ok === false;
+      if (!appErr || !hotErr) {
+        updateAvailableIndicators(null);
+        const cleanCur = String(appRes?.current_version || hotRes?.current_version || "").replace(/^v/, "");
+        const upToDateRes = appRes && !appErr
+          ? appRes
+          : { ok: true, has_update: false, current_version: cleanCur, message: "当前已是最新版本（v" + cleanCur + "）" };
+        if (!silent) {
+          renderUpdateCheckResult(upToDateRes);
+          showUpdateCheckModal(upToDateRes);
+        }
+        return upToDateRes;
+      }
+
+      const failRes = {
+        ok: false,
+        status: "offline",
+        has_update: false,
+        message: appRes?.message || hotRes?.message || "暂时无法连接更新源，请检查网络后重试",
+      };
+      if (!silent) {
+        renderUpdateCheckResult(failRes);
+        showUpdateCheckModal(failRes);
+      }
+      return failRes;
     } catch (err) {
-      toast("保存热更新设置失败：" + (err?.message || err));
+      const failRes = { ok: false, status: "offline", has_update: false, message: "检查更新失败：" + (err?.message || err) };
+      if (!silent) {
+        renderUpdateCheckResult(failRes);
+        showUpdateCheckModal(failRes);
+      }
+      return failRes;
+    } finally {
+      unifiedUpdateInFlight = false;
+      if (!silent) setUpdateButtonsBusy(false);
     }
-  });
-  document.getElementById("btnCheckHotUpdate")?.addEventListener("click", () => {
-    runHotUpdateFlow({ silent: false, autoApply: true });
-  });
+  }
+
+  async function applyAvailableUpdate() {
+    if (!availableUpdateState) {
+      return checkUnifiedUpdates({ silent: false, autoApplyHot: true });
+    }
+    if (availableUpdateState.kind === "hot" && availableUpdateState.hotInfo) {
+      return applyHotUpdateNow(availableUpdateState.hotInfo, { silent: false });
+    }
+    if (availableUpdateState.kind === "shell") {
+      return runShellAppUpdate({
+        version: availableUpdateState.version || "",
+        downloadUrl: availableUpdateState.downloadUrl || lastUpdateDownloadUrl || "",
+      });
+    }
+    return checkUnifiedUpdates({ silent: false, autoApplyHot: true });
+  }
+
+  async function runCheckAppUpdates() {
+    return checkUnifiedUpdates({ silent: false, autoApplyHot: true });
+  }
+
+  function applyAutoUpdateSettingUi(enabled) {
+    const on = enabled !== false && enabled !== "0";
+    const c1 = document.getElementById("chkAutoCheckUpdates");
+    const c2 = document.getElementById("chkOnbAutoUpdate");
+    if (c1) c1.checked = on;
+    if (c2) c2.checked = on;
+  }
+
+  const nativeHotUpdateWaiters = new Map();
+  window.__onNativeHotUpdateResult = (reqId, payload) => {
+    const fn = nativeHotUpdateWaiters.get(reqId);
+    if (fn) {
+      nativeHotUpdateWaiters.delete(reqId);
+      fn(payload || { ok: false, error: "无响应" });
+    }
+  };
 
   async function saveAutoUpdateSetting(enabled) {
     const on = Boolean(enabled);
@@ -1086,9 +1173,12 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     try {
       await api("/api/cooperation/settings", {
         method: "POST",
-        body: JSON.stringify({ auto_check_updates: on }),
+        body: JSON.stringify({ auto_check_updates: on, auto_hot_update: on }),
       });
-      toast(on ? "✓ 已开启自动检查更新" : "✓ 已关闭自动检查更新");
+      toast(on ? "✓ 已开启自动更新（小更新自动装好，大版本自动提醒）" : "✓ 已关闭自动更新");
+      if (on) {
+        setTimeout(() => { checkUnifiedUpdates({ silent: true, autoApplyHot: true }).catch(() => {}); }, 800);
+      }
     } catch (err) {
       toast("保存更新设置失败：" + (err?.message || err));
     }
@@ -1320,7 +1410,20 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
   document.getElementById("chkOnbAutoUpdate")?.addEventListener("change", (e) => {
     saveAutoUpdateSetting(Boolean(e.currentTarget.checked));
   });
-  document.getElementById("btnCheckAppUpdates")?.addEventListener("click", () => runCheckAppUpdates());
+  document.getElementById("btnCheckAppUpdates")?.addEventListener("click", () => {
+    if (availableUpdateState) applyAvailableUpdate();
+    else checkUnifiedUpdates({ silent: false, autoApplyHot: true });
+  });
+  document.getElementById("btnHomeApplyUpdate")?.addEventListener("click", () => {
+    applyAvailableUpdate();
+  });
+  document.getElementById("btnDismissHomeUpdate")?.addEventListener("click", () => {
+    if (availableUpdateState) {
+      try { sessionStorage.setItem(HOME_UPDATE_DISMISS_KEY, getUpdateSig(availableUpdateState)); } catch {}
+    }
+    const homeBanner = document.getElementById("homeUpdateBanner");
+    if (homeBanner) homeBanner.style.display = "none";
+  });
   document.getElementById("btnOpenUpdateDownload")?.addEventListener("click", () => {
     if (window.webkit?.messageHandlers?.installAppUpdate && (lastUpdateDownloadUrl || lastUpdateCheckPayload?.latest_version)) {
       runShellAppUpdate({
@@ -3665,11 +3768,18 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       applyNewsFeatureUi(state.settings.news_enabled !== false);
       applyQueueAutomationSettingsUi(state.settings);
       applyAutoUpdateSettingUi(state.settings.auto_check_updates !== false);
-      const hotEnabled = state.settings.auto_hot_update !== false && state.settings.auto_hot_update !== "0";
-      applyAutoHotUpdateSettingUi(hotEnabled);
-      if (hotEnabled && window.webkit?.messageHandlers?.applyHotUpdate) {
-        setTimeout(() => { runHotUpdateFlow({ silent: true, autoApply: true }).catch(() => {}); }, 6000);
-      }
+      // Startup background check (6s after load): small hot updates are always auto-applied by default;
+      // major version updates light up the blue dot + home clickable update banner.
+      setTimeout(() => { checkUnifiedUpdates({ silent: true, autoApplyHot: true }).catch(() => {}); }, 6000);
+      // Periodic 30-minute auto-update check (plus resume-from-hidden check after 15m)
+      setInterval(() => {
+        checkUnifiedUpdates({ silent: true, autoApplyHot: true }).catch(() => {});
+      }, 30 * 60 * 1000);
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden && (Date.now() - lastUnifiedUpdateCheckAt) >= 15 * 60 * 1000) {
+          checkUnifiedUpdates({ silent: true, autoApplyHot: true }).catch(() => {});
+        }
+      });
       if (!onbAutoPromptChecked && !state.settings.onboarding_completed && window.webkit?.messageHandlers?.getPermissionsStatus) {
         onbAutoPromptChecked = true;
         setTimeout(() => openOnboardingWizard(1), 550);

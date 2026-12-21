@@ -564,7 +564,7 @@ export const COOPERATION_STYLE = `  :root {
     color: var(--ink-on);
     font-weight: 600;
   }
-  header, main, .ax-warning-banner, .pin-approval-banner { position: relative; z-index: 1; }
+  header, main, .ax-warning-banner, .home-update-banner, .pin-approval-banner { position: relative; z-index: 1; }
   header {
     position: sticky;
     top: 0;
@@ -843,6 +843,7 @@ export const COOPERATION_STYLE = `  :root {
   button.btn.danger:hover { border-color: var(--danger); background: var(--danger-soft); }
   button.btn.xs { padding: 3px 8px; font-size: var(--fs-xs); border-radius: var(--r-md); }
   .icon-btn {
+    position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;

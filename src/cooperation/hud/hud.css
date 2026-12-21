@@ -1205,6 +1205,72 @@ button.mcp-layer-chip:focus-visible {
   font-size: var(--fs-sm);
 }
 
+/* Unified update indicator dot (Apple system blue) & home clickable update banner */
+.update-blue-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #007AFF;
+  box-shadow: 0 0 0 2px color-mix(in srgb, #007AFF 20%, transparent);
+  flex-shrink: 0;
+}
+[data-theme="dark"] .update-blue-dot {
+  background: #0A84FF;
+  box-shadow: 0 0 0 2px color-mix(in srgb, #0A84FF 24%, transparent);
+}
+.update-blue-dot.gear-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 7px;
+  height: 7px;
+  box-shadow: 0 0 0 1.5px var(--bg);
+  pointer-events: none;
+}
+
+.home-update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 14px;
+  background: color-mix(in srgb, #007AFF 10%, var(--panel));
+  border-bottom: 1px solid color-mix(in srgb, #007AFF 28%, var(--border));
+  color: var(--text);
+  font-size: var(--fs-sm);
+}
+[data-theme="dark"] .home-update-banner {
+  background: color-mix(in srgb, #0A84FF 14%, var(--panel));
+  border-bottom-color: color-mix(in srgb, #0A84FF 32%, var(--border));
+}
+.home-update-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-weight: 500;
+}
+.home-update-left > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.home-update-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.home-update-dismiss {
+  padding: 2px 6px !important;
+  min-width: 22px;
+  font-size: 13px !important;
+  line-height: 1;
+  opacity: 0.72;
+}
+.home-update-dismiss:hover { opacity: 1; }
+
 /* Conversations: vertical collapsible folder groups */
 .conv-grouped-list {
   display: flex;

@@ -34,6 +34,7 @@ export function renderCooperationBody() {
     </button>
     <button id="btnOpenSync" class="btn icon-btn" aria-label="设置与同步">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      <span id="gearUpdateDot" class="update-blue-dot gear-dot" style="display:none;" aria-hidden="true"></span>
     </button>
   </div>
 </header>
@@ -41,6 +42,16 @@ export function renderCooperationBody() {
 <div id="axWarningBanner" class="ax-warning-banner" style="display:none;" role="alert">
   <span>辅助功能权限未生效，无法自动同步 Gemini 会话或自动发送</span>
   <button id="btnOpenAxSettings" class="btn xs primary" type="button">去系统设置开启</button>
+</div>
+<div id="homeUpdateBanner" class="home-update-banner" style="display:none;" role="status">
+  <div class="home-update-left">
+    <span class="update-blue-dot" aria-hidden="true"></span>
+    <span id="homeUpdateBannerText">发现新版本</span>
+  </div>
+  <div class="home-update-actions">
+    <button id="btnHomeApplyUpdate" class="btn xs primary" type="button">立即更新</button>
+    <button id="btnDismissHomeUpdate" class="btn xs ghost home-update-dismiss" type="button" title="本次暂不提醒" aria-label="关闭更新提醒">×</button>
+  </div>
 </div>
 <div id="pinApprovalBanner" class="pin-approval-banner" style="display:none;" role="alert"></div>
 
@@ -837,28 +848,14 @@ flowchart LR
   <div class="settings-group">
     <div class="settings-row">
       <div class="settings-row-info">
-        <div class="settings-row-label">自动检查更新</div>
-        <div class="settings-row-desc">每天自动看看有没有新版本，有就提醒你升级，不用自己去查。</div>
+        <div class="settings-row-label" style="display:inline-flex;align-items:center;gap:6px;">
+          <span>应用更新</span>
+          <span id="settingsUpdateDot" class="update-blue-dot" style="display:none;" title="有新版本可更新" aria-label="有新版本可更新"></span>
+        </div>
+        <div class="settings-row-desc">小版本默认自动静默更新；有大版本时自动提醒，点击即可原地更新。</div>
       </div>
       <div class="settings-row-actions">
-        <label class="hig-switch" aria-label="自动检查更新">
-          <input id="chkAutoCheckUpdates" type="checkbox" checked />
-          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
-        </label>
         <button id="btnCheckAppUpdates" class="btn xs" type="button">检查更新</button>
-      </div>
-    </div>
-    <div class="settings-row">
-      <div class="settings-row-info">
-        <div class="settings-row-label">自动热更新（小更新自动装好）</div>
-        <div class="settings-row-desc">有小更新时自动装好、马上生效，不用重新下载安装，也不丢已授权的辅助功能权限。</div>
-      </div>
-      <div class="settings-row-actions">
-        <label class="hig-switch" aria-label="自动热更新">
-          <input id="chkAutoHotUpdate" type="checkbox" checked />
-          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
-        </label>
-        <button id="btnCheckHotUpdate" class="btn xs primary" type="button">热更新</button>
       </div>
     </div>
     <div id="appUpdateStatusBanner" class="update-status-banner" style="display:none;">
