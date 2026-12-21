@@ -246,6 +246,7 @@ export class OAuth21Provider {
   getProtectedResourceMetadata(origin) {
     return {
       resource: `${origin}/mcp`,
+      resource_name: getEffectiveServerName(),
       authorization_servers: [origin],
       bearer_methods_supported: ["header"],
       scopes_supported: ["mcp:tools"],

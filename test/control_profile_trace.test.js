@@ -164,14 +164,17 @@ try {
   } else {
   const port = await getFreePort();
   const httpTracePath = path.join(tmpDir, "http-trace.jsonl");
+  const httpEnv = {
+    ...process.env,
+    GEMINI_COOPERATION_ENV_FILE: path.join(tmpDir, "isolated.env"),
+    MAC_MCP_CONTROL_STATE_PATH: ctrlPath,
+    MAC_MCP_TRACE_TRANSPORT: "1",
+    MAC_MCP_TRACE_PATH: httpTracePath,
+  };
+  delete httpEnv.MAC_MCP_TOOL_PROFILE;
   const child = spawn(binPath, ["--http", "--port", String(port)], {
     stdio: ["ignore", "pipe", "pipe"],
-    env: {
-      ...process.env,
-      MAC_MCP_CONTROL_STATE_PATH: ctrlPath,
-      MAC_MCP_TRACE_TRANSPORT: "1",
-      MAC_MCP_TRACE_PATH: httpTracePath,
-    },
+    env: httpEnv,
   });
 
   try {
@@ -210,14 +213,47 @@ try {
     }).then((r) => r.json());
     assert.equal(resumeJson.paused, false);
 
-    // Trigger one /mcp request and verify transport trace API records it
+    // Trigger one /mcp request and verify default profile is "all" (70 tools) + transport trace API records it
+    const parseSseOrJson = (raw) => {
+      const trimmed = raw.trim();
+      if (trimmed.startsWith("{")) return JSON.parse(trimmed);
+      const dataLine = trimmed.split("\n").find((l) => l.startsWith("data:"));
+      return dataLine ? JSON.parse(dataLine.slice(5).trim()) : {};
+    };
     const mcpRes = await fetch(`http://127.0.0.1:${port}/mcp`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
     });
     assert.equal(mcpRes.status, 200);
-    await mcpRes.text();
+    const listAllPayload = parseSseOrJson(await mcpRes.text());
+    assert.equal(listAllPayload.result?.tools?.length, 70, "HTTP /mcp defaults to all (70 tools)");
+
+    // Stateless HTTP switch_tool_profile must retain the switched profile in server memory across requests
+    const swRes = await fetch(`http://127.0.0.1:${port}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "switch_tool_profile", arguments: { profile: "coding", persist: false } },
+      }),
+    });
+    assert.equal(swRes.status, 200);
+    await swRes.text();
+
+    const healthAfterSwitch = await fetch(`http://127.0.0.1:${port}/health`).then((r) => r.json());
+    assert.equal(healthAfterSwitch.toolProfile, "coding", "/health reflects in-memory stateless HTTP profile switch");
+
+    const listAfterSwitchRes = await fetch(`http://127.0.0.1:${port}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} }),
+    });
+    assert.equal(listAfterSwitchRes.status, 200);
+    const listAfterSwitch = parseSseOrJson(await listAfterSwitchRes.text());
+    assert.equal(listAfterSwitch.result?.tools?.length, 21, "subsequent stateless HTTP tools/list retains coding (21 tools)");
 
     const traceApiJson = await fetch(`http://127.0.0.1:${port}/api/dashboard/trace?limit=10`).then((r) => r.json());
     assert.equal(traceApiJson.enabled, true);

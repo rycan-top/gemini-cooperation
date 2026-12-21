@@ -29,9 +29,9 @@ import { TOOL_PROFILES, TOOL_PROFILE_OPTIONS, resolveToolProfile, writeToolProfi
 
 /**
  * Resolve active tool exposure profile from MAC_MCP_TOOL_PROFILE.
- * Three tiers: "coding" (default), "desktop", "all". Legacy five-tier
- * values map onto these (see tool_profile.js); unset/invalid falls back
- * to "coding" (never silently widens to "all").
+ * Six scenario groups: "all" (default, 70 tools), "coding", "desktop",
+ * "terminal", "antigravity", "cooperation". Legacy values map onto these
+ * (see tool_profile.js); unset/invalid falls back to "all".
  */
 export function getToolProfile() {
   return resolveToolProfile(process.env.MAC_MCP_TOOL_PROFILE);
@@ -69,12 +69,13 @@ export function getMcpServerName() {
   return getEffectiveServerName();
 }
 
-export function createMacMcpServer(profileOverride) {
+export function createMacMcpServer(profileOverride, { onProfileChange } = {}) {
   const profile = profileOverride ? resolveToolProfile(profileOverride) : getToolProfile();
   const serverName = getMcpServerName();
   const server = new McpServer(
     {
       name: serverName,
+      title: serverName,
       version: "1.3.0",
     },
     {
@@ -235,13 +236,13 @@ export function createMacMcpServer(profileOverride) {
     "switch_tool_profile",
     [
       "Switch visible MCP tools by scenario group for the current session (do not ask user):",
-      '- "coding" (21 tools, default): lean file/search/edit/shell/git/handoff/run_pipeline loop.',
+      '- "all" (70 tools, default): everything across all scenarios.',
+      '- "coding" (21 tools): lean file/search/edit/shell/git/handoff/run_pipeline loop.',
       '- "desktop" (15 tools): macOS apps, clipboard, screenshot, AppleScript, browser check.',
       '- "terminal" (13 tools): iTerm2/Terminal/tmux/WezTerm/Kitty sessions + background shell jobs.',
       '- "antigravity" (14 tools): Antigravity Desktop/CLI tasks, worktrees, workspace & git handoff.',
       '- "cooperation" (21 tools): prompts, folders, conversations, task queue & reverse research bridge.',
-      '- "all" (70 tools): everything across all scenarios.',
-      "Defaults to session-only (does not overwrite user .env) so future sessions stay lean in coding.",
+      "Defaults to session/process memory only (does not overwrite user .env unless persist=true).",
     ].join("\n"),
     {
       profile: z.enum(TOOL_PROFILES).describe("Target scenario group: coding | desktop | terminal | antigravity | cooperation | all"),
@@ -269,6 +270,11 @@ export function createMacMcpServer(profileOverride) {
         }
       }
       applyToolProfile(requested);
+      if (typeof onProfileChange === "function") {
+        try {
+          onProfileChange(requested);
+        } catch { /* ignore callback failure */ }
+      }
       let notified = false;
       try {
         server.sendToolListChanged();
@@ -283,7 +289,7 @@ export function createMacMcpServer(profileOverride) {
         list_changed_notified: notified,
         message: persisted
           ? `Switched to "${requested}" tier and saved to .env.`
-          : `Switched to "${requested}" tier for this session only (new sessions stay lean in default tier).`,
+          : `Switched to "${requested}" tier in memory for this server session (does not overwrite .env).`,
       }, null, 2));
     },
   );

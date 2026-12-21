@@ -159,6 +159,10 @@ async function startHttp({ host, port, oauth, localPort = null }) {
 
   const requiredStaticToken = process.env.MAC_MCP_TOKEN?.trim() || "";
   const oauthProvider = oauth ? new OAuth21Provider() : null;
+  // In stateless Streamable HTTP mode each /mcp request instantiates a fresh McpServer;
+  // retain session-only switch_tool_profile changes in HTTP server memory across requests.
+  let activeHttpToolProfile = null;
+  const resolveHttpToolProfile = () => activeHttpToolProfile || getToolProfile();
 
   const httpServer = http.createServer(async (req, res) => {
     const origin = getPublicOrigin(req, host, port);
@@ -185,7 +189,7 @@ async function startHttp({ host, port, oauth, localPort = null }) {
         dualPortIsolated,
         localUiPort: effectiveLocalUiPort,
         oauth: Boolean(oauthProvider),
-        toolProfile: getToolProfile(),
+        toolProfile: resolveHttpToolProfile(),
         controlPaused: getControlState().paused,
         allowedDirs: process.env.MAC_MCP_ALLOWED_DIRS || "*",
       });
@@ -374,7 +378,11 @@ async function startHttp({ host, port, oauth, localPort = null }) {
           toolName = body.params.name;
         }
       }
-      server = createMacMcpServer();
+      server = createMacMcpServer(activeHttpToolProfile || undefined, {
+        onProfileChange: (nextProfile) => {
+          activeHttpToolProfile = nextProfile;
+        },
+      });
       transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
       });
@@ -444,7 +452,7 @@ async function startHttp({ host, port, oauth, localPort = null }) {
           dualPortIsolated: true,
           mcpPort: port,
           localUiPort: localPort,
-          toolProfile: getToolProfile(),
+          toolProfile: resolveHttpToolProfile(),
           controlPaused: getControlState().paused,
         });
         return;

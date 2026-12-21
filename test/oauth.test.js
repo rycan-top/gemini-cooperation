@@ -86,6 +86,7 @@ try {
   // 2. Discovery endpoints (RFC 9728 + RFC 8414)
   const prm = await (await fetch(`${base}/.well-known/oauth-protected-resource`, { headers: fwdHeaders })).json();
   assert.equal(prm.resource, "https://demo-mac.trycloudflare.com/mcp");
+  assert.ok(typeof prm.resource_name === "string" && prm.resource_name.length > 0, "PRM should expose resource_name");
   assert.deepEqual(prm.authorization_servers, ["https://demo-mac.trycloudflare.com"]);
 
   const asMeta = await (await fetch(`${base}/.well-known/oauth-authorization-server`, { headers: fwdHeaders })).json();
