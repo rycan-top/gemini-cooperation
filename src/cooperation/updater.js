@@ -383,8 +383,8 @@ export async function checkForHotUpdate({ manifestUrl, repo } = {}) {
       message: needsShellUpgrade
         ? `新版本需要原生壳 v${minShell} 以上（当前壳 v${runtime.shell_version}），请下载新版 .dmg`
         : hasHotUpdate
-          ? `发现热更新 v${latestVersion}（${latestBuild}，约 ${Math.max(1, Math.round(sizeBytes / 1024))} KB）`
-          : `已是最新热更新（v${runtime.current_version}${runtime.hot_build ? " · " + runtime.hot_build : ""}）`,
+          ? `发现热更新 v${latestVersion}（约 ${Math.max(1, Math.round(sizeBytes / 1024))} KB）`
+          : `已是最新热更新（v${runtime.current_version}）`,
       releases_url: `https://github.com/${effectiveRepo}/releases/latest`,
       checked_at: checkedAt,
     };

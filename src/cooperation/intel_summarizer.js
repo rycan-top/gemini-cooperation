@@ -12,13 +12,15 @@ const DEFAULT_UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 const TARGET_TABS = ["official", "github", "forum"];
-const MAX_BATCH_ITEMS = 12;
-const MAX_BATCH_CHARS = 3200;
-const REQUEST_TIMEOUT_MS = 12_000;
+const MAX_BATCH_ITEMS = 20;
+const MAX_BATCH_CHARS = 4500;
+const MAX_CONCURRENCY = 4;
+const REQUEST_TIMEOUT_MS = 8_000;
 const FALLBACK_COOLDOWN_MS = 3 * 60_000;
 const DEFAULT_DAILY_LIMIT = 400;
 
 let runningPromise = null;
+let runningTab = "";
 let lastRunAt = null;
 let lastError = "";
 let degradedUntil = 0;
@@ -80,6 +82,7 @@ export function getDailyTranslateLimit() {
 
 export function resetSummarizerStateForTest() {
   runningPromise = null;
+  runningTab = "";
   lastRunAt = null;
   lastError = "";
   degradedUntil = 0;
@@ -263,20 +266,32 @@ function splitIntoSafeChunks(items) {
  */
 export async function summarizePendingIntel({
   tab = "",
-  maxItems = 36,
+  maxItems = 48,
   includeFallback = false,
+  concurrency = MAX_CONCURRENCY,
   fetchFn = fetch,
   onProgress = null,
 } = {}) {
+  if (runningPromise) {
+    // If another tab or manual retry is explicitly requested while a background
+    // job is running for a different tab, wait for the in-flight wave and then
+    // run for the requested tab instead of silently returning the other tab's result.
+    if (tab && runningTab && tab !== runningTab) {
+      await runningPromise.catch(() => {});
+    } else {
+      return runningPromise;
+    }
+  }
   if (runningPromise) {
     return runningPromise;
   }
 
   const run = async () => {
     const tabs = tab && TARGET_TABS.includes(tab) ? [tab] : TARGET_TABS;
+    const effectiveMax = Math.max(1, Number(maxItems || 48));
     const candidates = listIntelItemsNeedingSummary({
       tabs,
-      limit: Math.max(MAX_BATCH_ITEMS, Math.min(180, Number(maxItems || 36) * 2)),
+      limit: Math.max(MAX_BATCH_ITEMS, Math.min(200, effectiveMax * 2)),
       includeFallback: Boolean(includeFallback),
     });
 
@@ -309,7 +324,7 @@ export async function summarizePendingIntel({
       };
     }
 
-    const toProcess = needItems.slice(0, Math.min(budgetLeft, Math.max(1, Number(maxItems || 36))));
+    const toProcess = needItems.slice(0, Math.min(budgetLeft, effectiveMax));
     if (toProcess.length === 0) {
       lastRunAt = new Date().toISOString();
       const status = await getSummarizerStatus();
@@ -324,37 +339,55 @@ export async function summarizePendingIntel({
     const chunks = splitIntoSafeChunks(toProcess);
     let totalTranslated = 0;
     let totalFallback = 0;
+    let rateLimitedOrAborted = false;
+    let nextChunkIdx = 0;
+    const workerCount = Math.max(1, Math.min(Number(concurrency) || MAX_CONCURRENCY, chunks.length));
 
-    for (const chunk of chunks) {
-      const { text, plan } = buildTranslationBatch(chunk);
-      if (!text || plan.length === 0) continue;
+    const worker = async () => {
+      while (true) {
+        if (rateLimitedOrAborted) return;
+        const idx = nextChunkIdx;
+        nextChunkIdx += 1;
+        if (idx >= chunks.length) return;
 
-      try {
-        const translatedRaw = await translateBatchText(text, { fetchFn });
-        const parsed = parseTranslatedBatch(translatedRaw, plan);
-        if (parsed.length > 0) {
-          applyIntelSummaries(parsed);
-          totalTranslated += parsed.length;
+        const chunk = chunks[idx];
+        const { text, plan } = buildTranslationBatch(chunk);
+        if (!text || plan.length === 0) continue;
+
+        try {
+          const translatedRaw = await translateBatchText(text, { fetchFn });
+          const parsed = parseTranslatedBatch(translatedRaw, plan);
+          if (parsed.length > 0) {
+            applyIntelSummaries(parsed);
+            totalTranslated += parsed.length;
+          }
+          const matchedIds = new Set(parsed.map((x) => x.id));
+          const missedIds = chunk.filter((x) => !matchedIds.has(x.id)).map((x) => x.id);
+          if (missedIds.length > 0) {
+            markIntelItemsProcessStatus(missedIds, "fallback");
+            totalFallback += missedIds.length;
+          }
+          lastError = "";
+          degradedUntil = 0;
+          if (parsed.length > 0 && typeof onProgress === "function") {
+            try {
+              onProgress({ summarized: totalTranslated, batch_size: parsed.length, chunk_index: idx, total_chunks: chunks.length });
+            } catch {}
+          }
+        } catch (err) {
+          markIntelItemsProcessStatus(chunk.map((x) => x.id), "fallback");
+          totalFallback += chunk.length;
+          lastError = err?.message || "免费翻译请求失败";
+          degradedUntil = Date.now() + FALLBACK_COOLDOWN_MS;
+          if (err?.status === 429 || err?.status === 403 || err?.name === "TimeoutError" || err?.name === "AbortError") {
+            rateLimitedOrAborted = true;
+            return;
+          }
         }
-        const matchedIds = new Set(parsed.map((x) => x.id));
-        const missedIds = chunk.filter((x) => !matchedIds.has(x.id)).map((x) => x.id);
-        if (missedIds.length > 0) {
-          markIntelItemsProcessStatus(missedIds, "fallback");
-          totalFallback += missedIds.length;
-        }
-        lastError = "";
-        degradedUntil = 0;
-        if (typeof onProgress === "function") {
-          onProgress({ summarized: totalTranslated, batch_size: parsed.length });
-        }
-      } catch (err) {
-        markIntelItemsProcessStatus(chunk.map((x) => x.id), "fallback");
-        totalFallback += chunk.length;
-        lastError = err?.message || "免费翻译请求失败";
-        degradedUntil = Date.now() + FALLBACK_COOLDOWN_MS;
-        break;
       }
-    }
+    };
+
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
 
     lastRunAt = new Date().toISOString();
     const status = await getSummarizerStatus();
@@ -369,8 +402,10 @@ export async function summarizePendingIntel({
     };
   };
 
+  runningTab = tab || "";
   runningPromise = run().finally(() => {
     runningPromise = null;
+    runningTab = "";
   });
   return runningPromise;
 }
@@ -378,14 +413,26 @@ export async function summarizePendingIntel({
 /**
  * Non-blocking background translation trigger called after news sync or tab switch.
  */
-export function triggerBackgroundSummarize({ tab = "", maxItems = 36, fetchFn = fetch, onDone = null } = {}) {
+export function triggerBackgroundSummarize({ tab = "", maxItems = 40, fetchFn = fetch, onDone = null } = {}) {
   if (process.env.MAC_MCP_DISABLE_AUTO_TRANSLATE === "1") return false;
   if (runningPromise) return false;
   if (degradedUntil > Date.now()) return false;
 
-  summarizePendingIntel({ tab, maxItems, includeFallback: false, fetchFn })
+  let notifiedCount = 0;
+  summarizePendingIntel({
+    tab,
+    maxItems,
+    includeFallback: false,
+    fetchFn,
+    onProgress: (prog) => {
+      if (prog && prog.batch_size > 0 && typeof onDone === "function") {
+        notifiedCount = prog.summarized || notifiedCount + prog.batch_size;
+        onDone({ summarized: prog.summarized, batch_size: prog.batch_size, partial: true });
+      }
+    },
+  })
     .then((res) => {
-      if (res && res.summarized > 0 && typeof onDone === "function") {
+      if (res && res.summarized > notifiedCount && typeof onDone === "function") {
         onDone(res);
       }
     })

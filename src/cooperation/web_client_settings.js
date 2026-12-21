@@ -478,7 +478,118 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
   }
 
   let updateResultActionUrl = "";
+  let updateResultPrimaryFn = null;
   let updateResultRetryFn = null;
+  let lastUpdateCheckPayload = null;
+  const nativeUpdateAlertWaiters = new Map();
+  const nativeShellUpdateWaiters = new Map();
+  window.__onNativeUpdateAlertResult = (reqId, payload) => {
+    const fn = nativeUpdateAlertWaiters.get(reqId);
+    if (fn) {
+      nativeUpdateAlertWaiters.delete(reqId);
+      fn(payload || {});
+    }
+  };
+  window.__onNativeShellUpdateResult = (reqId, payload) => {
+    const fn = nativeShellUpdateWaiters.get(reqId);
+    if (fn) {
+      nativeShellUpdateWaiters.delete(reqId);
+      fn(payload || { ok: false, error: "无响应" });
+    }
+  };
+  window.__onNativeShellUpdateProgress = (payload) => {
+    const msg = String(payload?.message || "").trim();
+    if (!msg) return;
+    const txt = document.getElementById("appUpdateStatusText");
+    const banner = document.getElementById("appUpdateStatusBanner");
+    if (banner && txt) {
+      banner.style.display = "flex";
+      txt.textContent = msg;
+    }
+    const btn = document.getElementById("btnCheckAppUpdates");
+    if (btn && btn.disabled) {
+      const stage = String(payload?.stage || "");
+      if (stage === "downloading") btn.textContent = "下载中…";
+      else if (stage === "verifying") btn.textContent = "校验中…";
+      else if (stage === "installing") btn.textContent = "替换重启中…";
+    }
+  };
+
+  async function runShellAppUpdate({ version = "", downloadUrl = "" } = {}) {
+    const handler = window.webkit?.messageHandlers?.installAppUpdate;
+    if (!handler) {
+      const fallbackUrl = String(downloadUrl || lastUpdateDownloadUrl || "").trim();
+      if (fallbackUrl) window.open(fallbackUrl, "_blank", "noopener");
+      return;
+    }
+    const btn = document.getElementById("btnCheckAppUpdates");
+    const dlBtn = document.getElementById("btnOpenUpdateDownload");
+    if (btn) { btn.disabled = true; btn.textContent = "下载中…"; }
+    if (dlBtn) dlBtn.disabled = true;
+    toast("正在后台下载并校验安装包，完成后将自动替换并重启…");
+    try {
+      const reqId = "shellupd_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
+      const res = await new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          nativeShellUpdateWaiters.delete(reqId);
+          resolve({ ok: false, error: "下载安装包超过 5 分钟，请检查网络后重试" });
+        }, 300000);
+        nativeShellUpdateWaiters.set(reqId, (p) => {
+          clearTimeout(timer);
+          resolve(p);
+        });
+        handler.postMessage({
+          reqId,
+          version: String(version || "").replace(/^v/, ""),
+          download_url: String(downloadUrl || "").trim(),
+        });
+      });
+      if (res?.ok) {
+        toast("✓ 安装包已校验完成，正在自动替换并重启…");
+        return;
+      }
+      openUpdateResultDialog({
+        title: "更新安装包失败",
+        badge: "失败",
+        badgeTone: "danger",
+        message: res?.error || "替换安装失败，请重试",
+        retryFn: () => runShellAppUpdate({ version, downloadUrl }),
+        closeLabel: "好",
+      });
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "检查更新"; }
+      if (dlBtn) dlBtn.disabled = false;
+    }
+  }
+
+  function showNativeUpdateDialog({
+    title = "检查更新",
+    message = "",
+    primaryButton = "好",
+    secondaryButton = "",
+    actionUrl = "",
+    style = "informational",
+    onPrimary = null,
+  } = {}) {
+    const handler = window.webkit?.messageHandlers?.showNativeUpdateAlert;
+    if (!handler) return false;
+    const reqId = "ualert_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
+    if (typeof onPrimary === "function") {
+      nativeUpdateAlertWaiters.set(reqId, (res) => {
+        if (res?.button === "primary") onPrimary();
+      });
+    }
+    handler.postMessage({
+      reqId,
+      title,
+      message,
+      primaryButton,
+      secondaryButton,
+      actionUrl: actionUrl || "",
+      style,
+    });
+    return true;
+  }
 
   function openUpdateResultDialog({
     title = "更新结果",
@@ -489,9 +600,34 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     notes = "",
     actionLabel = "",
     actionUrl = "",
+    primaryFn = null,
     retryFn = null,
-    closeLabel = "知道了",
+    closeLabel = "好",
+    isProgress = false,
   } = {}) {
+    // Prefer native macOS NSAlert (App Icon + centered system dialog) when running in Gemini Cooperation.app.
+    // Skip modal alert for in-progress states so downloading is never blocked.
+    if (window.webkit?.messageHandlers?.showNativeUpdateAlert) {
+      if (isProgress) {
+        if (message) toast(message);
+        return;
+      }
+      const hasPrimaryFn = typeof primaryFn === "function";
+      const hasAction = hasPrimaryFn || Boolean(String(actionUrl || "").trim());
+      const hasRetry = typeof retryFn === "function";
+      const bodyParts = [message, notes].filter(Boolean);
+      showNativeUpdateDialog({
+        title,
+        message: bodyParts.join("\\n\\n"),
+        primaryButton: hasAction ? (actionLabel.replace(/\\s*↗$/, "") || "立即更新") : (hasRetry ? "重试" : (closeLabel || "好")),
+        secondaryButton: (hasAction || hasRetry) ? "好" : "",
+        actionUrl: hasPrimaryFn ? "" : (hasAction ? String(actionUrl).trim() : ""),
+        style: badgeTone === "danger" ? "warning" : "informational",
+        onPrimary: hasPrimaryFn ? primaryFn : ((!hasAction && hasRetry) ? retryFn : null),
+      });
+      return;
+    }
+
     const dlg = document.getElementById("updateResultDialog");
     if (!dlg) {
       if (message) toast(message);
@@ -528,9 +664,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         notesEl.style.display = "none";
       }
     }
+    updateResultPrimaryFn = typeof primaryFn === "function" ? primaryFn : null;
     updateResultActionUrl = String(actionUrl || "").trim();
     if (actBtn) {
-      actBtn.style.display = updateResultActionUrl ? "" : "none";
+      actBtn.style.display = (updateResultPrimaryFn || updateResultActionUrl) ? "" : "none";
       if (actionLabel) actBtn.textContent = actionLabel;
     }
     updateResultRetryFn = typeof retryFn === "function" ? retryFn : null;
@@ -553,6 +690,12 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
   document.getElementById("btnCloseUpdateResult")?.addEventListener("click", closeUpdateResultDialog);
   document.getElementById("btnCloseUpdateResultTop")?.addEventListener("click", closeUpdateResultDialog);
   document.getElementById("btnUpdateResultAction")?.addEventListener("click", () => {
+    const fn = updateResultPrimaryFn;
+    if (fn) {
+      closeUpdateResultDialog();
+      fn();
+      return;
+    }
     if (!updateResultActionUrl) return;
     if (window.webkit?.messageHandlers?.openExternalUrl) {
       window.webkit.messageHandlers.openExternalUrl.postMessage({ url: updateResultActionUrl });
@@ -591,12 +734,15 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     }
     const targetUrl = String(res?.download_url || res?.releases_url || "").trim();
     lastUpdateDownloadUrl = targetUrl;
+    lastUpdateCheckPayload = res || null;
+    const canNativeInstall = Boolean(window.webkit?.messageHandlers?.installAppUpdate);
     if (dlBtn) {
+      const cleanLatest = String(res?.latest_version || "").replace(/^v/, "");
       dlBtn.style.display = (hasUpdate || res?.hot_already_at_latest) && targetUrl ? "" : "none";
       dlBtn.textContent = hasUpdate
-        ? ("下载 v" + String(res?.latest_version || "").replace(/^v/, "") + " ↗")
+        ? (canNativeInstall ? ("立即更新 v" + cleanLatest) : ("下载 v" + cleanLatest + " ↗"))
         : res?.hot_already_at_latest
-          ? ("下载完整安装包 v" + String(res?.latest_version || "").replace(/^v/, "") + " ↗")
+          ? (canNativeInstall ? ("更新安装包 v" + cleanLatest) : ("下载完整安装包 v" + cleanLatest + " ↗"))
           : "前往 Releases ↗";
     }
   }
@@ -606,25 +752,48 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     const hasUpdate = Boolean(res?.has_update);
     const hotSynced = Boolean(res?.hot_already_at_latest) || status === "hot_synced_shell_behind";
     const isErr = status === "offline" || res?.ok === false;
-    const curV = res?.current_version ? ("当前版本 v" + String(res.current_version).replace(/^v/, "")) : "";
-    const latestV = res?.latest_version ? ("最新版本 v" + String(res.latest_version).replace(/^v/, "")) : "";
+    const cleanCur = String(res?.current_version || "").replace(/^v/, "");
+    const cleanLatest = String(res?.latest_version || "").replace(/^v/, "");
+    const curV = cleanCur ? ("当前版本 v" + cleanCur) : "";
+    const latestV = cleanLatest ? ("最新版本 v" + cleanLatest) : "";
     const metaParts = [curV, latestV].filter(Boolean);
     const dlUrl = String(res?.download_url || res?.releases_url || "").trim();
+    const canNativeInstall = Boolean(window.webkit?.messageHandlers?.installAppUpdate);
+    const installFn = (canNativeInstall && (dlUrl || cleanLatest))
+      ? () => runShellAppUpdate({ version: cleanLatest, downloadUrl: dlUrl })
+      : null;
+
+    if (!hasUpdate && !isErr) {
+      openUpdateResultDialog({
+        title: "您使用的就是最新版！",
+        badge: "已是最新",
+        badgeTone: "ok",
+        message: cleanCur
+          ? ("Gemini Cooperation " + cleanCur + " 是当前的最新版本。")
+          : "当前已是最新版本。",
+        meta: metaParts.join("  ·  "),
+        actionUrl: (hotSynced && !installFn) ? dlUrl : "",
+        primaryFn: hotSynced ? installFn : null,
+        actionLabel: hotSynced && cleanLatest
+          ? (installFn ? ("更新底层安装包 v" + cleanLatest) : ("下载完整安装包 v" + cleanLatest))
+          : "",
+        closeLabel: "好",
+      });
+      return;
+    }
 
     openUpdateResultDialog({
-      title: hasUpdate ? "发现新版本" : isErr ? "检查更新失败" : "检查更新",
-      badge: hasUpdate ? "可升级" : isErr ? "异常" : "已是最新",
-      badgeTone: hasUpdate ? "warn" : isErr ? "danger" : "ok",
-      message: String(res?.message || (hasUpdate ? "发现新版本" : "当前已是最新版本")),
+      title: hasUpdate ? ("发现新版本 v" + cleanLatest) : "检查更新失败",
+      badge: hasUpdate ? "可升级" : "异常",
+      badgeTone: hasUpdate ? "warn" : "danger",
+      message: String(res?.message || (hasUpdate ? "发现新版本" : "检查更新失败")),
       meta: metaParts.join("  ·  "),
-      notes: (hasUpdate || hotSynced) ? String(res?.notes || "").trim() : "",
-      actionUrl: (hasUpdate || hotSynced) ? dlUrl : "",
-      actionLabel: hasUpdate
-        ? ("下载 v" + String(res?.latest_version || "").replace(/^v/, "") + " ↗")
-        : hotSynced
-          ? ("下载完整安装包 v" + String(res?.latest_version || "").replace(/^v/, "") + " ↗")
-          : "",
+      notes: hasUpdate ? String(res?.notes || "").trim() : "",
+      actionUrl: (hasUpdate && !installFn) ? dlUrl : "",
+      primaryFn: hasUpdate ? installFn : null,
+      actionLabel: hasUpdate ? (installFn ? "立即更新并重启" : ("下载 v" + cleanLatest + " ↗")) : "",
       retryFn: isErr ? () => runCheckAppUpdates() : null,
+      closeLabel: "好",
     });
   }
 
@@ -671,10 +840,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         });
         if (res && res.status === "sparkle_opened") {
           renderUpdateCheckResult(checkRes);
-          showUpdateCheckModal({
-            ...checkRes,
-            message: "发现新版本 v" + String(checkRes.latest_version || "") + "，已唤起系统更新窗口（如未弹出可点下方按钮直接下载）。",
-          });
+          // Sparkle 2 already presents its own native macOS update window; do not stack a second alert on top.
           return;
         }
         if (res) {
@@ -727,15 +893,15 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     }
     try {
       const info = await api("/api/cooperation/updates/hot");
-      const metaLine = [
-        info?.current_version ? ("当前版本 v" + info.current_version) : "",
-        info?.effective_build ? ("构建 " + info.effective_build) : "",
-      ].filter(Boolean).join("  ·  ");
+      const metaLine = info?.current_version ? ("当前版本 v" + String(info.current_version).replace(/^v/, "")) : "";
 
       if (!info?.has_hot_update) {
         if (info?.needs_shell_upgrade) {
+          const cleanLatest = String(info?.latest_version || "").replace(/^v/, "");
+          const canNativeInstall = Boolean(window.webkit?.messageHandlers?.installAppUpdate);
           renderUpdateCheckResult({
             has_update: true,
+            latest_version: cleanLatest,
             message: info.message,
             notes: info.notes,
             download_url: info.releases_url,
@@ -748,20 +914,26 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
               message: info.message,
               meta: metaLine,
               notes: info.notes || "",
-              actionUrl: info.releases_url || "",
-              actionLabel: "前往下载新版 .dmg ↗",
+              actionUrl: canNativeInstall ? "" : (info.releases_url || ""),
+              primaryFn: canNativeInstall ? () => runShellAppUpdate({ version: cleanLatest, downloadUrl: info.releases_url || "" }) : null,
+              actionLabel: canNativeInstall ? "立即更新并重启" : "前往下载新版 .dmg ↗",
+              closeLabel: "好",
             });
           }
         } else if (!silent) {
           const isErr = info?.status === "offline" || info?.status === "invalid_manifest" || info?.ok === false;
+          const cleanCur = String(info?.current_version || "").replace(/^v/, "");
           renderUpdateCheckResult({ has_update: false, message: info?.message || "热更新已是最新" });
           openUpdateResultDialog({
-            title: isErr ? "热更新检查失败" : "热更新检查结果",
+            title: isErr ? "热更新检查失败" : "您使用的就是最新版！",
             badge: isErr ? "连接异常" : "已是最新",
             badgeTone: isErr ? "danger" : "ok",
-            message: info?.message || "热更新已是最新",
+            message: isErr
+              ? (info?.message || "检查热更新失败")
+              : (cleanCur ? ("Gemini Cooperation " + cleanCur + " 是当前的最新版本。") : "当前已是最新版本。"),
             meta: metaLine,
             retryFn: isErr ? () => runHotUpdateFlow({ silent: false, autoApply: true }) : null,
+            closeLabel: "好",
           });
         }
         return info;
@@ -818,9 +990,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
           title: "正在应用热更新",
           badge: "下载中",
           badgeTone: "warn",
-          message: "正在下载并校验热更新包 v" + info.latest_version + "（约 " + sizeKb + " KB），网络较慢时请稍候…",
+          message: "正在下载并校验热更新包 v" + info.latest_version + "（约 " + sizeKb + " KB），请稍候…",
           meta: metaLine,
           closeLabel: "后台等待",
+          isProgress: true,
         });
       }
 
@@ -847,11 +1020,12 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       if (applyRes?.ok) {
         if (!silent) {
           openUpdateResultDialog({
-            title: "热更新成功",
+            title: "热更新已完成！",
             badge: "已生效",
             badgeTone: "ok",
-            message: "已热更新至 v" + info.latest_version + "（" + (info.latest_build || "") + "），正在无感重载界面（无需重装，权限保留）…",
+            message: "Gemini Cooperation " + String(info.latest_version || "").replace(/^v/, "") + " 已更新并正在无感重载界面。",
             meta: metaLine,
+            closeLabel: "好",
           });
         } else {
           toast("✓ 已自动热更新至 v" + info.latest_version + "（免重装生效）");
@@ -1148,6 +1322,13 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
   });
   document.getElementById("btnCheckAppUpdates")?.addEventListener("click", () => runCheckAppUpdates());
   document.getElementById("btnOpenUpdateDownload")?.addEventListener("click", () => {
+    if (window.webkit?.messageHandlers?.installAppUpdate && (lastUpdateDownloadUrl || lastUpdateCheckPayload?.latest_version)) {
+      runShellAppUpdate({
+        version: lastUpdateCheckPayload?.latest_version || "",
+        downloadUrl: lastUpdateDownloadUrl || "",
+      });
+      return;
+    }
     if (!lastUpdateDownloadUrl) return;
     if (window.webkit?.messageHandlers?.openExternalUrl) {
       window.webkit.messageHandlers.openExternalUrl.postMessage({ url: lastUpdateDownloadUrl });

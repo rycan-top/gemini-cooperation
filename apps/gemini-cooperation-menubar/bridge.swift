@@ -114,6 +114,36 @@ extension AppDelegate {
             return
         }
 
+        if message.name == "installAppUpdate" {
+            let body = message.body as? [String: Any] ?? [:]
+            let reqId = body["reqId"] as? String ?? ""
+            let downloadUrl = (body["download_url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let version = (body["version"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            performShellAppUpdate(reqId: reqId, downloadUrlString: downloadUrl, version: version)
+            return
+        }
+
+        if message.name == "showNativeUpdateAlert" {
+            let body = message.body as? [String: Any] ?? [:]
+            let reqId = body["reqId"] as? String ?? ""
+            let title = (body["title"] as? String ?? "检查更新").trimmingCharacters(in: .whitespacesAndNewlines)
+            let msg = (body["message"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let primaryBtn = (body["primaryButton"] as? String ?? "好").trimmingCharacters(in: .whitespacesAndNewlines)
+            let secondaryBtn = (body["secondaryButton"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let actionUrl = (body["actionUrl"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let style = (body["style"] as? String ?? "informational").trimmingCharacters(in: .whitespacesAndNewlines)
+            showNativeUpdateAlert(
+                reqId: reqId,
+                title: title.isEmpty ? "检查更新" : title,
+                message: msg,
+                primaryButton: primaryBtn.isEmpty ? "好" : primaryBtn,
+                secondaryButton: secondaryBtn,
+                actionUrl: actionUrl,
+                style: style
+            )
+            return
+        }
+
         if message.name == "openExternalUrl" {
             let body = message.body as? [String: Any] ?? [:]
             let raw = (body["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

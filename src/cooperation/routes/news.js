@@ -96,6 +96,15 @@ export async function handleNewsRoutes(req, res, pathname, url, ctx = {}) {
       tab: String(body?.tab || "").trim().toLowerCase(),
       maxItems: Number(body?.limit || 48),
       includeFallback: Boolean(body?.includeFallback),
+      onProgress: (prog) => {
+        if (prog?.batch_size > 0) {
+          ctx.broadcastSse?.("news_updated", {
+            action: "summarized",
+            summarized: prog.summarized || prog.batch_size,
+            partial: true,
+          });
+        }
+      },
     });
     if (outcome.summarized > 0) {
       ctx.broadcastSse?.("news_updated", {

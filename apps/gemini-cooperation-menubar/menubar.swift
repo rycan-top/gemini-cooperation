@@ -286,6 +286,8 @@ extension AppDelegate {
         config.userContentController.add(self, name: "openNotificationSettings")
         config.userContentController.add(self, name: "checkForUpdates")
         config.userContentController.add(self, name: "applyHotUpdate")
+        config.userContentController.add(self, name: "installAppUpdate")
+        config.userContentController.add(self, name: "showNativeUpdateAlert")
         config.userContentController.add(self, name: "openExternalUrl")
         webView = DragInterceptWebView(frame: panel.contentView!.bounds, configuration: config)
         webView.autoresizingMask = [.width, .height]

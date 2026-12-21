@@ -1061,6 +1061,7 @@
   }
 
   // Listen to SSE news_updated events to keep unread badges & list synced across windows
+  let sseRefreshTimer = null;
   const prevSse = window.__onCooperationSseEvent;
   window.__onCooperationSseEvent = (evtName, payload) => {
     try {
@@ -1076,7 +1077,11 @@
       updateTopTabDot();
       const newsView = document.getElementById("view-news");
       if (newsView && newsView.classList.contains("active")) {
-        fetchFeed({ force: false, silent: true });
+        clearTimeout(sseRefreshTimer);
+        sseRefreshTimer = setTimeout(() => {
+          sseRefreshTimer = null;
+          fetchFeed({ force: false, silent: true });
+        }, 220);
       }
     }
   };
