@@ -361,6 +361,197 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     }
   }
 
+  let _selfHandoffPollTimer = null;
+
+  async function attachSessionHandoffChip({ session_key = "", conv_id = "", title = "", silentToast = false } = {}) {
+    const qs = new URLSearchParams();
+    if (session_key) qs.set("session_key", session_key);
+    if (conv_id) qs.set("conv_id", conv_id);
+    if (title) qs.set("title", title);
+    const res = await api("/api/cooperation/sessions/handoff?" + qs.toString());
+    if (!res?.ok || !res.text) {
+      if (!silentToast) toast("未能读取该会话的续接上下文");
+      return null;
+    }
+    window.__COOPERATION_HUD__?.addAttachedChip?.({
+      kind: "session_handoff",
+      label: res.label || ("续接：" + (title || "历史会话")),
+      text: res.text,
+    });
+    if (!silentToast) {
+      const modeHint = res.has_summary ? "Gemini 总结" : "本地记录";
+      toast("已挂载「" + (res.label || "续接上下文") + "」（" + modeHint + " · " + (res.elapsed_ms ?? 0) + "ms，点胶囊可预览）");
+    }
+    return res;
+  }
+
+  function collectHandoffCandidateSessions(qLow) {
+    const seenKeys = new Set();
+    const seenTitles = new Set();
+    const list = [];
+    const genericTitles = new Set(["默认会话", "当前会话", "新会话", "Gemini", "Google Gemini"]);
+    const convByKey = new Map();
+    for (const c of (state.conversations || [])) {
+      if (c.session_key) convByKey.set(c.session_key, c);
+    }
+
+    for (const s of [...openGeminiSessions.values()]) {
+      if (!s?.session_key || s.session_key === "sess_default") continue;
+      const t = String(s.session_title || "").trim();
+      if (!t || genericTitles.has(t)) continue;
+      const matchedConv = convByKey.get(s.session_key);
+      const summary = String(matchedConv?.summary || "").trim();
+      const hay = (t + " " + summary + " " + (matchedConv?.folder_name || "")).toLowerCase();
+      if (qLow && !hay.includes(qLow)) continue;
+      seenKeys.add(s.session_key);
+      seenTitles.add(t.toLowerCase());
+      list.push({
+        action: "session_handoff",
+        session_key: s.session_key,
+        conv_id: matchedConv?.id || s.gemini_conv_id || "",
+        title: t,
+        label: "&" + t,
+        desc: summary ? summary.slice(0, 60) : (s.busy ? "当前打开 · 回复中" : "当前打开 · 本地 L1 秒出"),
+        kind: summary ? "⚡ 已有总结" : "已打开",
+      });
+    }
+
+    const convs = [...(state.conversations || [])].sort((a, b) =>
+      String(b.updated_at || b.created_at || "").localeCompare(String(a.updated_at || a.created_at || "")),
+    );
+    for (const c of convs) {
+      const t = String(c.title || "").trim();
+      if (!t || genericTitles.has(t)) continue;
+      if ((c.session_key && seenKeys.has(c.session_key)) || seenTitles.has(t.toLowerCase())) continue;
+      const summary = String(c.summary || "").trim();
+      const hay = (t + " " + summary + " " + (c.folder_name || "") + " " + (c.tags || []).join(" ")).toLowerCase();
+      if (qLow && !hay.includes(qLow)) continue;
+      if (c.session_key) seenKeys.add(c.session_key);
+      seenTitles.add(t.toLowerCase());
+      list.push({
+        action: "session_handoff",
+        session_key: c.session_key || "",
+        conv_id: c.id || c.gemini_conv_id || "",
+        title: t,
+        label: "&" + t,
+        desc: summary ? summary.slice(0, 60) : (c.folder_name ? ("目录：" + c.folder_name + " · 本地 L1 秒出") : "本地 L1 秒出（标题 + 提问 + git）"),
+        kind: summary ? "⚡ 已有总结" : "历史会话",
+      });
+      if (list.length >= 16) break;
+    }
+    return list.slice(0, 16);
+  }
+
+  async function runGeminiSelfHandoffFlow() {
+    if (_selfHandoffPollTimer) {
+      clearInterval(_selfHandoffPollTimer);
+      _selfHandoffPollTimer = null;
+    }
+    // Determine source session: prefer explicit selected session, else active Gemini session
+    let srcKey = "";
+    let srcTitle = "";
+    let srcConvId = "";
+    if (selectedQueueTarget.mode === "session" && selectedQueueTarget.session_key) {
+      srcKey = selectedQueueTarget.session_key;
+      srcTitle = selectedQueueTarget.session_title || "";
+      srcConvId = selectedQueueTarget.gemini_conv_id || "";
+    } else if (currentGeminiSession?.session_key && currentGeminiSession.session_key !== "sess_default") {
+      srcKey = currentGeminiSession.session_key;
+      srcTitle = currentGeminiSession.title || "";
+      srcConvId = currentGeminiSession.gemini_conv_id || "";
+    }
+    const meta = findConversationMetaForSession(srcKey, srcTitle);
+    if (meta) {
+      if (!srcKey && meta.session_key) srcKey = meta.session_key;
+      if (!srcTitle && meta.title) srcTitle = meta.title;
+      if (!srcConvId && meta.gemini_conv_id) srcConvId = meta.gemini_conv_id;
+    }
+    const genericTitles = new Set(["", "默认会话", "当前会话", "新会话", "Gemini", "Google Gemini"]);
+    if (!srcKey && genericTitles.has(srcTitle)) {
+      toast("请先切到要总结的旧会话，再执行 /handoff");
+      return;
+    }
+
+    const prevSummary = String(meta?.summary || "").trim();
+    const safeTitle = srcTitle || srcKey;
+    const summarizePrompt = [
+      "请用不超过 200 字精炼总结我们当前会话，供新会话无缝续接（包含：目标、已完成、关键文件与决策、下一步待办）。",
+      "如果可用，请调用 conv_organize 工具把该总结写入本会话的 summary 字段（title: " + JSON.stringify(safeTitle) + (srcKey ? (", session_key: " + JSON.stringify(srcKey)) : "") + (srcConvId ? (", gemini_conv_id: " + JSON.stringify(srcConvId)) : "") + "）；完成后只需简短回复「已保存会话总结」。",
+    ].join("");
+
+    toast("⚡ 正在让当前 Gemini 总结本会话，完成后自动切到新会话并挂载…");
+    const sendRes = await sendPayloadToGemini({
+      text: summarizePrompt,
+      auto_send: true,
+      targetSessionKey: srcKey,
+      targetSessionTitle: safeTitle,
+      targetConvId: srcConvId,
+      checkBusyAfterSwitch: false,
+      silentBackground: true,
+    });
+    if (!sendRes?.pasted) {
+      toast("发送总结指令未成功，已改用本地 L1 直接切新会话续接");
+      selectNewChatTarget({ toggle: false, focusInput: true, silent: true });
+      await attachSessionHandoffChip({ session_key: srcKey, conv_id: meta?.id || srcConvId, title: safeTitle });
+      return;
+    }
+
+    const startedAt = Date.now();
+    let sawBusy = false;
+    let idleStreak = 0;
+    const finishHandoff = async (usedGeminiSummary) => {
+      if (_selfHandoffPollTimer) {
+        clearInterval(_selfHandoffPollTimer);
+        _selfHandoffPollTimer = null;
+      }
+      try { await loadState(); } catch {}
+      selectNewChatTarget({ toggle: false, focusInput: true, silent: true });
+      const res = await attachSessionHandoffChip({
+        session_key: srcKey,
+        conv_id: meta?.id || srcConvId,
+        title: safeTitle,
+        silentToast: true,
+      });
+      if (res) {
+        toast(usedGeminiSummary
+          ? ("✓ Gemini 总结已保存！已自动切到新会话并挂载「" + res.label + "」")
+          : ("✓ 已自动切到新会话并挂载「" + res.label + "」（本地 L1 上下文）"));
+      }
+    };
+
+    _selfHandoffPollTimer = setInterval(async () => {
+      try {
+        const qs = new URLSearchParams();
+        if (srcKey) qs.set("session_key", srcKey);
+        if (meta?.id || srcConvId) qs.set("conv_id", meta?.id || srcConvId);
+        if (safeTitle) qs.set("title", safeTitle);
+        const hRes = await api("/api/cooperation/sessions/handoff?" + qs.toString());
+        const newSummary = String(hRes?.summary || "").trim();
+        if (newSummary && newSummary !== prevSummary) {
+          await finishHandoff(true);
+          return;
+        }
+        const elapsed = Date.now() - startedAt;
+        if (elapsed >= 4000) {
+          const busyInfo = await getDispatchBusyState({ includeSidebar: false });
+          if (busyInfo?.busy) {
+            sawBusy = true;
+            idleStreak = 0;
+          } else if (sawBusy || elapsed >= 14000) {
+            idleStreak += 1;
+            if (idleStreak >= 2) {
+              await finishHandoff(Boolean(newSummary));
+              return;
+            }
+          }
+        }
+        if (elapsed >= 45000) {
+          await finishHandoff(Boolean(newSummary));
+        }
+      } catch {}
+    }, 1500);
+  }
+
   function applyComposerCmdItem(item) {
     if (!item || !queueInputEl) return;
     const val = queueInputEl.value || "";
@@ -371,6 +562,28 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     if (item.action === "new_chat") {
       queueInputEl.value = (before + after).trimStart();
       selectNewChatTarget({ toggle: false, focusInput: true });
+      return;
+    }
+    if (item.action === "handoff_summarize") {
+      queueInputEl.value = (before + after).trimStart();
+      runGeminiSelfHandoffFlow().catch((err) => {
+        toast("自动总结交接失败：" + (err?.message || err));
+      });
+      return;
+    }
+    if (item.action === "session_handoff") {
+      const cleaned = (before + after.replace(/^\\s+/, "")).replace(/\\s{2,}/g, " ");
+      queueInputEl.value = cleaned;
+      const pos = Math.min(before.length, cleaned.length);
+      queueInputEl.setSelectionRange(pos, pos);
+      queueInputEl.focus();
+      attachSessionHandoffChip({
+        session_key: item.session_key || "",
+        conv_id: item.conv_id || "",
+        title: item.title || "",
+      }).catch((err) => {
+        toast("加载历史会话上下文失败：" + (err?.message || err));
+      });
       return;
     }
     if (item.action === "clear_input") {
@@ -411,7 +624,11 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       closeComposerCmdPopover();
       return;
     }
-    const headTitle = trigger === "@" ? "@ 提及 MCP / Gemini 扩展（发送时自动联动绑定）" : "/ 提示词模板与快捷指令";
+    const headTitle = trigger === "@"
+      ? "@ 提及 MCP / Gemini 扩展（发送时自动联动绑定）"
+      : trigger === "&"
+        ? "& 续接历史会话上下文（选中即挂胶囊，点击胶囊可预览）"
+        : "/ 提示词模板与快捷指令";
     composerCmdPopEl.innerHTML =
       '<div class="composer-cmd-head"><span>' + esc(headTitle) + '</span><span>↑↓ 选择 · ↵/Tab 填入 · Esc 关闭</span></div>' +
       items.map((it, idx) =>
@@ -439,8 +656,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     if (!queueInputEl || !composerCmdPopEl) return;
     const cursor = queueInputEl.selectionStart ?? (queueInputEl.value || "").length;
     const beforeCursor = (queueInputEl.value || "").slice(0, cursor);
-    // Match @query or /query at start of text or after whitespace
-    const m = beforeCursor.match(/(?:^|\\s)([@\\/])([^\\n@\\/]{0,36})$/);
+    // Match @query, /query, or &query at start of text or after whitespace
+    const m = beforeCursor.match(/(?:^|\\s)([@\\/&])([^\\n@\\/&]{0,36})$/);
     if (!m) {
       if (composerCmdState.open) closeComposerCmdPopover();
       return;
@@ -470,8 +687,12 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       if (query && !query.includes("  ") && !filtered.some((x) => x.name.toLowerCase() === qLow)) {
         items.push({ action: "mention", name: query, label: "+ 使用并记住 @" + query, desc: "自定义 MCP / 扩展名称", kind: "自定义" });
       }
+    } else if (trigger === "&") {
+      const candidates = collectHandoffCandidateSessions(qLow);
+      for (const c of candidates) items.push(c);
     } else if (trigger === "/") {
       const builtins = [
+        { action: "handoff_summarize", label: "/handoff", desc: "让当前 Gemini 总结本会话并自动切新会话挂载续接", kind: "交接" },
         { action: "new_chat", label: "/new", desc: "新建独立 Gemini 会话", kind: "指令" },
         { action: "clear_input", label: "/clear", desc: "清空当前输入框与附件", kind: "指令" },
       ];
@@ -513,9 +734,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
   queueInputEl.addEventListener("input", (e) => {
     // Never block Chinese/Japanese IME composition keystrokes
     if (e && e.isComposing) return;
-    // Ultra-fast path: when popover is closed and text has neither / nor @, skip autocomplete completely
+    // Ultra-fast path: when popover is closed and text has neither /, @, nor &, skip autocomplete completely
     const val = queueInputEl.value || "";
-    if (!composerCmdState.open && !val.includes("@") && !val.trimStart().startsWith("/")) return;
+    if (!composerCmdState.open && !val.includes("@") && !val.includes("&") && !val.trimStart().startsWith("/")) return;
     if (_composerInputRaf) cancelAnimationFrame(_composerInputRaf);
     _composerInputRaf = requestAnimationFrame(() => {
       _composerInputRaf = 0;
@@ -524,7 +745,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
   });
   queueInputEl.addEventListener("compositionend", () => {
     const val = queueInputEl.value || "";
-    if (composerCmdState.open || val.includes("@") || val.trimStart().startsWith("/")) {
+    if (composerCmdState.open || val.includes("@") || val.includes("&") || val.trimStart().startsWith("/")) {
       updateComposerCmdAutocomplete();
     }
   });

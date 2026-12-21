@@ -145,6 +145,7 @@ export function registerCooperationTools(server) {
       id: z.string().optional().describe("Existing local record ID"),
       title: z.string().optional().describe("Conversation title (required when creating a new record)"),
       gemini_conv_id: z.string().optional().describe("Official Gemini conversation ID (e.g. from URL /app/<id>)"),
+      session_key: z.string().optional().describe("Local session key (e.g. sess_xxxxxxxx)"),
       folder_name: z.string().optional().describe("Target folder name (auto-created if missing)"),
       tags: z.array(z.string()).optional().describe("Tag list"),
       is_starred: z.boolean().optional().describe("Star/pin this conversation"),

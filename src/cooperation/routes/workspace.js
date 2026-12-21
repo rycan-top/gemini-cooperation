@@ -9,11 +9,14 @@ const execFileAsync = promisify(execFile);
 import {
   addPromptHistory,
   getAllSettings,
+  getConversationById,
   getFolderById,
   getSessionDraft,
   getSetting,
+  listConversations,
   listFolders,
   listPromptHistory,
+  listQueueItems,
   saveSessionDraft,
   setSetting,
   upsertFolder,
@@ -422,6 +425,153 @@ export async function handleWorkspaceRoutes(req, res, pathname, url, ctx) {
     const session_key = url?.searchParams?.get("session_key") || "";
     const limit = Number(url?.searchParams?.get("limit") || 50);
     sendJson(res, 200, { ok: true, items: listPromptHistory({ session_key, limit }) });
+    return true;
+  }
+
+  if (pathname === "/api/cooperation/sessions/handoff" && req.method === "GET") {
+    const t0 = Date.now();
+    const qSessionKey = String(url?.searchParams?.get("session_key") || "").trim();
+    const qConvId = String(url?.searchParams?.get("conv_id") || "").trim();
+    const qTitle = String(url?.searchParams?.get("title") || "").trim();
+    const qWorkspace = String(url?.searchParams?.get("workspace_dir") || "").trim();
+
+    let conv = null;
+    if (qConvId) {
+      conv = getConversationById(qConvId);
+    }
+    if (!conv && (qSessionKey || qTitle)) {
+      const allConvs = listConversations({ limit: 500 });
+      conv = allConvs.find((c) =>
+        (qSessionKey && c.session_key === qSessionKey) ||
+        (qConvId && (c.id === qConvId || c.gemini_conv_id === qConvId)) ||
+        (qTitle && c.title === qTitle),
+      ) || null;
+    }
+
+    const effectiveSessionKey = String(conv?.session_key || qSessionKey || "").trim();
+    const effectiveTitle = String(conv?.title || qTitle || effectiveSessionKey || "历史会话").trim();
+
+    // Strip any previous injected handoff block so chained handoffs stay compact
+    const cleanPromptLine = (raw) => {
+      let s = String(raw || "").trim();
+      s = s.replace(/^\[续接历史会话：[\s\S]*?(?:\n\n|$)/, "").trim();
+      s = s.replace(/\s+/g, " ").trim();
+      if (!s) return "";
+      return s.length > 150 ? s.slice(0, 150) + "…" : s;
+    };
+
+    const rawRecords = [];
+    if (effectiveSessionKey && effectiveSessionKey !== "sess_default") {
+      const histRows = listPromptHistory({ session_key: effectiveSessionKey, limit: 30 })
+        .filter((r) => r.session_key === effectiveSessionKey);
+      for (const r of histRows) {
+        rawRecords.push({ text: r.content, ts: r.created_at || "" });
+      }
+    }
+    const queueRows = listQueueItems("").filter((q) => {
+      if (effectiveSessionKey && effectiveSessionKey !== "sess_default" && q.session_key === effectiveSessionKey) return true;
+      if (effectiveTitle && q.session_title && q.session_title === effectiveTitle) return true;
+      return false;
+    });
+    for (const q of queueRows) {
+      rawRecords.push({ text: q.content, ts: q.sent_at || q.updated_at || q.created_at || "" });
+    }
+    rawRecords.sort((a, b) => String(b.ts).localeCompare(String(a.ts)));
+
+    const seen = new Set();
+    const recentPrompts = [];
+    for (const rec of rawRecords) {
+      const cleaned = cleanPromptLine(rec.text);
+      if (!cleaned || seen.has(cleaned)) continue;
+      seen.add(cleaned);
+      recentPrompts.push(cleaned);
+      if (recentPrompts.length >= 5) break;
+    }
+    recentPrompts.reverse(); // chronological order for natural reading
+
+    // Gather active workspace git status + last 3 commits locally (pure local, zero external API)
+    let wsDir = "";
+    try {
+      wsDir = getEffectiveWorkspaceDir(qWorkspace);
+    } catch {
+      wsDir = "";
+    }
+    let gitBranch = "";
+    let gitStatusLines = [];
+    let gitCommits = [];
+    let hasGit = false;
+    if (wsDir && fs.existsSync(wsDir)) {
+      const [brRes, stRes, logRes] = await Promise.allSettled([
+        runGit(wsDir, ["rev-parse", "--abbrev-ref", "HEAD"]),
+        runGit(wsDir, ["status", "--short"]),
+        runGit(wsDir, ["log", "-n", "3", "--oneline"]),
+      ]);
+      if (brRes.status === "fulfilled" && brRes.value?.stdout?.trim()) {
+        hasGit = true;
+        gitBranch = brRes.value.stdout.trim();
+      }
+      if (stRes.status === "fulfilled") {
+        hasGit = true;
+        gitStatusLines = String(stRes.value?.stdout || "")
+          .split("\n")
+          .map((l) => l.trimEnd())
+          .filter(Boolean)
+          .slice(0, 12);
+      }
+      if (logRes.status === "fulfilled" && logRes.value?.stdout?.trim()) {
+        hasGit = true;
+        gitCommits = logRes.value.stdout
+          .trim()
+          .split("\n")
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .slice(0, 3);
+      }
+    }
+
+    const lines = [`[续接历史会话：${effectiveTitle}]`];
+    const convSummary = String(conv?.summary || "").trim().replace(/\s+/g, " ");
+    if (convSummary) {
+      lines.push(`- 会话摘要：${convSummary.length > 220 ? convSummary.slice(0, 220) + "…" : convSummary}`);
+    }
+    const convNotes = String(conv?.notes || "").trim().replace(/\s+/g, " ");
+    if (convNotes) {
+      lines.push(`- 备注：${convNotes.length > 180 ? convNotes.slice(0, 180) + "…" : convNotes}`);
+    }
+    if (recentPrompts.length > 0) {
+      lines.push("- 最近核心提问：");
+      recentPrompts.forEach((p, idx) => {
+        lines.push(`  ${idx + 1}. ${p}`);
+      });
+    }
+    if (hasGit && wsDir) {
+      const wsName = path.basename(wsDir);
+      lines.push(`- 当前工作区（${wsName}${gitBranch ? ` · ${gitBranch}` : ""}）：`);
+      if (gitStatusLines.length > 0) {
+        lines.push(`  - git status：${gitStatusLines.join(" | ")}`);
+      } else {
+        lines.push("  - git status：工作区干净");
+      }
+      if (gitCommits.length > 0) {
+        lines.push("  - 最近 3 条提交：");
+        gitCommits.forEach((c) => lines.push(`    - ${c}`));
+      }
+    }
+
+    const shortTitle = effectiveTitle.length > 16 ? effectiveTitle.slice(0, 16) + "…" : effectiveTitle;
+    sendJson(res, 200, {
+      ok: true,
+      session_key: effectiveSessionKey,
+      conv_id: conv?.id || qConvId || "",
+      title: effectiveTitle,
+      label: `续接：${shortTitle}`,
+      has_summary: Boolean(convSummary),
+      summary: convSummary,
+      prompt_count: recentPrompts.length,
+      has_git: hasGit,
+      elapsed_ms: Date.now() - t0,
+      text: lines.join("\n"),
+    });
     return true;
   }
 

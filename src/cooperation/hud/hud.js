@@ -250,6 +250,41 @@
   }
 
   // ===== 2. CONTEXT CHIPS, @FILE AUTOCOMPLETE, DRAFT & HISTORY =====
+  let previewingChipId = "";
+
+  function renderChipPreview() {
+    const box = document.getElementById("chipPreviewBox");
+    if (!box) return;
+    const chip = previewingChipId ? attachedChips.find((x) => x.id === previewingChipId) : null;
+    if (!chip) {
+      previewingChipId = "";
+      box.style.display = "none";
+      box.innerHTML = "";
+      return;
+    }
+    box.style.display = "block";
+    box.innerHTML =
+      '<div class="chip-preview-head">' +
+        '<span class="chip-preview-title">' + esc(chip.label) + '（发送时将自动附带在消息前）</span>' +
+        '<div class="chip-preview-actions">' +
+          '<button type="button" class="btn xs" data-chip-preview-close>收起</button>' +
+          '<button type="button" class="btn xs danger" data-chip-preview-rm>移除</button>' +
+        '</div>' +
+      '</div>' +
+      '<pre class="chip-preview-body">' + esc(chip.text || "") + '</pre>';
+    box.querySelector("[data-chip-preview-close]")?.addEventListener("click", () => {
+      previewingChipId = "";
+      renderAttachedChips();
+    });
+    box.querySelector("[data-chip-preview-rm]")?.addEventListener("click", () => {
+      const rmId = chip.id;
+      previewingChipId = "";
+      attachedChips = attachedChips.filter((x) => x.id !== rmId);
+      renderAttachedChips();
+      scheduleDraftSave();
+    });
+  }
+
   function renderAttachedChips() {
     const bar = document.getElementById("composerChipsBar");
     if (!bar) return;
@@ -258,29 +293,50 @@
         (c) =>
           '<span class="ctx-attached-pill' +
           (c.kind === "project" ? " project" : "") +
+          (c.kind === "session_handoff" ? " handoff" : "") +
           (c.auto ? " auto" : "") +
+          (previewingChipId === c.id ? " active" : "") +
           '" title="' +
-          esc((c.auto ? "自动附带（发送前可点 × 移除）\n" : "") + c.text.slice(0, 260)) +
-          '"><span>' +
+          esc((c.auto ? "自动附带（点击可预览，点 × 移除）\n" : "点击预览完整上下文\n") + c.text.slice(0, 260)) +
+          '"><span class="ctx-pill-label" role="button" tabindex="0" data-preview-chip="' +
+          esc(c.id) +
+          '">' +
           esc((c.auto ? "自动 · " : "") + c.label) +
           '</span><button type="button" data-rm-chip="' +
           esc(c.id) +
           '" aria-label="移除上下文">×</button></span>',
       )
       .join("");
+    bar.querySelectorAll("[data-preview-chip]").forEach((el) => {
+      const toggle = () => {
+        const cid = el.getAttribute("data-preview-chip") || "";
+        previewingChipId = previewingChipId === cid ? "" : cid;
+        renderAttachedChips();
+      };
+      el.onclick = toggle;
+      el.onkeydown = (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          toggle();
+        }
+      };
+    });
     bar.querySelectorAll("[data-rm-chip]").forEach((btn) => {
-      btn.onclick = () => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
         const removed = attachedChips.find((x) => x.id === btn.dataset.rmChip);
         if (removed?.auto && removed.kind) {
           const sk = removed.auto_session_key || autoTargetInfo().session_key || "";
           if (sk) dismissedAutoChips.add(sk + "::" + removed.kind);
           if (removed.auto_is_new_session) dismissedAutoChips.add("__new__::" + removed.kind);
         }
+        if (previewingChipId === btn.dataset.rmChip) previewingChipId = "";
         attachedChips = attachedChips.filter((x) => x.id !== btn.dataset.rmChip);
         renderAttachedChips();
         scheduleDraftSave();
       };
     });
+    renderChipPreview();
   }
 
   function addAttachedChip(chip) {
@@ -1411,6 +1467,7 @@
   };
 
   window.__COOPERATION_HUD__ = {
+    addAttachedChip,
     composeFinalMessage(rawText) {
       const clean = String(rawText || "").trim();
       if (!attachedChips.length) return clean;

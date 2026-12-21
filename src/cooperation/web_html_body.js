@@ -145,9 +145,10 @@ export function renderCooperationBody() {
         </div>
       </div>
       <div id="composerChipsBar" class="composer-chips-bar"></div>
+      <div id="chipPreviewBox" class="chip-preview-box" style="display:none;" role="region" aria-label="已挂载上下文预览"></div>
       <div id="unifiedComposerBox" class="unified-input-box">
-        <div id="composerCmdPopover" class="composer-cmd-popover" role="listbox" aria-label="快捷指令与 @ 提及补全"></div>
-        <textarea id="queueInput" rows="3" placeholder="输入消息，输入 @ 提及扩展/MCP，输入 / 调用模板，⌘V 粘贴或拖入图片与文件…（↵ 发送，⇧↵ 换行）"></textarea>
+        <div id="composerCmdPopover" class="composer-cmd-popover" role="listbox" aria-label="快捷指令、& 续接历史会话与 @ 提及补全"></div>
+        <textarea id="queueInput" rows="3" placeholder="输入消息，输入 & 续接历史会话，@ 提及扩展/MCP，/ 调用模板或 /handoff，⌘V 粘贴图片…（↵ 发送，⇧↵ 换行）"></textarea>
         <div id="queueImagePreviewBar" class="unified-img-strip" style="display:none;"></div>
         <div class="unified-composer-footer">
           <div style="display:flex; align-items:center; gap:8px;">
