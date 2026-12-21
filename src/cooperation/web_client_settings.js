@@ -363,12 +363,12 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       const verBadge = document.getElementById("appVersionBadge");
       const shellVer = String(payload.appVersion).replace(/^v/, "");
       const hotVer = String(payload.hotVersion || "").replace(/^v/, "");
+      const effectiveVer = (payload.hotActive && hotVer) ? hotVer : shellVer;
       if (verBadge) {
-        if (payload.hotActive && hotVer && hotVer !== shellVer) {
-          verBadge.textContent = "壳 v" + shellVer + " · 热更 v" + hotVer;
-        } else {
-          verBadge.textContent = "已安装 v" + shellVer;
-        }
+        verBadge.textContent = "当前 v" + effectiveVer;
+        verBadge.title = (payload.hotActive && hotVer && hotVer !== shellVer)
+          ? ("当前版本 v" + effectiveVer + "（底层壳 v" + shellVer + "）")
+          : ("当前版本 v" + effectiveVer);
       }
     }
     const axBadge = document.getElementById("onbAxBadge");
@@ -596,7 +596,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       dlBtn.textContent = hasUpdate
         ? ("下载 v" + String(res?.latest_version || "").replace(/^v/, "") + " ↗")
         : res?.hot_already_at_latest
-          ? ("升级原生壳 v" + String(res?.latest_version || "").replace(/^v/, "") + " ↗")
+          ? ("下载完整安装包 v" + String(res?.latest_version || "").replace(/^v/, "") + " ↗")
           : "前往 Releases ↗";
     }
   }
@@ -606,15 +606,14 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     const hasUpdate = Boolean(res?.has_update);
     const hotSynced = Boolean(res?.hot_already_at_latest) || status === "hot_synced_shell_behind";
     const isErr = status === "offline" || res?.ok === false;
-    const shellV = res?.shell_version ? ("原生壳 v" + String(res.shell_version).replace(/^v/, "")) : "";
-    const curV = res?.current_version ? ("当前运行 v" + String(res.current_version).replace(/^v/, "")) : "";
-    const latestV = res?.latest_version ? ("官方最新 v" + String(res.latest_version).replace(/^v/, "")) : "";
-    const metaParts = [shellV, curV && curV !== shellV.replace("原生壳", "当前运行") ? curV : "", latestV].filter(Boolean);
+    const curV = res?.current_version ? ("当前版本 v" + String(res.current_version).replace(/^v/, "")) : "";
+    const latestV = res?.latest_version ? ("最新版本 v" + String(res.latest_version).replace(/^v/, "")) : "";
+    const metaParts = [curV, latestV].filter(Boolean);
     const dlUrl = String(res?.download_url || res?.releases_url || "").trim();
 
     openUpdateResultDialog({
-      title: hasUpdate ? "发现新版本" : hotSynced ? "已是最新功能版本" : isErr ? "检查更新失败" : "检查更新",
-      badge: hasUpdate ? "可升级" : hotSynced ? "热更已最新" : isErr ? "异常" : "已是最新",
+      title: hasUpdate ? "发现新版本" : isErr ? "检查更新失败" : "检查更新",
+      badge: hasUpdate ? "可升级" : isErr ? "异常" : "已是最新",
       badgeTone: hasUpdate ? "warn" : isErr ? "danger" : "ok",
       message: String(res?.message || (hasUpdate ? "发现新版本" : "当前已是最新版本")),
       meta: metaParts.join("  ·  "),
@@ -623,7 +622,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       actionLabel: hasUpdate
         ? ("下载 v" + String(res?.latest_version || "").replace(/^v/, "") + " ↗")
         : hotSynced
-          ? ("按需升级原生壳 v" + String(res?.latest_version || "").replace(/^v/, "") + " ↗")
+          ? ("下载完整安装包 v" + String(res?.latest_version || "").replace(/^v/, "") + " ↗")
           : "",
       retryFn: isErr ? () => runCheckAppUpdates() : null,
     });
@@ -729,8 +728,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     try {
       const info = await api("/api/cooperation/updates/hot");
       const metaLine = [
-        info?.shell_version ? ("原生壳 v" + info.shell_version) : "",
-        info?.current_version ? ("当前运行 v" + info.current_version) : "",
+        info?.current_version ? ("当前版本 v" + info.current_version) : "",
         info?.effective_build ? ("构建 " + info.effective_build) : "",
       ].filter(Boolean).join("  ·  ");
 

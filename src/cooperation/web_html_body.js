@@ -825,11 +825,13 @@ flowchart LR
   <div class="settings-section-title">高级与更新</div>
   <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;padding-right:4px;">
     <span>应用更新与引导</span>
-    <span id="appVersionBadge" class="tag-quiet">${(() => {
+    <span id="appVersionBadge" class="tag-quiet"${(() => {
       const rt = getHotUpdateRuntimeInfo();
-      return rt.hot_active && rt.current_version && rt.shell_version && rt.current_version !== rt.shell_version
-        ? `壳 v${rt.shell_version} · 热更 v${rt.current_version}`
-        : `已安装 v${getCurrentAppVersion()}`;
+      const ver = rt.current_version || getCurrentAppVersion();
+      const tip = rt.hot_active && rt.shell_version && rt.shell_version !== ver
+        ? ` title="当前版本 v${ver}（底层壳 v${rt.shell_version}）"`
+        : "";
+      return `${tip}>当前 v${ver}`;
     })()}</span>
   </div>
   <div class="settings-group">

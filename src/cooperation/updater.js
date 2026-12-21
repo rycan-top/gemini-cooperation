@@ -256,9 +256,9 @@ export async function checkForUpdates({
     message: hasUpdate
       ? dmgOnly
         ? `发现新版本 v${latest.version}（当前 v${currentVersion}）；Windows/Linux 请 git pull 后重启（.dmg 仅适用于 macOS）`
-        : `发现新版本 v${latest.version}（当前安装包 v${shellVersion}${hotActive && currentVersion !== shellVersion ? `，已热更至 v${currentVersion}` : ""}）`
+        : `发现新版本 v${latest.version}（当前 v${currentVersion}）`
       : hotAlreadyAtLatest
-        ? `核心功能已通过热更新升级至最新 v${currentVersion}（原生壳为 v${shellVersion}，无需重复更新；如需同步升级原生壳可按需下载 v${latest.version} 安装包）`
+        ? `当前已是最新版本（v${currentVersion}）；如需同步更新底层安装包，可按需下载 v${latest.version}`
         : `当前已是最新版本（v${currentVersion}）`,
     ...(dmgOnly && hasUpdate
       ? { unsupported: true, code: "UNSUPPORTED_PLATFORM", feature: "dmg-update" }

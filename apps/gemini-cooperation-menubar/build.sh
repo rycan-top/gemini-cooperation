@@ -145,7 +145,9 @@ APP_VERSION="${APP_VERSION#v}"
 REPO_SLUG="${COOPERATION_GITHUB_REPO:-rycan-top/gemini-cooperation}"
 BUNDLE_ID="${COOPERATION_BUNDLE_ID:-local.macmcp.gemini-cooperation-menubar}"
 SPARKLE_FEED_URL="${COOPERATION_SPARKLE_FEED_URL:-https://github.com/${REPO_SLUG}/releases/latest/download/appcast.xml}"
-SPARKLE_PUBLIC_KEY="${SPARKLE_PUBLIC_ED_KEY:-}"
+# Public EdDSA key matching GitHub Releases appcast.xml (safe to embed; CI may still override via SPARKLE_PUBLIC_ED_KEY).
+DEFAULT_SPARKLE_PUBLIC_ED_KEY="pFiNDXb7eN8+wBTnjYGZ0C9pC8BMpp9TqdtoH22qM/8="
+SPARKLE_PUBLIC_KEY="${SPARKLE_PUBLIC_ED_KEY:-${DEFAULT_SPARKLE_PUBLIC_ED_KEY}}"
 # Normalize/validate the Sparkle public key before embedding it. A malformed
 # value (label, quotes, the 88-char private key pasted by mistake) would
 # otherwise ship silently and make every Sparkle update fail verification

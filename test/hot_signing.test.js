@@ -154,7 +154,7 @@ test("checkForUpdates distinguishes hot-synced latest vs older shell (no duplica
     assert.equal(res.hot_already_at_latest, true);
     assert.equal(res.shell_behind, true);
     assert.equal(res.status, "hot_synced_shell_behind");
-    assert.ok(res.message.includes("1.5.6") && res.message.includes("1.5.5"));
+    assert.ok(res.message.includes("当前已是最新版本（v1.5.6）"));
 
     // Both shell and running are 1.5.6 -> clean up_to_date without misleading "热更新已是最新" copy
     process.env.GEMINI_COOPERATION_SHELL_VERSION = "1.5.6";

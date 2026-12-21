@@ -13,8 +13,21 @@ import Sparkle
 // Split from main.swift (pure move; private -> internal for cross-file access).
 
 extension AppDelegate {
+    func hasValidSparklePublicKey() -> Bool {
+        let raw = (Bundle.main.infoDictionary?["SUPublicEDKey"] as? String ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw.count == 44 && raw.hasSuffix("=")
+    }
+
     func setupUpdater() {
         #if SPARKLE_ENABLED
+        guard hasValidSparklePublicKey() else {
+            // Without SUPublicEDKey in Info.plist, Sparkle 2 fails EdDSA verification with a
+            // generic "An error occurred while downloading the update." dialog. Fall back to the
+            // built-in appcast checker + direct download modal instead.
+            sparkleUpdaterController = nil
+            return
+        }
         let controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
         controller.updater.automaticallyChecksForUpdates = autoCheckUpdatesEnabled
         sparkleUpdaterController = controller
@@ -335,7 +348,7 @@ extension AppDelegate {
 
     func isSparkleAvailable() -> Bool {
         #if SPARKLE_ENABLED
-        return true
+        return sparkleUpdaterController != nil && hasValidSparklePublicKey()
         #else
         return false
         #endif
