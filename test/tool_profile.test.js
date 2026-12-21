@@ -12,11 +12,11 @@ import {
   writeToolProfileToEnvFile,
 } from "../src/tool_profile.js";
 
-// six scenario groups; default + fallback: unset/invalid -> all (70 tools)
-assert.equal(DEFAULT_TOOL_PROFILE, "all");
-assert.equal(resolveToolProfile(undefined), "all");
-assert.equal(resolveToolProfile(""), "all");
-assert.equal(resolveToolProfile("bogus"), "all");
+// six scenario groups; default + fallback: unset/invalid -> coding (21 tools, token-lean)
+assert.equal(DEFAULT_TOOL_PROFILE, "coding");
+assert.equal(resolveToolProfile(undefined), "coding");
+assert.equal(resolveToolProfile(""), "coding");
+assert.equal(resolveToolProfile("bogus"), "coding");
 assert.equal(resolveToolProfile("ALL"), "all");
 assert.equal(resolveToolProfile(" desktop "), "desktop");
 for (const p of ["coding", "desktop", "terminal", "antigravity", "cooperation", "all"]) {
@@ -65,9 +65,9 @@ const written = fs.readFileSync(envPath, "utf8");
 assert.ok(written.includes("# keep me") && written.includes("OTHER=1"), "other .env lines preserved");
 writeToolProfileToEnvFile("dev-coding", envPath);
 assert.equal(readCurrentToolProfile(envPath), "coding");
-// invalid value in file -> default (all); legacy value in file maps
+// invalid value in file -> default (coding); legacy value in file maps
 fs.writeFileSync(envPath, "MAC_MCP_TOOL_PROFILE=bogus\n");
-assert.equal(readCurrentToolProfile(envPath), "all");
+assert.equal(readCurrentToolProfile(envPath), "coding");
 fs.writeFileSync(envPath, "MAC_MCP_TOOL_PROFILE=full\n");
 assert.equal(readCurrentToolProfile(envPath), "all");
 fs.rmSync(dir, { recursive: true, force: true });
@@ -81,10 +81,10 @@ for (const opt of TOOL_PROFILE_OPTIONS) {
   assert.equal(catalog.total, opt.tool_count, `${opt.value} tool_count drift: catalog=${catalog.total} option=${opt.tool_count}`);
   assert.equal(catalog.profile, opt.value);
 }
-// unset env -> all catalog (70)
+// unset env -> coding catalog (21)
 delete process.env.MAC_MCP_TOOL_PROFILE;
-assert.equal(getMcpToolCatalog().profile, "all");
-assert.equal(getMcpToolCatalog().total, 70);
+assert.equal(getMcpToolCatalog().profile, "coding");
+assert.equal(getMcpToolCatalog().total, 21);
 if (prev === undefined) delete process.env.MAC_MCP_TOOL_PROFILE;
 else process.env.MAC_MCP_TOOL_PROFILE = prev;
 

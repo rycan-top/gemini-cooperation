@@ -81,12 +81,14 @@ test("hot-update skips older/equal remote build when GCBundledBuild is newer (no
     GEMINI_COOPERATION_BUNDLED_BUILD: process.env.GEMINI_COOPERATION_BUNDLED_BUILD,
     GEMINI_COOPERATION_HOT_ACTIVE: process.env.GEMINI_COOPERATION_HOT_ACTIVE,
     GEMINI_COOPERATION_HOT_BUILD: process.env.GEMINI_COOPERATION_HOT_BUILD,
+    GEMINI_COOPERATION_HOT_META_PATH: process.env.GEMINI_COOPERATION_HOT_META_PATH,
   };
   try {
     process.env.GEMINI_COOPERATION_SHELL_VERSION = curVer;
     process.env.GEMINI_COOPERATION_BUNDLED_BUILD = "20261219163919-b12f7bac";
     process.env.GEMINI_COOPERATION_HOT_ACTIVE = "0";
     process.env.GEMINI_COOPERATION_HOT_BUILD = "";
+    process.env.GEMINI_COOPERATION_HOT_META_PATH = "";
 
     // Older remote build than bundled build -> MUST NOT trigger hot update
     const older = await checkForHotUpdate({ manifestUrl });
@@ -110,6 +112,8 @@ test("hot-update skips older/equal remote build when GCBundledBuild is newer (no
     const updaterSwift = fs.readFileSync(path.join(repoRoot, "apps/gemini-cooperation-menubar/updater_shell.swift"), "utf8");
     assert.ok(engineSwift.includes("GEMINI_COOPERATION_BUNDLED_BUILD"), "engine passes bundled build to Node");
     assert.ok(updaterSwift.includes("build <= bundledBuild"), "shell refuses applying stale hot bundle");
+    assert.ok(updaterSwift.includes("activeResolved.hotVersion"), "shell deduplicates hot update against active hotVersion, not shellVersion");
+    assert.ok(updaterSwift.includes("/api/cooperation/updates/hot"), "menu bar fallback update check also queries hot updates");
   } finally {
     server.close();
     for (const [k, v] of Object.entries(prevEnv)) {
@@ -141,6 +145,7 @@ test("checkForUpdates distinguishes hot-synced latest vs older shell (no duplica
     GEMINI_COOPERATION_SHELL_VERSION: process.env.GEMINI_COOPERATION_SHELL_VERSION,
     GEMINI_COOPERATION_HOT_ACTIVE: process.env.GEMINI_COOPERATION_HOT_ACTIVE,
     GEMINI_COOPERATION_HOT_BUILD: process.env.GEMINI_COOPERATION_HOT_BUILD,
+    GEMINI_COOPERATION_HOT_META_PATH: process.env.GEMINI_COOPERATION_HOT_META_PATH,
   };
   try {
     // Shell is 1.5.5, hot-update already upgraded running code to 1.5.6
@@ -148,6 +153,7 @@ test("checkForUpdates distinguishes hot-synced latest vs older shell (no duplica
     process.env.GEMINI_COOPERATION_SHELL_VERSION = "1.5.5";
     process.env.GEMINI_COOPERATION_HOT_ACTIVE = "1";
     process.env.GEMINI_COOPERATION_HOT_BUILD = "20261220120000-abc";
+    process.env.GEMINI_COOPERATION_HOT_META_PATH = "";
 
     const res = await checkForUpdates({ appcastUrl, currentVersion: "1.5.6" });
     assert.equal(res.has_update, false);
@@ -165,6 +171,63 @@ test("checkForUpdates distinguishes hot-synced latest vs older shell (no duplica
     assert.ok(upToDate.message.includes("当前已是最新版本"));
   } finally {
     server.close();
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
+test("checkForHotUpdate respects on-disk .hot-meta.json to prevent duplicate hot updates", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hot-meta-idempotent-"));
+  const metaPath = path.join(tmpDir, ".hot-meta.json");
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({
+      version: "1.5.7",
+      build: "20261221120000-abcdef12",
+      min_shell_version: "1.5.1",
+      bundle_url: "https://example.com/hot-bundle.tar.gz",
+      sha256: "b".repeat(64),
+      size_bytes: 204800,
+    }));
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+  const manifestUrl = `http://127.0.0.1:${port}/hot-manifest.json`;
+
+  const prevEnv = {
+    GEMINI_COOPERATION_APP_VERSION: process.env.GEMINI_COOPERATION_APP_VERSION,
+    GEMINI_COOPERATION_SHELL_VERSION: process.env.GEMINI_COOPERATION_SHELL_VERSION,
+    GEMINI_COOPERATION_HOT_ACTIVE: process.env.GEMINI_COOPERATION_HOT_ACTIVE,
+    GEMINI_COOPERATION_HOT_BUILD: process.env.GEMINI_COOPERATION_HOT_BUILD,
+    GEMINI_COOPERATION_BUNDLED_BUILD: process.env.GEMINI_COOPERATION_BUNDLED_BUILD,
+  };
+  try {
+    // Simulate older shell (1.5.6) whose env hasn't restarted yet, but disk already has 1.5.7 applied
+    process.env.GEMINI_COOPERATION_APP_VERSION = "1.5.6";
+    process.env.GEMINI_COOPERATION_SHELL_VERSION = "1.5.6";
+    process.env.GEMINI_COOPERATION_HOT_ACTIVE = "0";
+    process.env.GEMINI_COOPERATION_HOT_BUILD = "";
+    process.env.GEMINI_COOPERATION_BUNDLED_BUILD = "20261219100000-old11111";
+
+    fs.writeFileSync(metaPath, JSON.stringify({
+      version: "1.5.7",
+      build: "20261221120000-abcdef12",
+      sha256: "b".repeat(64),
+    }));
+
+    const res = await checkForHotUpdate({ manifestUrl, hotMetaPath: metaPath });
+    assert.equal(res.has_hot_update, false, "must not re-trigger hot update when disk .hot-meta.json already matches");
+    assert.equal(res.status, "up_to_date");
+
+    // If .boot-failed exists, disk meta must be ignored so recovery update can proceed
+    fs.writeFileSync(path.join(tmpDir, ".boot-failed"), "exit=1\n");
+    const retryRes = await checkForHotUpdate({ manifestUrl, hotMetaPath: metaPath });
+    assert.equal(retryRes.has_hot_update, true, "broken hot-server (.boot-failed) should allow re-applying");
+  } finally {
+    server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
     for (const [k, v] of Object.entries(prevEnv)) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;

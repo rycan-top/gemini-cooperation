@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -157,7 +158,11 @@ export async function checkForUpdates({
 
   try {
     const res = await fetchWithRetry(effectiveAppcastUrl, {
-      headers: { Accept: "application/rss+xml, application/xml, text/xml, */*" },
+      headers: {
+        Accept: "application/rss+xml, application/xml, text/xml, */*",
+        "Cache-Control": "no-cache",
+        Pragma: "no-cache",
+      },
     }, 12000, 1);
     if (res.ok) {
       const xml = await res.text();
@@ -278,15 +283,66 @@ export async function checkForUpdates({
 
 const DEFAULT_HOT_MANIFEST_URL = `https://github.com/${DEFAULT_REPO}/releases/download/hot-latest/hot-manifest.json`;
 
+/**
+ * Read on-disk ~/.gemini-cooperation/hot-server/.hot-meta.json (unless .boot-failed
+ * exists or GEMINI_COOPERATION_HOT_META_PATH is explicitly set to "").
+ * Prevents duplicate hot-update triggers when a hot bundle was already applied on disk
+ * (e.g., before restart or when an external Node process is serving :3848).
+ */
+export function readDiskHotMeta(hotMetaPathOverride) {
+  const rawPath =
+    hotMetaPathOverride !== undefined
+      ? hotMetaPathOverride
+      : process.env.GEMINI_COOPERATION_HOT_META_PATH !== undefined
+        ? process.env.GEMINI_COOPERATION_HOT_META_PATH
+        : path.join(os.homedir(), ".gemini-cooperation", "hot-server", ".hot-meta.json");
+  if (!rawPath) return null;
+  try {
+    const dir = path.dirname(rawPath);
+    if (fs.existsSync(path.join(dir, ".boot-failed"))) return null;
+    if (!fs.existsSync(rawPath)) return null;
+    const obj = JSON.parse(fs.readFileSync(rawPath, "utf8"));
+    const version = String(obj?.version || "").trim().replace(/^v/, "");
+    const build = String(obj?.build || "").trim();
+    if (!version || !build) return null;
+    return { version, build, sha256: String(obj?.sha256 || "").trim().toLowerCase() };
+  } catch {
+    return null;
+  }
+}
+
 /** @returns {{ current_version: string, shell_version: string, hot_active: boolean, hot_build: string, bundled_build: string, effective_build: string }} */
-export function getHotUpdateRuntimeInfo() {
+export function getHotUpdateRuntimeInfo({ hotMetaPath } = {}) {
   const hotActive = process.env.GEMINI_COOPERATION_HOT_ACTIVE === "1";
-  const hotBuild = String(process.env.GEMINI_COOPERATION_HOT_BUILD || "").trim();
+  const envHotBuild = String(process.env.GEMINI_COOPERATION_HOT_BUILD || "").trim();
   const bundledBuild = String(process.env.GEMINI_COOPERATION_BUNDLED_BUILD || "").trim();
-  const effectiveBuild = (hotActive && hotBuild) ? hotBuild : bundledBuild;
+  const baseVersion = getCurrentAppVersion();
+  const shellVersion = String(process.env.GEMINI_COOPERATION_SHELL_VERSION || baseVersion).trim().replace(/^v/, "");
+  let currentVersion = baseVersion;
+  let hotBuild = envHotBuild;
+  let effectiveBuild = (hotActive && hotBuild) ? hotBuild : bundledBuild;
+
+  const diskMeta = readDiskHotMeta(hotMetaPath);
+  if (diskMeta) {
+    const diskVsCur = compareSemver(diskMeta.version, currentVersion);
+    const diskVsShell = compareSemver(diskMeta.version, shellVersion);
+    const diskStaleVsBundled =
+      diskVsShell === 0 && Boolean(bundledBuild) && diskMeta.build < bundledBuild;
+    if (diskVsShell >= 0 && !diskStaleVsBundled) {
+      if (diskVsCur > 0) {
+        currentVersion = diskMeta.version;
+        hotBuild = diskMeta.build;
+        effectiveBuild = diskMeta.build;
+      } else if (diskVsCur === 0 && (!effectiveBuild || diskMeta.build > effectiveBuild)) {
+        hotBuild = diskMeta.build;
+        effectiveBuild = diskMeta.build;
+      }
+    }
+  }
+
   return {
-    current_version: getCurrentAppVersion(),
-    shell_version: String(process.env.GEMINI_COOPERATION_SHELL_VERSION || getCurrentAppVersion()).trim().replace(/^v/, ""),
+    current_version: currentVersion,
+    shell_version: shellVersion,
     hot_active: hotActive,
     hot_build: hotBuild,
     bundled_build: bundledBuild,
@@ -296,21 +352,26 @@ export function getHotUpdateRuntimeInfo() {
 
 /**
  * Check rolling lightweight hot-update manifest (~400 KB JS/UI bundle, zero .app replacement).
- * @param {{ manifestUrl?: string, repo?: string }} [options]
+ * @param {{ manifestUrl?: string, repo?: string, hotMetaPath?: string | null }} [options]
  * @returns {Promise<Record<string, any>>}
  */
-export async function checkForHotUpdate({ manifestUrl, repo } = {}) {
+export async function checkForHotUpdate({ manifestUrl, repo, hotMetaPath } = {}) {
   const effectiveRepo = String(repo || process.env.COOPERATION_GITHUB_REPO || DEFAULT_REPO).trim();
   const effectiveManifestUrl = String(
     manifestUrl ||
       process.env.COOPERATION_HOT_MANIFEST_URL ||
       `https://github.com/${effectiveRepo}/releases/download/hot-latest/hot-manifest.json`
   ).trim();
-  const runtime = getHotUpdateRuntimeInfo();
+  const runtime = getHotUpdateRuntimeInfo({ hotMetaPath });
   const checkedAt = new Date().toISOString();
 
   try {
-    const res = await fetchWithRetry(effectiveManifestUrl, {}, 15000, 1);
+    const res = await fetchWithRetry(effectiveManifestUrl, {
+      headers: {
+        "Cache-Control": "no-cache",
+        Pragma: "no-cache",
+      },
+    }, 15000, 1);
     if (!res.ok) {
       return {
         ok: true,

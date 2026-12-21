@@ -25,13 +25,14 @@ import { registerBrowserCheckTools } from "./tools/browser_check.js";
 import { registerResearchBridgeTools } from "./tools/research_bridge.js";
 import { registerPipelineTools } from "./tools/pipeline.js";
 import { registerPrompts } from "./prompts.js";
+import { guardToolResult } from "./response_guard.js";
 import { TOOL_PROFILES, TOOL_PROFILE_OPTIONS, resolveToolProfile, writeToolProfileToEnvFile } from "./tool_profile.js";
 
 /**
  * Resolve active tool exposure profile from MAC_MCP_TOOL_PROFILE.
- * Six scenario groups: "all" (default, 70 tools), "coding", "desktop",
- * "terminal", "antigravity", "cooperation". Legacy values map onto these
- * (see tool_profile.js); unset/invalid falls back to "all".
+ * Six scenario groups: "coding" (default, 21 tools), "desktop", "terminal",
+ * "antigravity", "cooperation", "all" (70 tools). Legacy values map onto these
+ * (see tool_profile.js); unset/invalid falls back to "coding".
  */
 export function getToolProfile() {
   return resolveToolProfile(process.env.MAC_MCP_TOOL_PROFILE);
@@ -171,7 +172,7 @@ export function createMacMcpServer(profileOverride, { onProfileChange } = {}) {
             );
           }
         }
-        const result = await cb(toolArgs, extra);
+        const result = guardToolResult(name, await cb(toolArgs, extra));
         if (
           WRITE_FOOTER_TOOLS.has(name) &&
           result &&
@@ -236,12 +237,12 @@ export function createMacMcpServer(profileOverride, { onProfileChange } = {}) {
     "switch_tool_profile",
     [
       "Switch visible MCP tools by scenario group for the current session (do not ask user):",
-      '- "all" (70 tools, default): everything across all scenarios.',
-      '- "coding" (21 tools): lean file/search/edit/shell/git/handoff/run_pipeline loop.',
+      '- "coding" (21 tools, default): lean file/search/edit/shell/git/handoff/run_pipeline loop.',
       '- "desktop" (15 tools): macOS apps, clipboard, screenshot, AppleScript, browser check.',
       '- "terminal" (13 tools): iTerm2/Terminal/tmux/WezTerm/Kitty sessions + background shell jobs.',
       '- "antigravity" (14 tools): Antigravity Desktop/CLI tasks, worktrees, workspace & git handoff.',
       '- "cooperation" (21 tools): prompts, folders, conversations, task queue & reverse research bridge.',
+      '- "all" (70 tools): everything across all scenarios (higher schema token cost).',
       "Defaults to session/process memory only (does not overwrite user .env unless persist=true).",
     ].join("\n"),
     {

@@ -64,7 +64,7 @@ async function walkFilesForSearch(rootDir, { maxFiles = 4000, maxDepth = 8 } = {
       if (TREE_IGNORED_DIRS.has(entry.name)) continue;
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) await walk(full, depth + 1);
-      else if (entry.isFile()) results.push(full);
+      else if (entry.isFile() && !isNoisyAssetPath(full)) results.push(full);
     }
   }
   await walk(rootDir, 0);
@@ -124,7 +124,67 @@ const TREE_IGNORED_DIRS = new Set([
   ".build",
   "coverage",
   ".turbo",
+  "target",
+  "vendor",
 ]);
+
+const NOISY_IGNORED_FILES = new Set([
+  "package-lock.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+  "bun.lockb",
+  "Cargo.lock",
+  "Gemfile.lock",
+  "poetry.lock",
+  "composer.lock",
+  ".DS_Store",
+]);
+
+const NOISY_IGNORED_EXTENSIONS = [
+  ".min.js",
+  ".min.css",
+  ".map",
+  ".svg",
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".gif",
+  ".webp",
+  ".ico",
+  ".woff",
+  ".woff2",
+  ".ttf",
+  ".pdf",
+  ".zip",
+  ".tar",
+  ".gz",
+];
+
+const SEARCH_EXCLUDED_GLOBS = [
+  "!.git/**",
+  "!node_modules/**",
+  "!dist/**",
+  "!build/**",
+  "!.next/**",
+  "!coverage/**",
+  "!target/**",
+  "!vendor/**",
+  "!*lock*.json",
+  "!*lock*.yaml",
+  "!*.lock",
+  "!*.lockb",
+  "!*.min.js",
+  "!*.min.css",
+  "!*.map",
+];
+
+function isNoisyAssetPath(filePath) {
+  const normalized = String(filePath || "").replace(/\\/g, "/");
+  const base = path.basename(normalized);
+  if (NOISY_IGNORED_FILES.has(base)) return true;
+  const lower = base.toLowerCase();
+  return NOISY_IGNORED_EXTENSIONS.some((ext) => lower.endsWith(ext));
+}
 
 function extractPatchTouchedFiles(patchText) {
   const files = new Set();
@@ -331,12 +391,14 @@ const WRITE_ANNOTATIONS = {
   openWorldHint: false,
 };
 
-const DEFAULT_READ_FILE_MAX_CHARS = 24_000;
-const RANGE_READ_FILE_MAX_CHARS = 48_000;
-const DEFAULT_BATCH_READ_MAX_CHARS = 24_000;
+const DEFAULT_READ_FILE_MAX_CHARS = 12_000;
+const RANGE_READ_FILE_MAX_CHARS = 24_000;
+const DEFAULT_BATCH_READ_MAX_CHARS = 12_000;
+const MAX_BATCH_READ_MAX_CHARS = 32_000;
+const BATCH_PER_FILE_UNRANGED_MAX_CHARS = 4_000;
 const DEFAULT_SEARCH_MAX_RESULTS = 30;
-const MAX_SEARCH_LINE_CHARS = 240;
-const MAX_SEARCH_TOTAL_CHARS = 16_000;
+const MAX_SEARCH_LINE_CHARS = 180;
+const MAX_SEARCH_TOTAL_CHARS = 8_000;
 
 function clipSearchLine(line) {
   const s = String(line || "");
@@ -354,7 +416,7 @@ function formatSearchOutput(lines, maxResults, emptyMsg = "No matches found.") {
 export function registerFileTools(server) {
   server.tool(
     "read_file",
-    "Read a local text file on this Mac (supports 1-based start_line/end_line). Full-file reads are capped at 24,000 chars to save tokens; use file_outline or search_files first and pass start_line/end_line for large files.",
+    "Read a local text file on this Mac (supports 1-based start_line/end_line). Full-file reads are capped at 12,000 chars (24,000 for explicit line ranges) to save tokens; use file_outline or search_files first for large files.",
     {
       path: z.string().describe("File path (supports ~ expansion)"),
       start_line: z.number().int().min(1).optional().describe("1-based start line (inclusive)"),
@@ -609,7 +671,7 @@ export function registerFileTools(server) {
 
   server.tool(
     "search_files",
-    "Search for files by filename pattern or search text content inside a directory (defaults to 30 results, 240 chars/line to stay token-lean).",
+    "Search for files by filename pattern or search text content inside a directory (defaults to 30 results, 180 chars/line, 8k total cap; auto-excludes lock/minified/map/build files).",
     {
       directory: z.string().describe("Root directory to search (supports ~ expansion)"),
       name_pattern: z.string().optional().describe("Case-insensitive filename glob (e.g. '*.ts', '*config*')"),
@@ -630,6 +692,7 @@ export function registerFileTools(server) {
           const rgBin = findRipgrepBinary();
           if (rgBin) {
             const rgArgs = ["--no-heading", "--line-number", "--color=never", "--max-count", "30"];
+            for (const g of SEARCH_EXCLUDED_GLOBS) rgArgs.push("--glob", g);
             if (name_pattern) rgArgs.push("--glob", name_pattern);
             rgArgs.push("--", content_query, fullDir);
             try {
@@ -907,19 +970,27 @@ export function registerFileTools(server) {
         .number()
         .int()
         .min(2000)
-        .max(100_000)
+        .max(MAX_BATCH_READ_MAX_CHARS)
         .optional()
         .default(DEFAULT_BATCH_READ_MAX_CHARS)
-        .describe("Max combined characters returned across all files (default 24000; pass start_line/end_line on large files)"),
+        .describe("Max combined characters returned across all files (default 12000, max 32000; pass start_line/end_line on large files)"),
     },
     READ_ONLY_ANNOTATIONS,
     async ({ files, max_total_chars }) => {
-      const perFileBudget = files.length > 1 ? Math.max(4000, Math.floor(max_total_chars / files.length) + 2000) : max_total_chars;
+      const effectiveMaxTotal = Math.min(max_total_chars ?? DEFAULT_BATCH_READ_MAX_CHARS, MAX_BATCH_READ_MAX_CHARS);
+      const perFileBudget = files.length > 1
+        ? Math.min(BATCH_PER_FILE_UNRANGED_MAX_CHARS, Math.max(2000, Math.floor(effectiveMaxTotal / files.length)))
+        : Math.min(DEFAULT_READ_FILE_MAX_CHARS, effectiveMaxTotal);
       const sections = [];
       for (const item of files) {
         try {
           const fullPath = resolvePath(item.path);
           assertPathAllowed(fullPath);
+
+          if (!item.start_line && !item.end_line && isNoisyAssetPath(fullPath)) {
+            sections.push(`=== File: ${fullPath} ===\n[SKIPPED] Noisy/lock/minified asset skipped to save tokens. Pass explicit start_line/end_line or use read_file if needed.`);
+            continue;
+          }
 
           const content = await fs.readFile(fullPath, "utf8");
           const lines = content.split("\n");
@@ -934,7 +1005,7 @@ export function registerFileTools(server) {
           const slice = lines.slice(start - 1, end);
           const numbered = slice.map((line, i) => `${start + i}: ${line}`).join("\n");
           const body = `=== File: ${fullPath} (lines ${start}-${end} of ${lines.length}) ===\n${numbered}`;
-          const fileCap = (item.start_line || item.end_line) ? max_total_chars : perFileBudget;
+          const fileCap = (item.start_line || item.end_line) ? effectiveMaxTotal : perFileBudget;
           sections.push(
             body.length <= fileCap
               ? body
@@ -944,7 +1015,7 @@ export function registerFileTools(server) {
           sections.push(`=== File: ${item.path} ===\n[ERROR] ${err.message}`);
         }
       }
-      return textResult(truncateText(sections.join("\n\n"), max_total_chars));
+      return textResult(truncateText(sections.join("\n\n"), effectiveMaxTotal));
     },
   );
 

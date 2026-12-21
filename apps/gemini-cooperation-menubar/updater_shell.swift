@@ -106,7 +106,7 @@ extension AppDelegate {
     }
 
     /// Resolve active server root: prefer `~/.gemini-cooperation/hot-server` when valid, healthy, and version >= bundled shell version.
-    func resolveActiveServerRoot() -> (root: URL, entry: URL, isHot: Bool, hotBuild: String) {
+    func resolveActiveServerRoot() -> (root: URL, entry: URL, isHot: Bool, hotVersion: String, hotBuild: String) {
         let fm = FileManager.default
         let hotRoot = hotServerRootURL()
         let hotEntry = hotRoot.appendingPathComponent("src/index.js")
@@ -133,11 +133,11 @@ extension AppDelegate {
                 && (hotBuild.isEmpty || hotBuild < bundledBuild)
             if !hotVer.isEmpty && compareSemverStrings(hotVer, shellVer) >= 0 && !hotIsStale {
                 ensureHotNodeModulesSymlink(at: hotRoot)
-                return (hotRoot, hotEntry, true, hotBuild)
+                return (hotRoot, hotEntry, true, hotVer, hotBuild)
             }
         }
         let bundledRoot = embeddedServerRootURL()
-        return (bundledRoot, embeddedServerEntryURL(), false, "")
+        return (bundledRoot, embeddedServerEntryURL(), false, "", "")
     }
 
     func performHotUpdate(reqId: String, bundleUrlString: String, expectedSha256: String, version: String, build: String, signatureB64: String = "") {
@@ -157,9 +157,12 @@ extension AppDelegate {
             return
         }
         let activeResolved = resolveActiveServerRoot()
-        if activeResolved.isHot && verCmp == 0 && !build.isEmpty && activeResolved.hotBuild == build {
-            reply(["ok": false, "skipped": true, "error": "当前已运行该热更新版本，无需重复应用"])
-            return
+        if activeResolved.isHot && !activeResolved.hotVersion.isEmpty {
+            let activeHotVerCmp = compareSemverStrings(version, activeResolved.hotVersion)
+            if activeHotVerCmp < 0 || (activeHotVerCmp == 0 && !build.isEmpty && !activeResolved.hotBuild.isEmpty && build <= activeResolved.hotBuild) {
+                reply(["ok": false, "skipped": true, "error": "当前已运行该热更新版本，无需重复应用"])
+                return
+            }
         }
         guard let url = URL(string: bundleUrlString), url.scheme == "https" else {
             reply(["ok": false, "error": "无效的 HTTPS 热更新包地址"])
@@ -442,66 +445,133 @@ extension AppDelegate {
 
     func performFallbackUpdateCheck(interactive: Bool, reqId: String) {
         UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "lastUpdateCheckEpoch")
-        var comps = URLComponents(url: cooperationURL, resolvingAgainstBaseURL: false)
-        comps?.path = "/api/cooperation/updates/check"
-        comps?.query = nil
-        guard let url = comps?.url else { return }
+        var checkComps = URLComponents(url: cooperationURL, resolvingAgainstBaseURL: false)
+        checkComps?.path = "/api/cooperation/updates/check"
+        checkComps?.query = nil
+        var hotComps = URLComponents(url: cooperationURL, resolvingAgainstBaseURL: false)
+        hotComps?.path = "/api/cooperation/updates/hot"
+        hotComps?.query = nil
+        guard let checkURL = checkComps?.url, let hotURL = hotComps?.url else { return }
 
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 25.0)
-        req.httpMethod = "GET"
-        URLSession.shared.dataTask(with: req) { [weak self] data, _, error in
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var appResult: [String: Any]?
+        var appError: Error?
+        var hotResult: [String: Any]?
+
+        var checkReq = URLRequest(url: checkURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 25.0)
+        checkReq.httpMethod = "GET"
+        group.enter()
+        URLSession.shared.dataTask(with: checkReq) { data, _, error in
+            defer { group.leave() }
+            lock.lock()
+            defer { lock.unlock() }
+            appError = error
+            if let data, let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                appResult = parsed
+            }
+        }.resume()
+
+        var hotReq = URLRequest(url: hotURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 25.0)
+        hotReq.httpMethod = "GET"
+        group.enter()
+        URLSession.shared.dataTask(with: hotReq) { data, _, _ in
+            defer { group.leave() }
+            lock.lock()
+            defer { lock.unlock() }
+            if let data, let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                hotResult = parsed
+            }
+        }.resume()
+
+        group.notify(queue: .main) { [weak self] in
             guard let self else { return }
-            var result: [String: Any] = [
+            var result: [String: Any] = appResult ?? [
                 "ok": false,
                 "status": "offline",
                 "has_update": false,
                 "current_version": self.appShortVersion(),
-                "message": error?.localizedDescription ?? "无法连接本地服务检查更新",
+                "message": appError?.localizedDescription ?? "无法连接本地服务检查更新",
             ]
-            if let data,
-               let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                result = parsed
-            }
+            let needsShellUpgrade = (hotResult?["needs_shell_upgrade"] as? Bool) ?? false
+            let hasAppUpdate = (result["has_update"] as? Bool) ?? false
+            let hasHotUpdate = (hotResult?["has_hot_update"] as? Bool) ?? false
+
             if !reqId.isEmpty {
+                if let hotResult {
+                    result["hot_update"] = hotResult
+                }
                 self.sendNativeBridgeResult(callbackName: "__onNativeUpdateCheckResult", reqId: reqId, payload: result)
                 return
             }
-            let hasUpdate = (result["has_update"] as? Bool) ?? false
-            let msg = (result["message"] as? String) ?? "检查更新完成"
-            let latestVer = (result["latest_version"] as? String) ?? ""
-            let dlUrlStr = (result["download_url"] as? String) ?? (result["releases_url"] as? String) ?? ""
-            let notes = (result["notes"] as? String) ?? ""
 
-            DispatchQueue.main.async {
-                if hasUpdate {
-                    NSApp.activate(ignoringOtherApps: true)
-                    let alert = NSAlert()
-                    alert.alertStyle = .informational
-                    if let icon = NSApp.applicationIconImage {
-                        alert.icon = icon
-                    }
-                    alert.messageText = "发现新版本 v\(latestVer)"
-                    alert.informativeText = notes.isEmpty ? msg : "\(msg)\n\n\(notes)"
-                    alert.addButton(withTitle: "立即更新并重启")
-                    alert.addButton(withTitle: "稍后提醒")
-                    if alert.runModal() == .alertFirstButtonReturn {
-                        self.performShellAppUpdate(reqId: "", downloadUrlString: dlUrlStr, version: latestVer)
-                    }
-                } else if interactive && reqId.isEmpty {
-                    let curVer = ((result["current_version"] as? String) ?? self.appShortVersion()).replacingOccurrences(of: "^v", with: "", options: .regularExpression)
-                    let isErr = ((result["status"] as? String) == "offline") || ((result["ok"] as? Bool) == false)
-                    self.showNativeUpdateAlert(
-                        reqId: "",
-                        title: isErr ? "检查更新失败" : "您使用的就是最新版！",
-                        message: isErr ? msg : "Gemini Cooperation \(curVer) 是当前的最新版本。",
-                        primaryButton: "好",
-                        secondaryButton: "",
-                        actionUrl: "",
-                        style: isErr ? "warning" : "informational"
-                    )
+            // 1. Shell upgrade required or newer release version -> prompt full .app upgrade
+            if needsShellUpgrade || hasAppUpdate {
+                let latestVer = ((result["latest_version"] as? String) ?? (hotResult?["latest_version"] as? String) ?? "")
+                    .replacingOccurrences(of: "^v", with: "", options: .regularExpression)
+                let msg = needsShellUpgrade
+                    ? ((hotResult?["message"] as? String) ?? (result["message"] as? String) ?? "发现新版本 v\(latestVer)")
+                    : ((result["message"] as? String) ?? "发现新版本 v\(latestVer)")
+                let dlUrlStr = (result["download_url"] as? String)
+                    ?? (result["releases_url"] as? String)
+                    ?? (hotResult?["releases_url"] as? String)
+                    ?? ""
+                let notes = (result["notes"] as? String) ?? (hotResult?["notes"] as? String) ?? ""
+
+                NSApp.activate(ignoringOtherApps: true)
+                let alert = NSAlert()
+                alert.alertStyle = .informational
+                if let icon = NSApp.applicationIconImage {
+                    alert.icon = icon
                 }
+                alert.messageText = "发现新版本 v\(latestVer)"
+                alert.informativeText = notes.isEmpty ? msg : "\(msg)\n\n\(notes)"
+                alert.addButton(withTitle: "立即更新并重启")
+                alert.addButton(withTitle: "稍后提醒")
+                if alert.runModal() == .alertFirstButtonReturn {
+                    self.performShellAppUpdate(reqId: "", downloadUrlString: dlUrlStr, version: latestVer)
+                }
+                return
             }
-        }.resume()
+
+            // 2. Lightweight hot update available -> apply seamlessly in the same check flow
+            if hasHotUpdate,
+               let hot = hotResult,
+               let bundleUrl = hot["bundle_url"] as? String, !bundleUrl.isEmpty,
+               let sha256 = hot["sha256"] as? String, !sha256.isEmpty,
+               let version = hot["latest_version"] as? String, !version.isEmpty,
+               let build = hot["latest_build"] as? String, !build.isEmpty {
+                let sig = (hot["signature"] as? String) ?? ""
+                self.performHotUpdate(
+                    reqId: "",
+                    bundleUrlString: bundleUrl,
+                    expectedSha256: sha256,
+                    version: version,
+                    build: build,
+                    signatureB64: sig
+                )
+                return
+            }
+
+            // 3. Up to date (or offline error)
+            if interactive && reqId.isEmpty {
+                let curVer = ((result["current_version"] as? String) ?? (hotResult?["current_version"] as? String) ?? self.appShortVersion())
+                    .replacingOccurrences(of: "^v", with: "", options: .regularExpression)
+                let appErr = ((result["status"] as? String) == "offline") || ((result["ok"] as? Bool) == false)
+                let hotErr = hotResult == nil || ((hotResult?["status"] as? String) == "offline") || ((hotResult?["ok"] as? Bool) == false)
+                let isErr = appErr && hotErr
+                let msg = (result["message"] as? String) ?? (hotResult?["message"] as? String) ?? "检查更新完成"
+                self.showNativeUpdateAlert(
+                    reqId: "",
+                    title: isErr ? "检查更新失败" : "您使用的就是最新版！",
+                    message: isErr ? msg : "Gemini Cooperation \(curVer) 是当前的最新版本。",
+                    primaryButton: "好",
+                    secondaryButton: "",
+                    actionUrl: "",
+                    style: isErr ? "warning" : "informational"
+                )
+            }
+        }
     }
 
     func showNativeUpdateAlert(

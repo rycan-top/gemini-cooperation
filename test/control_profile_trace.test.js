@@ -213,7 +213,7 @@ try {
     }).then((r) => r.json());
     assert.equal(resumeJson.paused, false);
 
-    // Trigger one /mcp request and verify default profile is "all" (70 tools) + transport trace API records it
+    // Trigger one /mcp request and verify default profile is "coding" (21 tools) + transport trace API records it
     const parseSseOrJson = (raw) => {
       const trimmed = raw.trim();
       if (trimmed.startsWith("{")) return JSON.parse(trimmed);
@@ -226,8 +226,8 @@ try {
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
     });
     assert.equal(mcpRes.status, 200);
-    const listAllPayload = parseSseOrJson(await mcpRes.text());
-    assert.equal(listAllPayload.result?.tools?.length, 70, "HTTP /mcp defaults to all (70 tools)");
+    const listDefaultPayload = parseSseOrJson(await mcpRes.text());
+    assert.equal(listDefaultPayload.result?.tools?.length, 21, "HTTP /mcp defaults to coding (21 tools)");
 
     // Stateless HTTP switch_tool_profile must retain the switched profile in server memory across requests
     const swRes = await fetch(`http://127.0.0.1:${port}/mcp`, {
@@ -237,14 +237,14 @@ try {
         jsonrpc: "2.0",
         id: 2,
         method: "tools/call",
-        params: { name: "switch_tool_profile", arguments: { profile: "coding", persist: false } },
+        params: { name: "switch_tool_profile", arguments: { profile: "desktop", persist: false } },
       }),
     });
     assert.equal(swRes.status, 200);
     await swRes.text();
 
     const healthAfterSwitch = await fetch(`http://127.0.0.1:${port}/health`).then((r) => r.json());
-    assert.equal(healthAfterSwitch.toolProfile, "coding", "/health reflects in-memory stateless HTTP profile switch");
+    assert.equal(healthAfterSwitch.toolProfile, "desktop", "/health reflects in-memory stateless HTTP profile switch");
 
     const listAfterSwitchRes = await fetch(`http://127.0.0.1:${port}/mcp`, {
       method: "POST",
@@ -253,7 +253,7 @@ try {
     });
     assert.equal(listAfterSwitchRes.status, 200);
     const listAfterSwitch = parseSseOrJson(await listAfterSwitchRes.text());
-    assert.equal(listAfterSwitch.result?.tools?.length, 21, "subsequent stateless HTTP tools/list retains coding (21 tools)");
+    assert.equal(listAfterSwitch.result?.tools?.length, 15, "subsequent stateless HTTP tools/list retains desktop (15 tools)");
 
     const traceApiJson = await fetch(`http://127.0.0.1:${port}/api/dashboard/trace?limit=10`).then((r) => r.json());
     assert.equal(traceApiJson.enabled, true);
