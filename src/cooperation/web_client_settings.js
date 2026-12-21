@@ -571,8 +571,76 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     }
   }
 
+  let _updateRestartPillTimer = null;
+
+  function showUpdateStatusPill(text) {
+    const pill = document.getElementById("updateRestartPill");
+    const labelEl = document.getElementById("updateRestartPillText");
+    if (!pill || !labelEl) return;
+    if (_updateRestartPillTimer) {
+      clearInterval(_updateRestartPillTimer);
+      _updateRestartPillTimer = null;
+    }
+    labelEl.textContent = String(text || "正在更新…");
+    pill.classList.add("visible");
+    pill.setAttribute("aria-hidden", "false");
+  }
+
+  function hideUpdateStatusPill() {
+    if (_updateRestartPillTimer) {
+      clearInterval(_updateRestartPillTimer);
+      _updateRestartPillTimer = null;
+    }
+    const pill = document.getElementById("updateRestartPill");
+    if (!pill) return;
+    pill.classList.remove("visible");
+    pill.setAttribute("aria-hidden", "true");
+  }
+
+  function showUpdateRestartCountdown({ seconds = 3, finalText = "正在重启…" } = {}) {
+    const pill = document.getElementById("updateRestartPill");
+    const labelEl = document.getElementById("updateRestartPillText");
+    if (!pill || !labelEl) return;
+    if (_updateRestartPillTimer) {
+      clearInterval(_updateRestartPillTimer);
+      _updateRestartPillTimer = null;
+    }
+    // Close any progress modal so the centered frosted countdown pill stays unobstructed
+    const dlg = document.getElementById("updateResultDialog");
+    if (dlg && dlg.open) {
+      try { dlg.close(); } catch {}
+    }
+    let remain = Math.max(1, Math.round(Number(seconds) || 3));
+    labelEl.textContent = "将在 " + remain + " 秒后重启…";
+    pill.classList.add("visible");
+    pill.setAttribute("aria-hidden", "false");
+    _updateRestartPillTimer = setInterval(() => {
+      remain -= 1;
+      if (remain > 0) {
+        labelEl.textContent = "将在 " + remain + " 秒后重启…";
+      } else {
+        labelEl.textContent = finalText;
+        clearInterval(_updateRestartPillTimer);
+        _updateRestartPillTimer = null;
+      }
+    }, 1000);
+  }
+
   window.__onNativeShellUpdateProgress = (payload) => {
     const msg = String(payload?.message || "").trim();
+    const stage = String(payload?.stage || "");
+    const hasPct = payload?.percent !== undefined && payload?.percent !== null && Number.isFinite(Number(payload.percent));
+    const pct = hasPct ? Math.max(0, Math.min(100, Math.round(Number(payload.percent)))) : null;
+
+    if (stage === "relaunching") {
+      showUpdateRestartCountdown({ seconds: Number(payload?.countdown_seconds) || 3, finalText: "正在重启…" });
+    } else if (stage === "downloading") {
+      showUpdateStatusPill(pct !== null ? ("正在下载… " + pct + "%") : "正在下载…");
+    } else if (stage === "verifying" || stage === "installing") {
+      showUpdateStatusPill("正在安装…");
+    } else if (stage === "error") {
+      hideUpdateStatusPill();
+    }
     if (!msg) return;
     const txt = document.getElementById("appUpdateStatusText");
     const banner = document.getElementById("appUpdateStatusBanner");
@@ -582,13 +650,12 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     }
     const homeText = document.getElementById("homeUpdateBannerText");
     if (homeText) homeText.textContent = msg;
-    const stage = String(payload?.stage || "");
     const stageLabel = stage === "downloading"
-      ? "下载中…"
-      : stage === "verifying"
-        ? "校验中…"
-        : stage === "installing"
-          ? "替换重启中…"
+      ? (pct !== null ? ("下载中 " + pct + "%") : "下载中…")
+      : stage === "verifying" || stage === "installing"
+        ? "安装中…"
+        : stage === "relaunching"
+          ? "重启中…"
           : "";
     if (stageLabel) {
       const checkBtn = document.getElementById("btnCheckAppUpdates");
@@ -606,7 +673,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       return;
     }
     setUpdateButtonsBusy(true, "下载中…");
-    toast("正在后台下载并校验安装包，完成后将自动替换并重启…");
+    showUpdateStatusPill("正在下载… 0%");
+    let relaunching = false;
     try {
       const reqId = "shellupd_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
       const res = await new Promise((resolve) => {
@@ -625,9 +693,11 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         });
       });
       if (res?.ok) {
-        toast("✓ 安装包已校验完成，正在自动替换并重启…");
+        relaunching = true;
+        showUpdateRestartCountdown({ seconds: Number(res.countdown_seconds) || 3, finalText: "正在重启…" });
         return;
       }
+      hideUpdateStatusPill();
       openUpdateResultDialog({
         title: "更新安装包失败",
         badge: "失败",
@@ -637,7 +707,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         closeLabel: "好",
       });
     } finally {
-      setUpdateButtonsBusy(false);
+      if (!relaunching) {
+        hideUpdateStatusPill();
+        setUpdateButtonsBusy(false);
+      }
     }
   }
 
@@ -925,20 +998,16 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       } catch {}
     }
 
-    const sizeKb = Math.max(1, Math.round((info?.size_bytes || 0) / 1024));
     if (!silent) {
-      setUpdateButtonsBusy(true, "更新中…");
-      openUpdateResultDialog({
-        title: "正在应用小更新",
-        badge: "下载中",
-        badgeTone: "warn",
-        message: "正在下载并校验更新包 v" + cleanVer + "（约 " + sizeKb + " KB），请稍候…",
-        meta: metaLine,
-        closeLabel: "后台等待",
-        isProgress: true,
-      });
+      setUpdateButtonsBusy(true, "下载中…");
+      const dlg = document.getElementById("updateResultDialog");
+      if (dlg && dlg.open) {
+        try { dlg.close(); } catch {}
+      }
+      showUpdateStatusPill("正在下载… 0%");
     }
 
+    let relaunching = false;
     try {
       const reqId = "hot_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
       const applyRes = await new Promise((resolve) => {
@@ -961,20 +1030,14 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       });
 
       if (applyRes?.ok) {
+        relaunching = true;
         updateAvailableIndicators(null);
-        if (!silent) {
-          openUpdateResultDialog({
-            title: "更新已完成！",
-            badge: "已生效",
-            badgeTone: "ok",
-            message: "Gemini Cooperation " + cleanVer + " 已更新并正在无感重载界面。",
-            meta: metaLine,
-            closeLabel: "好",
-          });
-        } else {
-          toast("✓ 已自动更新至 v" + cleanVer + "（免重装生效）");
-        }
+        showUpdateRestartCountdown({
+          seconds: Number(applyRes.countdown_seconds) || 3,
+          finalText: "正在重启…",
+        });
       } else {
+        hideUpdateStatusPill();
         if (!applyRes?.skipped) {
           updateAvailableIndicators({
             kind: "hot",
@@ -1000,7 +1063,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       }
       return applyRes;
     } finally {
-      if (!silent) setUpdateButtonsBusy(false);
+      if (!relaunching && !silent) {
+        hideUpdateStatusPill();
+        setUpdateButtonsBusy(false);
+      }
     }
   }
 

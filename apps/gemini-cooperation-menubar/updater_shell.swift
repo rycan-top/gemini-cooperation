@@ -196,14 +196,20 @@ extension AppDelegate {
             hotSession.finishTasksAndInvalidate()
             DispatchQueue.main.async {
                 self?.hotUpdateInProgress = false
+                self?.notifyShellUpdateProgress(stage: "error", message: msg)
                 reply(["ok": false, "error": msg])
             }
         }
 
         func startDownload(attempt: Int) {
+            self.notifyShellUpdateProgress(stage: "downloading", message: "正在下载… 0%", percent: 0)
             var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 45.0)
             req.setValue("Gemini-Cooperation-Updater", forHTTPHeaderField: "User-Agent")
+            var progressObs: NSKeyValueObservation?
+            var lastReportedPct = -1
             let task = hotSession.dataTask(with: req) { [weak self] data, response, error in
+                progressObs?.invalidate()
+                progressObs = nil
                 guard let self else {
                     hotSession.finishTasksAndInvalidate()
                     return
@@ -237,6 +243,8 @@ extension AppDelegate {
                     return
                 }
                 hotSession.finishTasksAndInvalidate()
+
+                self.notifyShellUpdateProgress(stage: "installing", message: "正在安装…")
 
                 // Strict SHA256 verification before extracting anything
                 let digest = SHA256.hash(data: data)
@@ -320,21 +328,30 @@ extension AppDelegate {
 
                 DispatchQueue.main.async {
                     self.hotUpdateInProgress = false
-                    // Reply first so the centered result modal updates cleanly before restarting the server.
+                    // Reply first so the frosted "将在 3 秒后重启…" countdown pill displays cleanly before reloading.
+                    self.notifyShellUpdateProgress(stage: "relaunching", message: "将在 3 秒后重启…", countdownSeconds: 3)
                     reply([
                         "ok": true,
                         "applied": true,
+                        "countdown_seconds": 3,
                         "version": version,
                         "build": build,
-                        "message": "热更新已完成（v\(version)），正在无感重载界面…",
+                        "message": "热更新已完成（v\(version)），将在 3 秒后重启…",
                     ])
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3.2) { [weak self] in
                         guard let self, !self.isTerminatingApp else { return }
                         self.serverRestartAttempts = 0
                         self.stopEmbeddedServer()
                         self.startEmbeddedServer()
                         self.pollUntilServerReady(attemptsRemaining: 50)
                     }
+                }
+            }
+            progressObs = task.progress.observe(\.fractionCompleted, options: [.new]) { [weak self] progress, _ in
+                let pct = max(0, min(100, Int((progress.fractionCompleted * 100.0).rounded())))
+                if pct != lastReportedPct {
+                    lastReportedPct = pct
+                    self?.notifyShellUpdateProgress(stage: "downloading", message: "正在下载… \(pct)%", percent: pct)
                 }
             }
             task.resume()
@@ -525,8 +542,10 @@ extension AppDelegate {
         }
     }
 
-    private func notifyShellUpdateProgress(stage: String, message: String) {
-        let payload: [String: Any] = ["stage": stage, "message": message]
+    private func notifyShellUpdateProgress(stage: String, message: String, percent: Int? = nil, countdownSeconds: Int? = nil) {
+        var payload: [String: Any] = ["stage": stage, "message": message]
+        if let percent { payload["percent"] = percent }
+        if let countdownSeconds { payload["countdown_seconds"] = countdownSeconds }
         DispatchQueue.main.async { [weak self] in
             guard let self,
                   let data = try? JSONSerialization.data(withJSONObject: payload),
@@ -632,7 +651,7 @@ extension AppDelegate {
         shellUpdateInProgress = true
         let cleanVer = version.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "^v", with: "", options: .regularExpression)
-        notifyShellUpdateProgress(stage: "downloading", message: "正在下载 v\(cleanVer.isEmpty ? "最新" : cleanVer) 安装包…")
+        notifyShellUpdateProgress(stage: "downloading", message: "正在下载… 0%", percent: 0)
 
         let sessionCfg = URLSessionConfiguration.ephemeral
         sessionCfg.timeoutIntervalForRequest = 60.0
@@ -699,7 +718,7 @@ extension AppDelegate {
                     try? fm.removeItem(at: workDir)
                 }
 
-                self.notifyShellUpdateProgress(stage: "verifying", message: "正在校验安装包完整性…")
+                self.notifyShellUpdateProgress(stage: "installing", message: "正在安装…")
                 if let expectedSha, !expectedSha.isEmpty {
                     guard let actualSha = self.sha256OfFile(at: localDmgURL), actualSha == expectedSha else {
                         finishFail("安装包 SHA256 校验不匹配，已中止安装")
@@ -773,7 +792,7 @@ extension AppDelegate {
                     return
                 }
 
-                self.notifyShellUpdateProgress(stage: "installing", message: "正在准备替换安装包并重启…")
+                self.notifyShellUpdateProgress(stage: "installing", message: "正在安装…")
                 let stagingURL = parentDir.appendingPathComponent(".\(currentAppURL.lastPathComponent).updating")
                 let backupURL = parentDir.appendingPathComponent(".\(currentAppURL.lastPathComponent).bak")
                 try? fm.removeItem(at: stagingURL)
@@ -846,12 +865,14 @@ extension AppDelegate {
                 dlSession.finishTasksAndInvalidate()
                 DispatchQueue.main.async {
                     self.shellUpdateInProgress = false
+                    self.notifyShellUpdateProgress(stage: "relaunching", message: "将在 3 秒后重启…", countdownSeconds: 3)
                     reply([
                         "ok": true,
                         "relaunching": true,
+                        "countdown_seconds": 3,
                         "version": cleanVer,
                         "source": sourceURL.lastPathComponent,
-                        "message": "新版安装包已就绪，正在自动替换并重启…",
+                        "message": "新版安装包已就绪，将在 3 秒后重启…",
                     ])
                     let swapProc = Process()
                     swapProc.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -868,7 +889,7 @@ extension AppDelegate {
                     swapProc.standardError = FileHandle.nullDevice
                     do {
                         try swapProc.run()
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 3.2) {
                             NSApp.terminate(nil)
                         }
                     } catch {
@@ -896,8 +917,12 @@ extension AppDelegate {
             let targetURL = candidates[index]
             var req = URLRequest(url: targetURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 60.0)
             req.setValue("Gemini-Cooperation-Updater", forHTTPHeaderField: "User-Agent")
+            var progressObs: NSKeyValueObservation?
+            var lastReportedPct = -1
             let task = dlSession.downloadTask(with: req) { [weak self] tempFileURL, response, error in
-                guard let self else {
+                progressObs?.invalidate()
+                progressObs = nil
+                guard self != nil else {
                     dlSession.finishTasksAndInvalidate()
                     return
                 }
@@ -949,6 +974,13 @@ extension AppDelegate {
                 }
                 fetchExpectedSha256(for: targetURL) { expectedSha in
                     installDownloadedDMG(localDmgURL: stableDmg, sourceURL: targetURL, expectedSha: expectedSha)
+                }
+            }
+            progressObs = task.progress.observe(\.fractionCompleted, options: [.new]) { [weak self] progress, _ in
+                let pct = max(0, min(100, Int((progress.fractionCompleted * 100.0).rounded())))
+                if pct != lastReportedPct {
+                    lastReportedPct = pct
+                    self?.notifyShellUpdateProgress(stage: "downloading", message: "正在下载… \(pct)%", percent: pct)
                 }
             }
             task.resume()

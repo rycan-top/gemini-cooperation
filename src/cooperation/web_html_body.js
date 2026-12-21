@@ -1300,6 +1300,10 @@ flowchart LR
   </form>
 </dialog>
 
+<div id="updateRestartPill" class="update-restart-pill" role="status" aria-live="polite" aria-hidden="true">
+  <span class="update-restart-spinner" aria-hidden="true"></span>
+  <span id="updateRestartPillText">将在 3 秒后重启…</span>
+</div>
 <div id="toast"></div>
 `;
 }
