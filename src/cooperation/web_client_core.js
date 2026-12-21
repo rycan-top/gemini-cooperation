@@ -435,6 +435,8 @@ export const CLIENT_SCRIPT_PART = `(() => {
       if (btn.dataset.tab === "queue") refreshDispatchStatusIndicator();
       if (btn.dataset.tab === "changes") window.__COOPERATION_HUD__?.refreshChangesTab?.();
       if (btn.dataset.tab === "mcp") window.__COOPERATION_OPS__?.refreshAll?.();
+      if (btn.dataset.tab === "hosts") window.__COOPERATION_HOSTS__?.activate?.();
+      else window.__COOPERATION_HOSTS__?.deactivate?.();
     });
   });
   syncHeaderTabActions(document.querySelector(".tab-btn.active")?.dataset?.tab || "quota");

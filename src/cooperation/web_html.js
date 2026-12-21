@@ -47,6 +47,7 @@ ${CLIENT_SETTINGS}
 <script src="/cooperation/hud/hud.js"></script>
 <script src="/cooperation/hud/news.js"></script>
 <script src="/cooperation/hud/ops.js"></script>
+<script src="/cooperation/hud/hosts.js"></script>
 </body>
 </html>`;
 }

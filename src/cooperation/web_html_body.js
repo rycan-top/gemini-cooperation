@@ -11,6 +11,7 @@ export function renderCooperationBody() {
       <button class="tab-btn" data-tab="news" role="tab">热点<span id="newsResetDot" class="news-tab-dot" style="display:none;"></span></button>
       <button class="tab-btn" data-tab="mcp" role="tab" style="display:none;">MCP<span id="mcpPendingBadge" class="tab-count-badge"></span></button>
       <button class="tab-btn" data-tab="changes" role="tab">变更<span id="changesCountBadge" class="tab-count-badge"></span></button>
+      <button class="tab-btn" data-tab="hosts" role="tab">主机<span id="hostsStatusDot" class="hosts-tab-dot" style="display:none;"></span></button>
       <button id="navMoreBtn" class="tab-more-btn" type="button" aria-expanded="false" title="展开会话、提示词与预览">更多 ▸</button>
       <span id="navSecondaryTabs" class="nav-secondary-tabs" hidden>
         <button class="tab-btn" data-tab="conversations" role="tab">会话</button>
@@ -68,6 +69,13 @@ export function renderCooperationBody() {
   <section id="view-news" class="view">
     <div id="newsHubRoot" class="news-hub">
       <div class="empty">点击「热点」加载 AIHOT 热点、谷歌官方更新与全球热点数据…</div>
+    </div>
+  </section>
+
+  <!-- TAB HOSTS: REMOTE SSH HOST MONITOR -->
+  <section id="view-hosts" class="view">
+    <div id="hostsDashboardRoot" class="hosts-dashboard">
+      <div class="empty">正在加载远程主机列表…</div>
     </div>
   </section>
 
@@ -1246,6 +1254,49 @@ flowchart LR
     <button type="button" id="btnUpdateResultAction" class="btn xs primary" style="display:none;">前往下载 ↗</button>
     <button type="button" id="btnCloseUpdateResult" class="btn xs primary">知道了</button>
   </div>
+</dialog>
+
+<!-- REMOTE SSH HOST ADD/EDIT MODAL -->
+<dialog id="hostModalDialog" class="update-result-dialog host-modal-dialog" aria-labelledby="hostModalTitle">
+  <form id="hostModalForm" method="dialog">
+    <div class="update-result-head">
+      <h3 id="hostModalTitle" class="update-result-title">添加远程主机</h3>
+      <button type="button" id="btnCloseHostModal" class="btn xs" aria-label="关闭弹窗">✕</button>
+    </div>
+    <div class="update-result-body host-modal-body">
+      <label class="host-field">
+        <span class="host-field-label">主机名称（可选）</span>
+        <input id="hostNameInput" type="text" maxlength="60" placeholder="例如：Altare US-LAX" />
+      </label>
+      <div class="host-field-row">
+        <label class="host-field" style="flex:1;">
+          <span class="host-field-label">主机地址</span>
+          <input id="hostAddrInput" type="text" required placeholder="us-lax01.altare.global" />
+        </label>
+        <label class="host-field" style="width:96px;">
+          <span class="host-field-label">端口</span>
+          <input id="hostPortInput" type="number" min="1" max="65535" value="22" required />
+        </label>
+      </div>
+      <div class="host-field-row">
+        <label class="host-field" style="width:128px;">
+          <span class="host-field-label">用户名</span>
+          <input id="hostUserInput" type="text" value="root" required />
+        </label>
+        <label class="host-field" style="flex:1;">
+          <span class="host-field-label">私钥路径（留空走 ssh-agent）</span>
+          <input id="hostKeyInput" type="text" value="~/.ssh/id_ed25519" placeholder="~/.ssh/id_ed25519" />
+        </label>
+      </div>
+      <div id="hostTestResult" class="host-test-result" style="display:none;"></div>
+    </div>
+    <div class="update-result-foot">
+      <button type="button" id="btnTestHostConn" class="btn xs">测试连接</button>
+      <div style="flex:1;"></div>
+      <button type="button" id="btnCancelHostModal" class="btn xs">取消</button>
+      <button type="submit" id="btnSaveHostModal" class="btn xs primary">保存</button>
+    </div>
+  </form>
 </dialog>
 
 <div id="toast"></div>

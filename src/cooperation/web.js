@@ -75,6 +75,7 @@ import { handleTunnelRoutes } from "./routes/tunnel.js";
 import { handlePinRoutes } from "./routes/pin.js";
 import { handleResearchBridgeRoutes } from "./routes/research_bridge.js";
 import { handleProvidersRoutes } from "./routes/providers.js";
+import { handleHostsRoutes } from "./routes/hosts.js";
 import { checkForUpdates, checkForHotUpdate, getCurrentAppVersion, getHotUpdateRuntimeInfo } from "./updater.js";
 import {
   expandTilde,
@@ -460,6 +461,7 @@ export async function handleCooperationRequest(req, res, pathname, url) {
   if (await handlePinRoutes(req, res, effectivePath, url, routeCtx)) return true;
   if (await handleResearchBridgeRoutes(req, res, effectivePath, url, routeCtx)) return true;
   if (await handleProvidersRoutes(req, res, effectivePath, url, routeCtx)) return true;
+  if (await handleHostsRoutes(req, res, effectivePath, url, routeCtx)) return true;
 
   pathname = effectivePath;
 

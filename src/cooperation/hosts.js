@@ -1,0 +1,439 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { expandTilde, homeDir } from "../platform.js";
+
+const execFileAsync = promisify(execFile);
+
+const HOST_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,252}$/;
+const USER_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const SSH_TIMEOUT_MS = 10_000;
+const CPU_SAMPLE_MS = 250;
+
+// Cached last probe snapshot & previous network counters per host ID (in-memory only)
+const snapshotCache = new Map();
+const prevNetCache = new Map();
+
+export function getHostsConfigPath() {
+  const override = String(process.env.GEMINI_COOPERATION_HOSTS_PATH || "").trim();
+  if (override) return path.resolve(expandTilde(override));
+  return path.join(homeDir(), ".gemini-cooperation", "hosts.json");
+}
+
+function getSshControlDir() {
+  const dir = path.join(os.tmpdir(), `gc-ssh-ctl-${process.getuid?.() ?? "u"}`);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+  return dir;
+}
+
+export function validateHostInput(raw = {}) {
+  const host = String(raw.host || "").trim();
+  if (!host || !HOST_RE.test(host)) {
+    throw new Error("主机地址格式无效（仅支持域名或 IP，不能包含空格或特殊字符）");
+  }
+  const user = String(raw.user || "root").trim() || "root";
+  if (!USER_RE.test(user)) {
+    throw new Error("SSH 用户名格式无效");
+  }
+  const portNum = raw.port === "" || raw.port === undefined || raw.port === null ? 22 : Number(raw.port);
+  if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+    throw new Error("SSH 端口必须是 1-65535 之间的整数");
+  }
+  const keyPath = String(raw.keyPath ?? "~/.ssh/id_ed25519").trim();
+  if (/[\0\r\n]/.test(keyPath)) {
+    throw new Error("私钥路径包含非法字符");
+  }
+  const name = String(raw.name || "").trim().slice(0, 60) || host;
+  const notes = String(raw.notes || "").trim().slice(0, 200);
+  const id = String(raw.id || "").trim() || `host_${crypto.randomBytes(6).toString("hex")}`;
+  return { id, name, host, port: portNum, user, keyPath, notes };
+}
+
+export function loadHostsConfig() {
+  const filePath = getHostsConfigPath();
+  try {
+    if (!fs.existsSync(filePath)) return { version: 1, hosts: [] };
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    const hosts = Array.isArray(parsed?.hosts) ? parsed.hosts : [];
+    return { version: 1, hosts };
+  } catch {
+    return { version: 1, hosts: [] };
+  }
+}
+
+export function saveHostsConfig(cfg) {
+  const filePath = getHostsConfigPath();
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const payload = {
+    version: 1,
+    hosts: Array.isArray(cfg?.hosts) ? cfg.hosts : [],
+  };
+  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2) + "\n", { encoding: "utf8", mode: 0o600 });
+  try { fs.chmodSync(tmpPath, 0o600); } catch {}
+  fs.renameSync(tmpPath, filePath);
+  return payload;
+}
+
+export function listHosts() {
+  return loadHostsConfig().hosts;
+}
+
+export function upsertHost(raw) {
+  const clean = validateHostInput(raw);
+  const cfg = loadHostsConfig();
+  const now = new Date().toISOString();
+  const idx = cfg.hosts.findIndex((h) => h.id === clean.id);
+  let saved;
+  if (idx >= 0) {
+    saved = {
+      ...cfg.hosts[idx],
+      ...clean,
+      updatedAt: now,
+    };
+    cfg.hosts[idx] = saved;
+  } else {
+    saved = {
+      ...clean,
+      createdAt: now,
+      updatedAt: now,
+    };
+    cfg.hosts.push(saved);
+  }
+  saveHostsConfig(cfg);
+  return { host: saved, hosts: cfg.hosts };
+}
+
+export function deleteHost(id) {
+  const targetId = String(id || "").trim();
+  const cfg = loadHostsConfig();
+  const before = cfg.hosts.length;
+  cfg.hosts = cfg.hosts.filter((h) => h.id !== targetId);
+  if (cfg.hosts.length !== before) {
+    saveHostsConfig(cfg);
+  }
+  snapshotCache.delete(targetId);
+  prevNetCache.delete(targetId);
+  return { deleted: cfg.hosts.length !== before, hosts: cfg.hosts };
+}
+
+export function getCachedSnapshots() {
+  const out = {};
+  for (const [k, v] of snapshotCache.entries()) {
+    out[k] = v;
+  }
+  return out;
+}
+
+/**
+ * Single-roundtrip POSIX sh probe for Linux hosts.
+ * Samples /proc/stat twice (250ms apart) so even the first load reports accurate CPU%.
+ */
+const REMOTE_PROBE_SCRIPT = [
+  'echo "===HOST==="; hostname 2>/dev/null || uname -n',
+  'echo "===OS==="; (grep -m1 "^PRETTY_NAME=" /etc/os-release 2>/dev/null | cut -d= -f2- | tr -d \'"\') || uname -sr',
+  'echo "===KERNEL==="; uname -rm 2>/dev/null',
+  'echo "===UPTIME==="; cat /proc/uptime 2>/dev/null || echo "0 0"',
+  'echo "===LOAD==="; cat /proc/loadavg 2>/dev/null || echo "0 0 0"',
+  'echo "===CORES==="; nproc 2>/dev/null || grep -c ^processor /proc/cpuinfo 2>/dev/null || echo 1',
+  'echo "===CPU1==="; head -n1 /proc/stat 2>/dev/null',
+  'sleep 0.25',
+  'echo "===CPU2==="; head -n1 /proc/stat 2>/dev/null',
+  'echo "===MEM==="; grep -E "^(MemTotal|MemAvailable|MemFree|Buffers|Cached|SwapTotal|SwapFree):" /proc/meminfo 2>/dev/null',
+  'echo "===DISK==="; df -kP / 2>/dev/null | tail -n1',
+  'echo "===NET==="; awk \'NR>2 && $1 !~ /^lo:/ {rx+=$2; tx+=$10} END {printf "%.0f %.0f\\n", rx, tx}\' /proc/net/dev 2>/dev/null || echo "0 0"',
+  'echo "===PROCS==="; ps -eo pid,pcpu,pmem,comm --sort=-pcpu 2>/dev/null | awk \'NR>1 && NR<=6 {print $1, $2, $3, $4}\'',
+].join("; ");
+
+function parseCpuStatLine(line) {
+  const parts = String(line || "").trim().split(/\s+/);
+  if (parts[0] !== "cpu" || parts.length < 5) return null;
+  const nums = parts.slice(1).map((x) => Number(x) || 0);
+  const idle = (nums[3] || 0) + (nums[4] || 0); // idle + iowait
+  const total = nums.reduce((acc, v) => acc + v, 0);
+  return { idle, total };
+}
+
+export function parseRemoteProbeOutput(stdout) {
+  const sections = {};
+  let current = "";
+  for (const rawLine of String(stdout || "").split(/\r?\n/)) {
+    const m = rawLine.match(/^===([A-Z0-9_]+)===$/);
+    if (m) {
+      current = m[1];
+      sections[current] = [];
+      continue;
+    }
+    if (current) sections[current].push(rawLine);
+  }
+
+  const firstLine = (key) => (sections[key] || []).map((s) => s.trim()).find(Boolean) || "";
+
+  const hostname = firstLine("HOST");
+  const osName = firstLine("OS");
+  const kernel = firstLine("KERNEL");
+  const uptimeSeconds = Math.max(0, Math.floor(Number(firstLine("UPTIME").split(/\s+/)[0]) || 0));
+  const loadParts = firstLine("LOAD").split(/\s+/);
+  const load = [
+    Number(loadParts[0]) || 0,
+    Number(loadParts[1]) || 0,
+    Number(loadParts[2]) || 0,
+  ];
+  const cpuCores = Math.max(1, parseInt(firstLine("CORES"), 10) || 1);
+
+  // CPU % from two /proc/stat samples
+  let cpuPercent = 0;
+  const c1 = parseCpuStatLine(firstLine("CPU1"));
+  const c2 = parseCpuStatLine(firstLine("CPU2"));
+  if (c1 && c2 && c2.total > c1.total) {
+    const dt = c2.total - c1.total;
+    const di = Math.max(0, c2.idle - c1.idle);
+    cpuPercent = Math.max(0, Math.min(100, Number((((dt - di) / dt) * 100).toFixed(1))));
+  }
+
+  // Memory from /proc/meminfo (values in KiB)
+  const memMap = {};
+  for (const line of sections.MEM || []) {
+    const m = line.match(/^([A-Za-z0-9_]+):\s+(\d+)/);
+    if (m) memMap[m[1]] = Number(m[2]) * 1024;
+  }
+  const memTotalBytes = memMap.MemTotal || 0;
+  const memAvailBytes =
+    memMap.MemAvailable !== undefined
+      ? memMap.MemAvailable
+      : (memMap.MemFree || 0) + (memMap.Buffers || 0) + (memMap.Cached || 0);
+  const memUsedBytes = Math.max(0, memTotalBytes - memAvailBytes);
+  const memPercent = memTotalBytes > 0 ? Number(((memUsedBytes / memTotalBytes) * 100).toFixed(1)) : 0;
+  const swapTotalBytes = memMap.SwapTotal || 0;
+  const swapUsedBytes = Math.max(0, swapTotalBytes - (memMap.SwapFree || 0));
+
+  // Disk from `df -kP /` (1K-blocks)
+  const diskCols = firstLine("DISK").split(/\s+/);
+  let diskTotalBytes = 0;
+  let diskUsedBytes = 0;
+  let diskAvailBytes = 0;
+  let diskPercent = 0;
+  if (diskCols.length >= 5) {
+    diskTotalBytes = (Number(diskCols[1]) || 0) * 1024;
+    diskUsedBytes = (Number(diskCols[2]) || 0) * 1024;
+    diskAvailBytes = (Number(diskCols[3]) || 0) * 1024;
+    const pctNum = parseFloat(String(diskCols[4] || "").replace("%", ""));
+    diskPercent = Number.isFinite(pctNum)
+      ? pctNum
+      : (diskTotalBytes > 0 ? Number(((diskUsedBytes / diskTotalBytes) * 100).toFixed(1)) : 0);
+  }
+
+  // Network cumulative bytes
+  const netCols = firstLine("NET").split(/\s+/);
+  const netRxBytes = Math.max(0, Number(netCols[0]) || 0);
+  const netTxBytes = Math.max(0, Number(netCols[1]) || 0);
+
+  // Top processes
+  const topProcesses = [];
+  for (const line of sections.PROCS || []) {
+    const cols = line.trim().split(/\s+/);
+    if (cols.length >= 4) {
+      topProcesses.push({
+        pid: Number(cols[0]) || 0,
+        cpu: Number(cols[1]) || 0,
+        mem: Number(cols[2]) || 0,
+        command: cols.slice(3).join(" ").slice(0, 64),
+      });
+    }
+  }
+
+  return {
+    hostname,
+    osName,
+    kernel,
+    uptimeSeconds,
+    load,
+    cpuCores,
+    cpuPercent,
+    memTotalBytes,
+    memUsedBytes,
+    memPercent,
+    swapTotalBytes,
+    swapUsedBytes,
+    diskTotalBytes,
+    diskUsedBytes,
+    diskAvailBytes,
+    diskPercent,
+    netRxBytes,
+    netTxBytes,
+    topProcesses,
+  };
+}
+
+function formatSshError(err, keyPath) {
+  const raw = String(err?.stderr || err?.message || err || "").trim();
+  const lower = raw.toLowerCase();
+  if (err?.killed || lower.includes("timed out") || lower.includes("operation timed out")) {
+    return "SSH 连接超时（请检查主机地址、端口或网络连通性）";
+  }
+  if (lower.includes("permission denied")) {
+    return `SSH 认证失败（请确认公钥 ${keyPath ? `${keyPath}.pub` : ""} 已添加到远端主机 authorized_keys / 控制台 SSH Keys）`;
+  }
+  if (lower.includes("connection refused")) {
+    return "目标主机拒绝连接（请确认 SSH 端口是否正确）";
+  }
+  if (lower.includes("could not resolve hostname") || lower.includes("nodename nor servname")) {
+    return "无法解析主机域名（请检查主机地址或 DNS）";
+  }
+  if (lower.includes("host key verification failed")) {
+    return "远端主机指纹校验失败（可在终端手动 ssh 一次更新 known_hosts）";
+  }
+  return raw.split(/\r?\n/).find(Boolean)?.slice(0, 180) || "SSH 连接失败";
+}
+
+export async function probeHost(rawHost, { execFileFn = execFileAsync, updateCache = true } = {}) {
+  const hostCfg = validateHostInput(rawHost);
+  const resolvedKey = hostCfg.keyPath ? path.resolve(expandTilde(hostCfg.keyPath)) : "";
+  const checkedAt = new Date().toISOString();
+
+  if (resolvedKey && !fs.existsSync(resolvedKey)) {
+    const snap = {
+      id: hostCfg.id,
+      ok: false,
+      status: "offline",
+      error: `本机未找到私钥文件：${hostCfg.keyPath}`,
+      checkedAt,
+    };
+    if (updateCache) snapshotCache.set(hostCfg.id, snap);
+    return snap;
+  }
+
+  const ctlDir = getSshControlDir();
+  const args = [
+    "-p", String(hostCfg.port),
+    "-o", "BatchMode=yes",
+    "-o", "ConnectTimeout=6",
+    "-o", "ServerAliveInterval=5",
+    "-o", "StrictHostKeyChecking=accept-new",
+    "-o", "ControlMaster=auto",
+    "-o", `ControlPath=${path.join(ctlDir, "%C")}`,
+    "-o", "ControlPersist=60",
+  ];
+  if (resolvedKey) {
+    args.push("-i", resolvedKey, "-o", "IdentitiesOnly=yes");
+  }
+  args.push(`${hostCfg.user}@${hostCfg.host}`, REMOTE_PROBE_SCRIPT);
+
+  const startedMs = Date.now();
+  try {
+    const { stdout } = await execFileFn("ssh", args, {
+      timeout: SSH_TIMEOUT_MS,
+      maxBuffer: 512 * 1024,
+    });
+    const elapsedMs = Date.now() - startedMs;
+    const latencyMs = Math.max(1, elapsedMs - CPU_SAMPLE_MS);
+    const metrics = parseRemoteProbeOutput(stdout);
+
+    // Compute real-time network throughput if we have a recent previous sample
+    const nowMs = Date.now();
+    let netRxBps = null;
+    let netTxBps = null;
+    const prev = prevNetCache.get(hostCfg.id);
+    if (prev && nowMs > prev.ts && nowMs - prev.ts <= 120_000) {
+      const dtSec = (nowMs - prev.ts) / 1000;
+      if (metrics.netRxBytes >= prev.rx && metrics.netTxBytes >= prev.tx) {
+        netRxBps = Math.round((metrics.netRxBytes - prev.rx) / dtSec);
+        netTxBps = Math.round((metrics.netTxBytes - prev.tx) / dtSec);
+      }
+    }
+    if (updateCache) {
+      prevNetCache.set(hostCfg.id, { ts: nowMs, rx: metrics.netRxBytes, tx: metrics.netTxBytes });
+    }
+
+    const snap = {
+      id: hostCfg.id,
+      ok: true,
+      status: "online",
+      latencyMs,
+      checkedAt,
+      metrics: {
+        ...metrics,
+        netRxBps,
+        netTxBps,
+      },
+    };
+    if (updateCache) snapshotCache.set(hostCfg.id, snap);
+    return snap;
+  } catch (err) {
+    const snap = {
+      id: hostCfg.id,
+      ok: false,
+      status: "offline",
+      error: formatSshError(err, hostCfg.keyPath),
+      checkedAt,
+    };
+    if (updateCache) snapshotCache.set(hostCfg.id, snap);
+    return snap;
+  }
+}
+
+export async function probeAllHosts({ concurrency = 4, execFileFn = execFileAsync } = {}) {
+  const hosts = listHosts();
+  if (hosts.length === 0) return {};
+  const results = {};
+  let idx = 0;
+  const workerCount = Math.min(Math.max(1, concurrency), hosts.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (idx < hosts.length) {
+        const cur = hosts[idx++];
+        results[cur.id] = await probeHost(cur, { execFileFn, updateCache: true });
+      }
+    }),
+  );
+  return results;
+}
+
+export function buildSshCliCommand(rawHost) {
+  const h = validateHostInput(rawHost);
+  const parts = ["ssh"];
+  if (h.keyPath) {
+    const safeKey = h.keyPath.replace(/'/g, "'\\''");
+    parts.push("-i", `'${safeKey}'`);
+  }
+  if (h.port !== 22) {
+    parts.push("-p", String(h.port));
+  }
+  parts.push(`${h.user}@${h.host}`);
+  return parts.join(" ");
+}
+
+export async function openHostInTerminal(rawHost) {
+  const cmd = buildSshCliCommand(rawHost);
+  if (process.platform !== "darwin") {
+    return { ok: false, command: cmd, error: "当前仅支持在 macOS 自动唤起终端，请手动执行命令" };
+  }
+  const escaped = cmd.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  const script = `
+    if application "iTerm" is running then
+      tell application "iTerm"
+        activate
+        if (count of windows) = 0 then
+          create window with default profile command "${escaped}"
+        else
+          tell current window
+            create tab with default profile command "${escaped}"
+          end tell
+        end if
+      end tell
+    else
+      tell application "Terminal"
+        activate
+        do script "${escaped}"
+      end tell
+    end if
+  `;
+  await execFileAsync("osascript", ["-e", script], { timeout: 8000 });
+  return { ok: true, command: cmd };
+}
