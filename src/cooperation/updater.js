@@ -311,7 +311,10 @@ export function readDiskHotMeta(hotMetaPathOverride) {
   }
 }
 
-/** @returns {{ current_version: string, shell_version: string, hot_active: boolean, hot_build: string, bundled_build: string, effective_build: string }} */
+/**
+ * @param {{ hotMetaPath?: string }} [options]
+ * @returns {{ current_version: string, shell_version: string, hot_active: boolean, hot_build: string, bundled_build: string, effective_build: string }}
+ */
 export function getHotUpdateRuntimeInfo({ hotMetaPath } = {}) {
   const hotActive = process.env.GEMINI_COOPERATION_HOT_ACTIVE === "1";
   const envHotBuild = String(process.env.GEMINI_COOPERATION_HOT_BUILD || "").trim();
