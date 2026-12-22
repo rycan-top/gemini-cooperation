@@ -45,6 +45,7 @@ export async function handleTunnelRoutes(req, res, pathname, _url, ctx) {
         port: Number(body?.port || process.env.MAC_MCP_PORT || 3847),
         ...(hasNgrokDomain ? { ngrokDomain: String(body?.ngrok_domain ?? "").trim() } : {}),
         ...(hasCustomPublicUrl ? { customPublicUrl: String(body?.custom_public_url ?? "").trim() } : {}),
+        forceRestart: body?.force_restart === true,
         waitForReady: body?.wait_for_ready === true,
         onUpdate: (nextStatus) => {
           ctx.broadcastSse?.("tunnel_updated", nextStatus);

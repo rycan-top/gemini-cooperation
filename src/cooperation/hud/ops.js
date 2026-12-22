@@ -97,11 +97,17 @@
   // ===== 2. TUNNEL ONE-CLICK SELECTOR (IN SETTINGS DIALOG) =====
   let tunnelConfigFocus = "";
   let tunnelSwitchSeq = 0;
+  let tunnelStartingFallbackTimer = null;
+  let autoTunnelApplyAttempted = false;
 
-  async function submitTunnelSwitch(payload, successMsg) {
+  async function submitTunnelSwitch(payload, successMsg, { silent = false } = {}) {
     const seq = ++tunnelSwitchSeq;
     const prevState = tunnelState ? { ...tunnelState } : null;
-    // 0ms optimistic UI switch: update active tab immediately without locking controls!
+    if (tunnelStartingFallbackTimer) {
+      clearTimeout(tunnelStartingFallbackTimer);
+      tunnelStartingFallbackTimer = null;
+    }
+    // 0ms optimistic UI switch: turn chip immediately to 连接中 instead of lingering red
     if (tunnelState && payload?.provider) {
       const nextProv = payload.provider;
       const optNgrok = payload.ngrok_domain !== undefined ? payload.ngrok_domain : (tunnelState.ngrok_domain || "");
@@ -109,14 +115,24 @@
       const optUrl = nextProv === "custom" && optCustom
         ? (optCustom.replace(/\/+$/, "") + "/mcp")
         : (nextProv === "ngrok" && optNgrok ? ("https://" + optNgrok.replace(/^https?:\/\//i, "").replace(/\/mcp\/?$/i, "").replace(/\/+$/, "") + "/mcp") : (nextProv === "off" ? "" : tunnelState.mcp_url));
+      const nextStarting = nextProv === "ngrok" || nextProv === "cloudflare" || nextProv === "tailscale";
+      const prevLayer = tunnelState.tunnel_layer || {};
       tunnelState = {
         ...tunnelState,
         active_provider: nextProv,
         ngrok_domain: optNgrok,
         custom_public_url: optCustom,
         mcp_url: optUrl,
-        starting: nextProv === "ngrok" || nextProv === "cloudflare" || nextProv === "tailscale",
+        starting: nextStarting,
         last_error: "",
+        tunnel_layer: {
+          ...prevLayer,
+          provider: nextProv,
+          label: nextProv === "ngrok" ? "ngrok" : (nextProv === "custom" ? "自定义域名" : (nextProv === "off" ? "未开启" : nextProv)),
+          state: nextProv === "off" ? "off" : (nextStarting ? "connecting" : "unknown"),
+          mcp_url: optUrl,
+          probe_error: null,
+        },
       };
       tunnelConfigFocus = nextProv;
       renderTunnelSelector();
@@ -133,14 +149,33 @@
       renderTunnelSelector();
       renderMcpStatusPill();
       if (res.starting) {
-        toast(successMsg + "（后台握手连接中…）");
+        if (!silent && successMsg) toast(successMsg + "（后台握手连接中…）");
+        // Safety fallback poll in case SSE missed the background completion event
+        tunnelStartingFallbackTimer = setTimeout(() => {
+          tunnelStartingFallbackTimer = null;
+          if (seq === tunnelSwitchSeq && tunnelState?.starting) {
+            refreshTunnelStatus({ probe: true, force: true });
+          }
+        }, 4500);
       } else {
-        toast(successMsg + (res.elapsed_ms != null ? (" (" + res.elapsed_ms + "ms)") : ""));
+        const layerState = res?.tunnel_layer?.state;
+        if (layerState === "connected") {
+          if (!silent) toast("✓ " + (successMsg || "公网隧道已连通"));
+        } else if (layerState === "disconnected") {
+          if (!silent) toast("隧道未连通：" + (res?.tunnel_layer?.probe_error || res?.last_error || "请检查隧道进程与网络"));
+        } else if (!silent && successMsg) {
+          toast(successMsg);
+        }
+        if (res.active_provider && res.active_provider !== "off" && layerState !== "connected") {
+          setTimeout(() => {
+            if (seq === tunnelSwitchSeq) refreshTunnelStatus({ probe: true, force: true });
+          }, 300);
+        }
       }
     } catch (err) {
       if (seq !== tunnelSwitchSeq) return;
       if (prevState) tunnelState = prevState;
-      toast("切换隧道失败：" + (err?.message || "请检查域名、二进制或网络"));
+      if (!silent) toast("切换隧道失败：" + (err?.message || "请检查域名、二进制或网络"));
       renderTunnelSelector();
       renderMcpStatusPill();
       refreshTunnelStatus({ probe: true });
@@ -302,7 +337,7 @@
     if (applyNgrokBtn && ngrokInput) {
       const doApplyNgrok = () =>
         submitTunnelSwitch(
-          { provider: "ngrok", ngrok_domain: ngrokInput.value.trim() },
+          { provider: "ngrok", ngrok_domain: ngrokInput.value.trim(), force_restart: true },
           ngrokInput.value.trim() ? "已绑定 ngrok 域名并重启隧道" : "已切换为 ngrok 随机域名",
         );
       applyNgrokBtn.onclick = doApplyNgrok;
@@ -506,10 +541,10 @@
           ? ("公网隧道 · " + m.tunnel.providerLabel)
           : ("公网隧道 · " + m.tunnel.providerLabel + " " + (m.tunnel.state === "connecting" ? "连接中" : (m.tunnel.state === "unknown" || m.tunnel.state === "checking" ? "检测中" : "未连通"))));
     const tunnelTitle = m.tunnel.state === "connected" && m.mcpUrl
-      ? ("公网隧道（" + m.tunnel.providerLabel + " · " + m.tunnel.label + "）\n" + m.mcpUrl + "\n点击配置隧道")
-      : ("公网隧道：" + m.tunnel.label + " · 点击配置隧道");
+      ? ("公网隧道（" + m.tunnel.providerLabel + " · " + m.tunnel.label + "）\n" + m.mcpUrl + "\n点击查看或配置隧道")
+      : ("公网隧道：" + m.tunnel.label + " · 点击立即应用并重连公网隧道");
     const tunnelChip =
-      '<button id="btnInlineTunnelChip" type="button" class="mcp-layer-chip ' + m.tunnel.stateClass + '" title="' + esc(tunnelTitle) + '">' +
+      '<button id="btnInlineTunnelChip" type="button" class="mcp-layer-chip ' + m.tunnel.stateClass + '" title="' + esc(tunnelTitle) + '"' + (m.tunnel.state === "connecting" ? " disabled" : "") + '>' +
         '<span class="mcp-layer-dot"></span><span>' + esc(tunnelText) + '</span>' +
       '</button>';
 
@@ -533,11 +568,43 @@
     });
 
     document.getElementById("btnInlineTunnelChip")?.addEventListener("click", () => {
+      const advFold = document.getElementById("mcpAdvancedConfigFold");
       const fold = document.getElementById("mcpFoldTunnel");
-      if (fold) {
-        fold.open = true;
-        fold.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      if (advFold) advFold.open = true;
+      if (fold) fold.open = true;
+      if (m.tunnel.state === "connected") {
+        if (fold) fold.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        return;
       }
+      if (m.tunnel.state === "connecting") return;
+      // Clicking the red/disconnected tunnel chip automatically executes the same "应用" action below
+      const st = tunnelState || {};
+      const activeProv = String(st.active_provider || "").toLowerCase();
+      const ngrokDom = String(document.getElementById("tunnelNgrokDomainInput")?.value || st.ngrok_domain || "").trim();
+      const customUrl = String(document.getElementById("tunnelCustomDomainInput")?.value || st.custom_public_url || "").trim();
+      if (activeProv === "custom" && customUrl) {
+        submitTunnelSwitch(
+          { provider: "custom", custom_public_url: customUrl, force_restart: true },
+          "已应用自定义公网域名",
+        );
+        return;
+      }
+      if ((activeProv === "ngrok" || ngrokDom) && st.providers?.ngrok?.installed !== false) {
+        submitTunnelSwitch(
+          { provider: "ngrok", ngrok_domain: ngrokDom, force_restart: true },
+          ngrokDom ? "已绑定 ngrok 域名并重启隧道" : "已启动 ngrok 隧道",
+        );
+        return;
+      }
+      if (activeProv === "cloudflare" || activeProv === "tailscale") {
+        submitTunnelSwitch(
+          { provider: activeProv, force_restart: true },
+          "正在重连 " + activeProv + " 隧道",
+        );
+        return;
+      }
+      if (fold) fold.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      document.getElementById("tunnelNgrokDomainInput")?.focus();
     });
   }
 
@@ -548,6 +615,27 @@
       tunnelState = await api("/api/cooperation/tunnel/status" + qs);
       renderTunnelSelector();
       renderMcpStatusPill();
+      // Auto-apply safety net after startup/reinstall: if a fixed ngrok domain is saved,
+      // user did not explicitly disable the tunnel, local MCP is healthy, yet tunnel is still
+      // disconnected, automatically trigger one silent apply/reconnect.
+      if (
+        !autoTunnelApplyAttempted &&
+        tunnelState &&
+        !tunnelState.starting &&
+        !tunnelState.user_disabled &&
+        tunnelState.local_mcp?.healthy === true &&
+        tunnelState.tunnel_layer?.state === "disconnected"
+      ) {
+        const savedNgrok = String(tunnelState.ngrok_domain || "").trim();
+        if (savedNgrok && tunnelState.providers?.ngrok?.installed !== false) {
+          autoTunnelApplyAttempted = true;
+          submitTunnelSwitch(
+            { provider: "ngrok", ngrok_domain: savedNgrok, force_restart: true },
+            "已自动恢复 ngrok 公网隧道",
+            { silent: true },
+          );
+        }
+      }
     } catch (err) {
       // Never leave the status chips stuck on 检测中: surface a definite
       // failure state and retry until the panel API answers again.

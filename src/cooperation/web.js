@@ -280,6 +280,10 @@ function readJsonBody(req, maxBytes = 25 * 1024 * 1024) {
   });
 }
 
+export function broadcastCooperationEvent(eventName, data) {
+  broadcastSse(eventName, data);
+}
+
 function broadcastSse(eventName, data) {
   const payload = `event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`;
   for (const res of sseClients) {

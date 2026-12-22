@@ -17,7 +17,8 @@
 //   re-enabling while still low alerts on the next snapshot.
 
 export const QUOTA_ALERT_STATE_KEY = "quota_alert_state_v1";
-export const DEFAULT_QUOTA_ALERT_THRESHOLDS_PCT = [20, 10];
+export const DEFAULT_QUOTA_ALERT_THRESHOLD_PCT = 20;
+export const DEFAULT_QUOTA_ALERT_THRESHOLDS_PCT = [20];
 export const DEFAULT_QUOTA_ALERT_COOLDOWN_MS = 30 * 60 * 1000;
 export const DEFAULT_QUOTA_ALERT_HYSTERESIS_PCT = 5;
 
@@ -34,10 +35,23 @@ export function normalizeQuotaAlertThresholds(raw, fallback = DEFAULT_QUOTA_ALER
   return cleaned.length ? cleaned : [...fallback];
 }
 
+export function normalizePoolThresholds(raw) {
+  const out = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    const key = String(k || "").trim();
+    if (!key) continue;
+    const pct = clampPct(v, NaN);
+    if (Number.isFinite(pct)) out[key] = pct;
+  }
+  return out;
+}
+
 /**
  * Normalize alert config from any stored/legacy shape.
- * Legacy single `threshold_pct` becomes the first tier; the second tier
- * defaults to half of it (min 5) so old configs gain the two-tier behaviour.
+ * Supports a single global threshold (default 20%) and optional per-pool overrides
+ * via `pool_thresholds_pct`. Explicit multi-tier `thresholds_pct` arrays are still
+ * honoured for backward compatibility.
  */
 export function normalizeQuotaAlertConfig(raw = {}) {
   const cfg = raw && typeof raw === "object" ? raw : {};
@@ -45,12 +59,11 @@ export function normalizeQuotaAlertConfig(raw = {}) {
   if (Array.isArray(cfg.thresholds_pct) && cfg.thresholds_pct.length) {
     thresholds = normalizeQuotaAlertThresholds(cfg.thresholds_pct);
   } else if (cfg.threshold_pct !== undefined && Number.isFinite(Number(cfg.threshold_pct))) {
-    const first = clampPct(cfg.threshold_pct, 20);
-    const second = Math.max(5, Math.floor(first / 2));
-    thresholds = second < first ? [first, second] : [first];
+    thresholds = [clampPct(cfg.threshold_pct, DEFAULT_QUOTA_ALERT_THRESHOLD_PCT)];
   } else {
     thresholds = [...DEFAULT_QUOTA_ALERT_THRESHOLDS_PCT];
   }
+  const poolThresholds = normalizePoolThresholds(cfg.pool_thresholds_pct);
   const cooldownRaw = Number(cfg.cooldown_ms ?? (cfg.cooldown_minutes !== undefined ? Number(cfg.cooldown_minutes) * 60_000 : NaN));
   const windowModeRaw = String(cfg.window_mode || "both").trim().toLowerCase();
   return {
@@ -58,6 +71,7 @@ export function normalizeQuotaAlertConfig(raw = {}) {
     enabled: cfg.enabled !== false,
     thresholds_pct: thresholds,
     threshold_pct: thresholds[0],
+    pool_thresholds_pct: poolThresholds,
     cooldown_ms: Number.isFinite(cooldownRaw) && cooldownRaw >= 0
       ? Math.min(24 * 3600_000, Math.round(cooldownRaw))
       : DEFAULT_QUOTA_ALERT_COOLDOWN_MS,
@@ -215,15 +229,20 @@ export function evaluateQuotaAlerts({ readings = [], config = {}, state = null, 
       changed = true;
     }
 
+    const readingThresholds = Object.prototype.hasOwnProperty.call(cfg.pool_thresholds_pct, reading.pool)
+      ? [cfg.pool_thresholds_pct[reading.pool]]
+      : cfg.thresholds_pct;
+
     // Re-arm tiers the quota has recovered past (threshold + hysteresis).
-    for (const tier of cfg.thresholds_pct) {
-      if (entry.fired[String(tier)] !== undefined && pct > tier + cfg.hysteresis_pct) {
-        delete entry.fired[String(tier)];
+    for (const tierKey of Object.keys(entry.fired)) {
+      const tierNum = Number(tierKey);
+      if (Number.isFinite(tierNum) && pct > tierNum + cfg.hysteresis_pct) {
+        delete entry.fired[tierKey];
         changed = true;
       }
     }
 
-    const crossed = cfg.thresholds_pct.filter((tier) => pct <= tier);
+    const crossed = readingThresholds.filter((tier) => pct <= tier);
     if (crossed.length) {
       active.push({
         id: reading.id,
@@ -261,7 +280,7 @@ export function evaluateQuotaAlerts({ readings = [], config = {}, state = null, 
       threshold_pct: tier,
       pct,
       title: `额度偏低：${reading.title}${reading.window_label ? ` ${reading.window_label}` : ""}`,
-      body: `仅剩 ${pct.toFixed(1)}%（已跌破 ${tier}% 提醒档${reading.reset ? `，${reading.reset}` : ""}），建议切换模型池或账号。`,
+      body: `仅剩 ${pct.toFixed(1)}%（已跌破 ${tier}% 阈值${reading.reset ? `，${reading.reset}` : ""}），建议切换模型池或账号。`,
     });
   }
 

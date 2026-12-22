@@ -166,20 +166,24 @@ async function probeNgrok() {
   const bin = findBinary(tunnelBinaryCandidates("ngrok"));
   const plistExists = fs.existsSync(getNgrokPlistPath());
   let running = false;
+  let apiOnline = false;
   let publicUrl = "";
+  let targetAddr = "";
   let managedBy = "";
 
   const pid = readPidFile(path.join(getRunDir(), "ngrok.pid"));
   const pidAlive = Boolean(pid && isPidAlive(pid));
 
   try {
-    const res = await fetch("http://127.0.0.1:4040/api/tunnels", { signal: AbortSignal.timeout(250) });
+    const res = await fetch("http://127.0.0.1:4040/api/tunnels", { signal: AbortSignal.timeout(400) });
     if (res.ok) {
       const json = await res.json();
       const hit = (json.tunnels || []).find((t) => typeof t.public_url === "string" && t.public_url.startsWith("https://"));
       if (hit) {
         running = true;
+        apiOnline = true;
         publicUrl = hit.public_url.replace(/\/+$/, "");
+        targetAddr = String(hit.config?.addr || "");
         managedBy = plistExists ? "launchd" : "pid";
       }
     }
@@ -199,6 +203,8 @@ async function probeNgrok() {
     bin: bin || null,
     launchd_plist: plistExists,
     running,
+    api_online: apiOnline,
+    target_addr: targetAddr,
     managed_by: managedBy,
     public_url: publicUrl,
     mcp_url: publicUrl ? `${publicUrl}/mcp` : "",
@@ -334,7 +340,49 @@ export async function probeLocalMcp(port = Number(process.env.MAC_MCP_PORT || 38
   }
 }
 
-async function probePublicTunnelHealth(publicUrl, { force = false, timeoutMs = 2500 } = {}) {
+function clearPublicProbeCache(publicUrl = "") {
+  const clean = String(publicUrl || "").trim().replace(/\/+$/, "");
+  if (clean) publicProbeCache.delete(clean);
+  else publicProbeCache.clear();
+}
+
+async function probePublicViaCurl(healthUrl, timeoutSec = 4) {
+  if (process.platform === "win32") return null;
+  const curlBin = findBinary(["/usr/bin/curl", "/opt/homebrew/bin/curl", "/usr/local/bin/curl"]);
+  if (!curlBin) return null;
+  const t0 = Date.now();
+  try {
+    const { stdout } = await execFileAsync(
+      curlBin,
+      [
+        "-sS",
+        "-o", "/dev/null",
+        "-w", "%{http_code}",
+        "--max-time", String(timeoutSec),
+        "-H", "ngrok-skip-browser-warning: 1",
+        healthUrl,
+      ],
+      { timeout: (timeoutSec + 1) * 1000 },
+    );
+    const code = Number(String(stdout || "").trim());
+    if (Number.isInteger(code) && code >= 100 && code < 600) {
+      const ok = code >= 200 && code < 300;
+      return {
+        probed: true,
+        ok,
+        http_status: code,
+        latency_ms: Date.now() - t0,
+        error: ok ? null : `HTTP ${code}`,
+        checked_at: new Date().toISOString(),
+      };
+    }
+  } catch {
+    // curl fallback also failed
+  }
+  return null;
+}
+
+async function probePublicTunnelHealth(publicUrl, { force = false, timeoutMs = 4500 } = {}) {
   const clean = String(publicUrl || "").trim().replace(/\/+$/, "");
   if (!clean || !/^https?:\/\//i.test(clean)) return null;
   const now = Date.now();
@@ -360,14 +408,19 @@ async function probePublicTunnelHealth(publicUrl, { force = false, timeoutMs = 2
       checked_at: new Date().toISOString(),
     };
   } catch (err) {
-    result = {
-      probed: true,
-      ok: false,
-      http_status: null,
-      latency_ms: Date.now() - t0,
-      error: err?.name === "TimeoutError" ? "公网探测超时" : (err?.cause?.code || err?.message || "公网不可达"),
-      checked_at: new Date().toISOString(),
-    };
+    const curlFallback = await probePublicViaCurl(healthUrl, Math.max(2, Math.round(timeoutMs / 1000)));
+    if (curlFallback) {
+      result = curlFallback;
+    } else {
+      result = {
+        probed: true,
+        ok: false,
+        http_status: null,
+        latency_ms: Date.now() - t0,
+        error: err?.name === "TimeoutError" ? "公网探测超时" : (err?.cause?.code || err?.message || "公网不可达"),
+        checked_at: new Date().toISOString(),
+      };
+    }
   }
   publicProbeCache.set(clean, { checkedAt: now, result });
   return result;
@@ -381,10 +434,22 @@ const PROVIDER_LABELS = {
   off: "未开启",
 };
 
-function buildTunnelLayer({ activeProvider, publicUrl = "", mcpUrl = "", starting = false, lastError = "", publicProbe = null }) {
+function buildTunnelLayer({
+  activeProvider,
+  publicUrl = "",
+  mcpUrl = "",
+  starting = false,
+  lastError = "",
+  publicProbe = null,
+  sessionConfirmed = false,
+}) {
   const provider = activeProvider || "off";
   const label = PROVIDER_LABELS[provider] || provider;
   let state = "off";
+  let effectiveProbeOk = publicProbe ? Boolean(publicProbe.ok) : null;
+  let effectiveProbeError = publicProbe?.error || lastError || null;
+  let probeNote = null;
+
   if (provider === "off") {
     state = "off";
   } else if (starting) {
@@ -392,11 +457,25 @@ function buildTunnelLayer({ activeProvider, publicUrl = "", mcpUrl = "", startin
   } else if (lastError) {
     state = "disconnected";
   } else if (publicProbe?.probed) {
-    state = publicProbe.ok ? "connected" : "disconnected";
+    if (publicProbe.ok) {
+      state = "connected";
+    } else if (sessionConfirmed && publicProbe.http_status === null) {
+      // ngrok's local 4040 API confirms an active edge tunnel targeting local :3847
+      // and local :3847 is healthy; only our local loopback fetch timed out (typical
+      // behind macOS system proxies). Do not report a false red disconnection.
+      state = "connected";
+      effectiveProbeOk = true;
+      effectiveProbeError = null;
+      probeNote = "隧道在线（按 ngrok 会话确认连通）";
+    } else {
+      state = "disconnected";
+    }
   } else if (provider === "custom") {
     state = publicUrl ? "unknown" : "disconnected";
+  } else if (publicUrl) {
+    state = "connected";
   } else {
-    state = publicUrl ? "connected" : "connecting";
+    state = "disconnected";
   }
 
   return {
@@ -406,10 +485,11 @@ function buildTunnelLayer({ activeProvider, publicUrl = "", mcpUrl = "", startin
     public_url: publicUrl,
     mcp_url: mcpUrl,
     probed: Boolean(publicProbe?.probed),
-    probe_ok: publicProbe ? Boolean(publicProbe.ok) : null,
+    probe_ok: effectiveProbeOk,
     probe_http_status: publicProbe?.http_status ?? null,
     probe_latency_ms: publicProbe?.latency_ms ?? null,
-    probe_error: publicProbe?.error || lastError || null,
+    probe_error: effectiveProbeError,
+    ...(probeNote ? { probe_note: probeNote } : {}),
     checked_at: publicProbe?.checked_at || null,
   };
 }
@@ -498,19 +578,37 @@ export async function getTunnelStatus({
     // ignore
   }
 
-  const activeProvider = preferred ? preferred.provider : "off";
+  const savedProvider = typeof saved.active_provider === "string" ? saved.active_provider.trim().toLowerCase() : "";
+  const userDisabled = saved.user_disabled === true;
+  const fallbackSavedProvider =
+    !preferred && !userDisabled && (savedProvider === "ngrok" || savedProvider === "cloudflare" || savedProvider === "tailscale")
+      ? savedProvider
+      : (!preferred && !userDisabled && !savedProvider && savedNgrokDomain && ngrok.installed ? "ngrok" : "");
+
+  const activeProvider = preferred ? preferred.provider : (fallbackSavedProvider || "off");
   const activePublicUrl = preferred?.public_url || "";
-  const activeMcpUrl = preferred?.mcp_url || (preferred ? persistedUrl : "");
+  const activeMcpUrl =
+    preferred?.mcp_url ||
+    (preferred ? persistedUrl : (activeProvider === "ngrok" && savedNgrokDomain ? `https://${savedNgrokDomain}/mcp` : ""));
   const publicProbe =
     probePublic && activePublicUrl
       ? await probePublicTunnelHealth(activePublicUrl, { force: forceProbe })
       : null;
+  const ngrokTargetsPort = !ngrok.target_addr || ngrok.target_addr.includes(String(port));
+  const sessionConfirmed = Boolean(
+    activeProvider === "ngrok" &&
+    ngrok.api_online &&
+    ngrokTargetsPort &&
+    localMcp?.healthy,
+  );
   const tunnelLayer = buildTunnelLayer({
     activeProvider,
     publicUrl: activePublicUrl,
     mcpUrl: activeMcpUrl,
     starting: false,
+    lastError: !preferred && fallbackSavedProvider ? (saved.last_error || "隧道未运行") : "",
     publicProbe,
+    sessionConfirmed,
   });
   const connectivity = buildConnectivitySummary(localMcp, tunnelLayer);
 
@@ -519,6 +617,7 @@ export async function getTunnelStatus({
     platform: process.platform,
     bash_scripts_available: Boolean(resolveBash()),
     active_provider: activeProvider,
+    user_disabled: userDisabled,
     public_url: activePublicUrl,
     mcp_url: activeMcpUrl,
     ngrok_domain: savedNgrokDomain,
@@ -745,6 +844,9 @@ function buildFastStatusSnapshot({
   starting = false,
   lastError = "",
   localMcp = null,
+  publicProbe = null,
+  sessionConfirmed = false,
+  userDisabled = false,
   updatedAt = new Date().toISOString(),
   elapsedMs = 0,
 }) {
@@ -799,6 +901,8 @@ function buildFastStatusSnapshot({
     mcpUrl,
     starting,
     lastError,
+    publicProbe,
+    sessionConfirmed,
   });
   const connectivity = buildConnectivitySummary(localMcp, tunnelLayer);
   return {
@@ -806,6 +910,7 @@ function buildFastStatusSnapshot({
     platform: process.platform,
     bash_scripts_available: Boolean(resolveBash()),
     active_provider: activeProvider,
+    user_disabled: Boolean(userDisabled),
     public_url: publicUrl,
     mcp_url: mcpUrl,
     ngrok_domain: ngrokDomain,
@@ -837,10 +942,12 @@ export async function switchTunnel({
   port = 3847,
   ngrokDomain,
   customPublicUrl,
+  forceRestart = false,
   waitForReady = true,
   onUpdate = null,
 } = {}) {
   const t0 = Date.now();
+  clearPublicProbeCache();
   const clean = String(provider || "").trim().toLowerCase();
   const normalized =
     clean === "cf"
@@ -886,14 +993,17 @@ export async function switchTunnel({
   if (normalized === "off") {
     await saveTunnelState({
       active_provider: "off",
+      user_disabled: true,
       public_url: "",
       mcp_url: "",
       ngrok_domain: nextNgrokDomain,
       custom_public_url: nextCustomPublicUrl,
+      last_error: "",
       updated_at: nowTs,
     });
     return buildFastStatusSnapshot({
       activeProvider: "off",
+      userDisabled: true,
       ngrokDomain: nextNgrokDomain,
       customPublicUrl: nextCustomPublicUrl,
       updatedAt: nowTs,
@@ -908,10 +1018,12 @@ export async function switchTunnel({
       fsp.writeFile(getPublicUrlPath(), `${mcpUrl}\n`, "utf8"),
       saveTunnelState({
         active_provider: "custom",
+        user_disabled: false,
         public_url: nextCustomPublicUrl,
         mcp_url: mcpUrl,
         ngrok_domain: nextNgrokDomain,
         custom_public_url: nextCustomPublicUrl,
+        last_error: "",
         updated_at: nowTs,
       }),
     ]);
@@ -930,22 +1042,27 @@ export async function switchTunnel({
     const expectedPublicUrl = normalized === "ngrok" && nextNgrokDomain ? `https://${nextNgrokDomain}` : "";
     const expectedMcpUrl = expectedPublicUrl ? `${expectedPublicUrl}/mcp` : "";
 
-    // Zero-downtime fast path: if ngrok is ALREADY live on the exact same fixed domain,
-    // ensure local MCP is healthy and keep the live tunnel untouched.
-    if (normalized === "ngrok" && expectedPublicUrl) {
-      const [probed, mcpOk] = await Promise.all([probeNgrok(), isLocalMcpHealthy(port)]);
-      if (probed.running && probed.public_url.toLowerCase() === expectedPublicUrl.toLowerCase()) {
-        if (!mcpOk) await ensureLocalMcpServer(port);
+    // Zero-downtime fast path: only when caller did NOT explicitly request a restart
+    // and ngrok's 4040 API confirms an active session on the exact same fixed domain
+    // with a healthy local :3847 MCP server.
+    if (normalized === "ngrok" && expectedPublicUrl && !forceRestart) {
+      const [probed, localMcp] = await Promise.all([probeNgrok(), probeLocalMcp(port)]);
+      const targetsPort = !probed.target_addr || probed.target_addr.includes(String(port));
+      if (probed.api_online && targetsPort && probed.public_url.toLowerCase() === expectedPublicUrl.toLowerCase()) {
+        if (!localMcp.healthy) await ensureLocalMcpServer(port);
+        const refreshedLocal = localMcp.healthy ? localMcp : await probeLocalMcp(port);
         await Promise.all([
           fsp.mkdir(getRunDir(), { recursive: true }).then(() =>
             fsp.writeFile(getPublicUrlPath(), `${expectedMcpUrl}\n`, "utf8").catch(() => {}),
           ),
           saveTunnelState({
             active_provider: "ngrok",
+            user_disabled: false,
             public_url: probed.public_url,
             mcp_url: `${probed.public_url}/mcp`,
             ngrok_domain: nextNgrokDomain,
             custom_public_url: nextCustomPublicUrl,
+            last_error: "",
             updated_at: nowTs,
           }),
         ]);
@@ -956,6 +1073,8 @@ export async function switchTunnel({
           ngrokDomain: nextNgrokDomain,
           customPublicUrl: nextCustomPublicUrl,
           starting: false,
+          localMcp: refreshedLocal,
+          sessionConfirmed: Boolean(probed.api_online && refreshedLocal.healthy),
           updatedAt: nowTs,
           elapsedMs: Date.now() - t0,
         });
@@ -973,10 +1092,12 @@ export async function switchTunnel({
 
     await saveTunnelState({
       active_provider: normalized,
+      user_disabled: false,
       public_url: expectedPublicUrl,
       mcp_url: expectedMcpUrl,
       ngrok_domain: nextNgrokDomain,
       custom_public_url: nextCustomPublicUrl,
+      last_error: "",
       updated_at: nowTs,
     });
     if (expectedMcpUrl) {
@@ -992,18 +1113,22 @@ export async function switchTunnel({
       if (result.ok && result.probed?.public_url) {
         const pub = result.probed.public_url;
         const mcp = result.probed.mcp_url || `${pub}/mcp`;
+        clearPublicProbeCache(pub);
         await Promise.all([
           fsp.writeFile(getPublicUrlPath(), `${mcp}\n`, "utf8").catch(() => {}),
           saveTunnelState({
             active_provider: normalized,
+            user_disabled: false,
             public_url: pub,
             mcp_url: mcp,
             ngrok_domain: nextNgrokDomain,
             custom_public_url: nextCustomPublicUrl,
+            last_error: "",
             updated_at: doneTs,
           }),
         ]);
         const localMcp = await probeLocalMcp(port);
+        const sessionConfirmed = Boolean(normalized === "ngrok" && result.probed?.api_online && localMcp?.healthy);
         const readySnap = buildFastStatusSnapshot({
           activeProvider: normalized,
           publicUrl: pub,
@@ -1012,6 +1137,7 @@ export async function switchTunnel({
           customPublicUrl: nextCustomPublicUrl,
           starting: false,
           localMcp,
+          sessionConfirmed,
           updatedAt: doneTs,
           elapsedMs: Date.now() - t0,
         });
@@ -1019,17 +1145,23 @@ export async function switchTunnel({
         return readySnap;
       }
       const errMsg = result.error || `${normalized} 启动失败`;
+      // Never overwrite active_provider to "off" on transient startup failure:
+      // preserve the user's desired provider so auto-restore on reboot/reinstall still works.
       await saveTunnelState({
-        active_provider: "off",
+        active_provider: normalized,
+        user_disabled: false,
         public_url: "",
-        mcp_url: "",
+        mcp_url: expectedMcpUrl,
         ngrok_domain: nextNgrokDomain,
         custom_public_url: nextCustomPublicUrl,
+        last_error: errMsg,
         updated_at: doneTs,
       }).catch(() => {});
       const localMcp = await probeLocalMcp(port);
       const failSnap = buildFastStatusSnapshot({
-        activeProvider: "off",
+        activeProvider: normalized,
+        publicUrl: "",
+        mcpUrl: expectedMcpUrl,
         ngrokDomain: nextNgrokDomain,
         customPublicUrl: nextCustomPublicUrl,
         starting: false,
@@ -1087,40 +1219,87 @@ export async function switchTunnel({
 export async function restoreSavedTunnelIfNeeded({
   port = Number(process.env.MAC_MCP_PORT || 3847),
   alreadyServingMcpPort = false,
+  onUpdate = null,
 } = {}) {
   if (process.env.MAC_MCP_NO_AUTO_RESTORE_TUNNEL === "1") {
     return { restored: false, skipped: true, reason: "disabled_by_env" };
   }
   const saved = loadTunnelState();
-  const provider = String(saved.active_provider || "").trim().toLowerCase();
+  const rawProvider = String(saved.active_provider || "").trim().toLowerCase();
+  const userDisabled = saved.user_disabled === true;
+  const fixedDomain =
+    (typeof saved.ngrok_domain === "string" ? saved.ngrok_domain.trim() : "") ||
+    process.env.MAC_MCP_NGROK_DOMAIN?.trim() ||
+    "";
+
+  // Respect explicit user "off"; otherwise recover fixed-domain ngrok automatically
+  // on app boot, hot-reload, or reinstall (even if an older failure cleared active_provider).
+  const provider = userDisabled
+    ? "off"
+    : (rawProvider === "ngrok" || rawProvider === "custom"
+        ? rawProvider
+        : (fixedDomain && findBinary(tunnelBinaryCandidates("ngrok")) ? "ngrok" : rawProvider));
 
   if (provider === "ngrok") {
-    const fixedDomain =
-      (typeof saved.ngrok_domain === "string" ? saved.ngrok_domain.trim() : "") ||
-      process.env.MAC_MCP_NGROK_DOMAIN?.trim() ||
-      "";
     if (!fixedDomain) {
       return { restored: false, skipped: true, reason: "no_fixed_ngrok_domain" };
     }
     const expectedUrl = `https://${fixedDomain.toLowerCase()}`;
-    const probed = await probeNgrok();
     if (!alreadyServingMcpPort) {
       await ensureLocalMcpServer(port).catch(() => {});
+      // Wait briefly for local :3847 MCP server to listen before connecting ngrok
+      const waitDeadline = Date.now() + 2500;
+      while (Date.now() < waitDeadline) {
+        if (await isLocalMcpHealthy(port)) break;
+        await new Promise((r) => setTimeout(r, 120));
+      }
     }
-    if (probed.running && probed.public_url.toLowerCase() === expectedUrl) {
+    const probed = await probeNgrok();
+    const targetsPort = !probed.target_addr || probed.target_addr.includes(String(port));
+    if (probed.api_online && targetsPort && probed.public_url.toLowerCase() === expectedUrl) {
+      const localMcp = await probeLocalMcp(port);
+      const liveSnap = buildFastStatusSnapshot({
+        activeProvider: "ngrok",
+        publicUrl: probed.public_url,
+        mcpUrl: `${probed.public_url}/mcp`,
+        ngrokDomain: fixedDomain,
+        customPublicUrl: typeof saved.custom_public_url === "string" ? saved.custom_public_url.trim() : "",
+        starting: false,
+        localMcp,
+        sessionConfirmed: Boolean(localMcp?.healthy),
+      });
+      onUpdate?.(liveSnap);
       return { restored: false, alreadyRunning: true, provider: "ngrok", public_url: probed.public_url };
     }
-    try {
-      const snap = await switchTunnel({
-        provider: "ngrok",
-        port,
-        ngrokDomain: fixedDomain,
-        waitForReady: false,
-      });
-      return { restored: true, provider: "ngrok", public_url: snap.public_url, mcp_url: snap.mcp_url };
-    } catch (err) {
-      return { restored: false, provider: "ngrok", error: err?.message || String(err) };
-    }
+
+    const attemptStart = async (retryIdx = 0) => {
+      const seqBefore = switchSeq;
+      try {
+        const snap = await switchTunnel({
+          provider: "ngrok",
+          port,
+          ngrokDomain: fixedDomain,
+          forceRestart: true,
+          waitForReady: false,
+          onUpdate: (nextSnap) => {
+            onUpdate?.(nextSnap);
+            if (nextSnap?.last_error && retryIdx < 2 && switchSeq === seqBefore + 1) {
+              const delayMs = retryIdx === 0 ? 5000 : 15000;
+              const timer = setTimeout(() => {
+                if (switchSeq !== seqBefore + 1) return;
+                attemptStart(retryIdx + 1).catch(() => {});
+              }, delayMs);
+              timer.unref?.();
+            }
+          },
+        });
+        onUpdate?.(snap);
+        return { restored: true, provider: "ngrok", public_url: snap.public_url, mcp_url: snap.mcp_url };
+      } catch (err) {
+        return { restored: false, provider: "ngrok", error: err?.message || String(err) };
+      }
+    };
+    return attemptStart(0);
   }
 
   if (provider === "custom" && typeof saved.custom_public_url === "string" && saved.custom_public_url.trim()) {

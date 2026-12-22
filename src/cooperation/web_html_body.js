@@ -3,6 +3,7 @@ import { getCurrentAppVersion, getHotUpdateRuntimeInfo } from "./updater.js";
 
 export function renderCooperationBody() {
   return `<body>
+<div class="app-sticky-chrome">
 <header>
   <div class="header-left">
     <div class="tabs" role="tablist" aria-label="功能分区">
@@ -55,6 +56,7 @@ export function renderCooperationBody() {
   </div>
 </div>
 <div id="pinApprovalBanner" class="pin-approval-banner" style="display:none;" role="alert"></div>
+</div>
 
 <main>
   <!-- TAB 0 (DEFAULT): QUOTA & GOOGLE ECOSYSTEM ENTITLEMENTS -->
@@ -940,17 +942,6 @@ flowchart LR
         <button id="btnFeedbackReport" class="btn xs" type="button">反馈/报告问题</button>
       </div>
     </div>
-    <div id="settingsNativeMaintRow" class="settings-row" style="display:none;">
-      <div class="settings-row-info">
-        <div class="settings-row-label">服务与快捷入口</div>
-        <div class="settings-row-desc">查看内置协作与 MCP 服务日志、在浏览器打开页面，或重启内置服务。</div>
-      </div>
-      <div class="settings-row-actions">
-        <button id="btnSettingsOpenLog" class="btn xs" type="button">查看日志</button>
-        <button id="btnSettingsOpenBrowser" class="btn xs" type="button">浏览器打开</button>
-        <button id="btnSettingsRestartSrv" class="btn xs" type="button">重启服务</button>
-      </div>
-    </div>
   </div>
 
   <details class="settings-advanced-details" id="settingsAdvancedDetails">
@@ -1393,7 +1384,6 @@ flowchart LR
     <span id="updateRestartPillText" class="uc-detail-text">准备下载…</span>
     <span id="updateCapsuleMeta" class="uc-detail-meta" style="display:none;"></span>
     <button type="button" id="btnUpdateCapsuleRetry" class="uc-action-btn" style="display:none;">重试</button>
-    <button type="button" id="btnUpdateCapsuleBrowser" class="uc-action-btn uc-action-btn-secondary" style="display:none;">浏览器下载</button>
     <button type="button" id="btnUpdateCapsuleClose" class="uc-close-btn" style="display:none;" aria-label="关闭">✕</button>
   </div>
   <div class="uc-progress-bar" aria-hidden="true"><div id="updateCapsuleFill" class="uc-progress-fill"></div></div>

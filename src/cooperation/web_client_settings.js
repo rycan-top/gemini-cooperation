@@ -133,12 +133,15 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       el.textContent = "已关闭";
       return;
     }
-    const tiers = Array.isArray(cfg.thresholds_pct) && cfg.thresholds_pct.length
-      ? cfg.thresholds_pct
-      : [cfg.threshold_pct || 20, 10];
+    const basePct = Number.isFinite(Number(cfg.threshold_pct)) ? Number(cfg.threshold_pct) : 20;
+    const poolMap = (cfg.pool_thresholds_pct && typeof cfg.pool_thresholds_pct === "object") ? cfg.pool_thresholds_pct : {};
+    const coreIds = ["agy_gemini_weekly", "agy_claude_5h", "gemini_app"];
+    const vals = coreIds.map((id) => (Number.isFinite(Number(poolMap[id])) ? Number(poolMap[id]) : basePct));
+    const allSame = vals.every((v) => v === vals[0]);
+    const pctText = allSame ? (vals[0] + "%") : (vals.join("% / ") + "%");
     const pools = Array.isArray(cfg.selected_pools) ? cfg.selected_pools : [];
     el.textContent = "已开启 · " + (pools.length ? ("已选 " + pools.length + " 个模型") : "全部模型")
-      + " · " + (tiers[0] ?? 20) + "% / " + (tiers[1] ?? 10) + "%";
+      + " · " + pctText;
   }
 
   // Queue automation toggles: write-handoff & silent verify gate default ON.
@@ -456,6 +459,16 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     } else {
       renderPermBadge(axBadge, "warn", "未授权");
     }
+    const settingsAxBadge = document.getElementById("settingsNativeAxBadge");
+    if (settingsAxBadge) {
+      if (!isNative) {
+        settingsAxBadge.textContent = "浏览器模式";
+        settingsAxBadge.style.color = "var(--muted)";
+      } else if (typeof payload.accessibility === "boolean") {
+        settingsAxBadge.textContent = payload.accessibility ? "已授权" : "未授权";
+        settingsAxBadge.style.color = payload.accessibility ? "var(--ok)" : "var(--warn, #b56700)";
+      }
+    }
     const axBtn = document.getElementById("btnOnbOpenAx");
     if (axBtn) axBtn.textContent = payload.accessibility ? "打开辅助功能设置" : "去系统设置开启辅助功能";
 
@@ -651,7 +664,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
   let _updateRestartPillTimer = null;
   let _updateCapsuleAutoHideTimer = null;
   let _updateCapsuleRetryFn = null;
-  let _updateCapsuleBrowserUrl = "";
 
   function closeSettingsModalForUpdate() {
     const syncDlg = document.getElementById("syncDialog");
@@ -684,7 +696,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     percent = null,
     mode = "full",
     retryFn = null,
-    browserUrl = "",
     closable = false,
     autoHideMs = 0,
   } = {}) {
@@ -693,7 +704,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     const metaEl = document.getElementById("updateCapsuleMeta");
     const fillEl = document.getElementById("updateCapsuleFill");
     const retryBtn = document.getElementById("btnUpdateCapsuleRetry");
-    const browserBtn = document.getElementById("btnUpdateCapsuleBrowser");
     const closeBtn = document.getElementById("btnUpdateCapsuleClose");
     if (!pill || !labelEl) return;
 
@@ -738,10 +748,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       }
     }
     _updateCapsuleRetryFn = typeof retryFn === "function" ? retryFn : null;
-    const cleanBrowserUrl = stage === "error" ? String(browserUrl || "").trim() : "";
-    _updateCapsuleBrowserUrl = /^https?:\/\//i.test(cleanBrowserUrl) ? cleanBrowserUrl : "";
     if (retryBtn) retryBtn.style.display = _updateCapsuleRetryFn ? "" : "none";
-    if (browserBtn) browserBtn.style.display = _updateCapsuleBrowserUrl ? "" : "none";
     if (closeBtn) closeBtn.style.display = (closable || stage === "error") ? "" : "none";
 
     pill.classList.add("visible");
@@ -766,7 +773,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
   function hideUpdateStatusPill() {
     clearUpdateCapsuleTimers();
     _updateCapsuleRetryFn = null;
-    _updateCapsuleBrowserUrl = "";
     const pill = document.getElementById("updateRestartPill");
     if (!pill) return;
     pill.classList.remove("visible");
@@ -777,15 +783,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
   document.getElementById("btnUpdateCapsuleRetry")?.addEventListener("click", () => {
     const fn = _updateCapsuleRetryFn;
     if (fn) fn();
-  });
-  document.getElementById("btnUpdateCapsuleBrowser")?.addEventListener("click", () => {
-    const url = _updateCapsuleBrowserUrl;
-    if (!url) return;
-    if (window.webkit?.messageHandlers?.openExternalUrl) {
-      window.webkit.messageHandlers.openExternalUrl.postMessage({ url });
-    } else {
-      window.open(url, "_blank", "noopener");
-    }
   });
   document.getElementById("btnUpdateCapsuleClose")?.addEventListener("click", () => {
     hideUpdateStatusPill();
@@ -842,9 +839,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     const recBytes = Number(payload?.received_bytes || 0);
     const totBytes = Number(payload?.total_bytes || 0);
     const metaStr = formatDownloadProgressMeta(recBytes, totBytes, speedText);
-    const fallbackBrowserUrl = String(
-      payload?.download_url || lastUpdateDownloadUrl || availableUpdateState?.downloadUrl || availableUpdateState?.releaseUrl || ""
-    ).trim();
 
     if (stage === "relaunching") {
       const isHot = payload?.mode === "hot";
@@ -877,7 +871,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         meta: "",
         closable: true,
         retryFn: availableUpdateState ? () => applyAvailableUpdate() : null,
-        browserUrl: payload?.mode === "hot" ? "" : fallbackBrowserUrl,
       });
     }
     if (!msg) return;
@@ -921,7 +914,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
           nativeShellUpdateWaiters.delete(reqId);
           resolve({
             ok: false,
-            error: "下载超时，可重试或用浏览器下载",
+            error: "下载超时，请点击重试",
             download_url: String(downloadUrl || lastUpdateDownloadUrl || "").trim(),
           });
         }, 210000);
@@ -946,7 +939,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         text: res?.error || "替换安装失败，请重试",
         closable: true,
         retryFn: () => runShellAppUpdate({ version, downloadUrl, sizeBytes }),
-        browserUrl: String(res?.download_url || downloadUrl || lastUpdateDownloadUrl || availableUpdateState?.releaseUrl || "").trim(),
       });
     } finally {
       if (!relaunching) {
@@ -1721,15 +1713,19 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
 
   function applyNativeAppPrefsUi(prefs) {
     const sec = document.getElementById("settingsNativeDesktopSection");
-    const maintRow = document.getElementById("settingsNativeMaintRow");
     if (!hasNativeAppPrefsBridge()) {
       if (sec) sec.style.display = "none";
-      if (maintRow) maintRow.style.display = "none";
       return;
     }
     if (sec) sec.style.display = "";
-    if (maintRow) maintRow.style.display = "";
-    if (!prefs) return;
+    if (!prefs) {
+      const axBadge = document.getElementById("settingsNativeAxBadge");
+      if (axBadge && lastNativePermPayload && typeof lastNativePermPayload.accessibility === "boolean") {
+        axBadge.textContent = lastNativePermPayload.accessibility ? "已授权" : "未授权";
+        axBadge.style.color = lastNativePermPayload.accessibility ? "var(--ok)" : "var(--warn, #b56700)";
+      }
+      return;
+    }
     const chkPin = document.getElementById("chkNativePinOnTop");
     if (chkPin && prefs.isPinnedOnTop !== undefined) chkPin.checked = Boolean(prefs.isPinnedOnTop);
     const chkDock = document.getElementById("chkNativeShowDock");
@@ -1737,9 +1733,14 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     const chkLogin = document.getElementById("chkNativeLaunchAtLogin");
     if (chkLogin && prefs.launchAtLogin !== undefined) chkLogin.checked = Boolean(prefs.launchAtLogin);
     const axBadge = document.getElementById("settingsNativeAxBadge");
-    if (axBadge && prefs.axTrusted !== undefined) {
-      axBadge.textContent = prefs.axTrusted ? "已授权" : "未授权";
-      axBadge.style.color = prefs.axTrusted ? "var(--ok)" : "var(--warn, #b56700)";
+    if (axBadge) {
+      const trusted = prefs.axTrusted !== undefined
+        ? Boolean(prefs.axTrusted)
+        : (typeof lastNativePermPayload?.accessibility === "boolean" ? lastNativePermPayload.accessibility : null);
+      if (trusted !== null) {
+        axBadge.textContent = trusted ? "已授权" : "未授权";
+        axBadge.style.color = trusted ? "var(--ok)" : "var(--warn, #b56700)";
+      }
     }
     const srvBadge = document.getElementById("settingsNativeServerBadge");
     if (srvBadge && prefs.serverStatusText) {
@@ -1799,16 +1800,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
 
   document.getElementById("btnSettingsOpenAx")?.addEventListener("click", () => {
     window.webkit?.messageHandlers?.nativeAppAction?.postMessage({ action: "openAccessibility" });
-  });
-  document.getElementById("btnSettingsOpenLog")?.addEventListener("click", () => {
-    window.webkit?.messageHandlers?.nativeAppAction?.postMessage({ action: "openServerLog" });
-  });
-  document.getElementById("btnSettingsOpenBrowser")?.addEventListener("click", () => {
-    window.webkit?.messageHandlers?.nativeAppAction?.postMessage({ action: "openInBrowser" });
-  });
-  document.getElementById("btnSettingsRestartSrv")?.addEventListener("click", () => {
-    toast("正在重启内置协作与 MCP 服务…");
-    window.webkit?.messageHandlers?.nativeAppAction?.postMessage({ action: "restartServer" });
+    startAxPermissionWatch();
   });
 
   const openSyncModal = () => {
@@ -2512,45 +2504,60 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         '</details>';
     }
 
-    // 3.2 Inline Quota Usage Alert Panel (Model Multi-Select + 5h/Weekly Pool + Percentage Threshold)
+    // 3.2 Inline Quota Usage Alert Panel (Model Multi-Select + 5h/Weekly Pool + Per-Pool Single Threshold)
     const notifyCfg = (data.quota_config && data.quota_config.notify) || {
       enabled: true,
       threshold_pct: 20,
-      thresholds_pct: [20, 10],
+      thresholds_pct: [20],
+      pool_thresholds_pct: {},
       selected_pools: [],
       window_mode: "both",
     };
     const alertEnabled = notifyCfg.enabled !== false;
-    const alertTiers = Array.isArray(notifyCfg.thresholds_pct) && notifyCfg.thresholds_pct.length
-      ? notifyCfg.thresholds_pct
-      : [notifyCfg.threshold_pct || 20, 10];
-    const alertThreshold = Number.isFinite(Number(alertTiers[0])) ? Number(alertTiers[0]) : 20;
-    const alertThreshold2 = Number.isFinite(Number(alertTiers[1])) ? Number(alertTiers[1]) : 10;
+    const alertThreshold = Number.isFinite(Number(notifyCfg.threshold_pct))
+      ? Number(notifyCfg.threshold_pct)
+      : (Array.isArray(notifyCfg.thresholds_pct) && Number.isFinite(Number(notifyCfg.thresholds_pct[0]))
+        ? Number(notifyCfg.thresholds_pct[0])
+        : 20);
+    const poolThresholdsMap = (notifyCfg.pool_thresholds_pct && typeof notifyCfg.pool_thresholds_pct === "object")
+      ? notifyCfg.pool_thresholds_pct
+      : {};
     const selectedAlertPools = Array.isArray(notifyCfg.selected_pools) ? notifyCfg.selected_pools : [];
     const selectedAlertSet = new Set(selectedAlertPools);
     const alertWinMode = notifyCfg.window_mode === "5h" || notifyCfg.window_mode === "weekly" ? notifyCfg.window_mode : "both";
     const activeLowAlerts = Array.isArray(data.low_alerts) ? data.low_alerts : [];
 
     const modelOptions = [
-      { id: "agy_gemini_weekly", title: "Gemini 4 双周期池", sub: "Neon / Carbon / Hydrogen" },
-      { id: "agy_claude_5h", title: "Claude 5.5 / OSS 池", sub: "Opus / Sonnet" },
-      { id: "gemini_app", title: "Gemini App", sub: "客户端 / 网页" },
+      { id: "agy_gemini_weekly", title: "Gemini 4 双周期池", short: "Gemini 4", sub: "Neon / Carbon / Hydrogen" },
+      { id: "agy_claude_5h", title: "Claude 5.5 / OSS 池", short: "Claude", sub: "Opus / Sonnet" },
+      { id: "gemini_app", title: "Gemini App", short: "Gemini App", sub: "客户端 / 网页" },
     ];
     for (const p of agyPools) {
       if (p && p.pool && !modelOptions.some((m) => m.id === p.pool)) {
         modelOptions.push({
           id: p.pool,
           title: p.title || p.pool,
+          short: p.title || p.pool,
           sub: Array.isArray(p.families) && p.families.length ? p.families.slice(0, 2).join(" / ") : "自定义池",
         });
       }
     }
 
+    const getPoolAlertPct = (poolId) => {
+      const v = Number(poolThresholdsMap[poolId]);
+      return Number.isFinite(v) ? v : alertThreshold;
+    };
+    const poolPctValues = modelOptions.map((m) => getPoolAlertPct(m.id));
+    const allPoolsSamePct = poolPctValues.every((v) => v === poolPctValues[0]);
+    const thresholdSummaryText = allPoolsSamePct
+      ? (poolPctValues[0] + "%")
+      : (poolPctValues.join("% / ") + "%");
+
     const winModeText = alertWinMode === "5h" ? "5h 滚动池" : (alertWinMode === "weekly" ? "Weekly 周池" : "5h + Weekly 双池");
     const alertSummaryMeta = !alertEnabled
       ? "已关闭"
       : ((selectedAlertPools.length === 0 ? "全部模型" : ("已选 " + selectedAlertPools.length + " 项"))
-          + " · " + winModeText + " · " + alertThreshold + "% / " + alertThreshold2 + "% 两档");
+          + " · " + winModeText + " · " + thresholdSummaryText);
     const alertHeaderBadge = activeLowAlerts.length > 0
       ? '<span class="tag-quiet" style="color:var(--danger);border-color:var(--danger-border);background:var(--danger-soft);">当前触发 ' + activeLowAlerts.length + ' 项告警</span>'
       : '<span class="card-meta">' + esc(alertSummaryMeta) + '</span>';
@@ -2566,10 +2573,16 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       );
     }).join("");
 
-    const pctPresets = [10, 15, 20, 30, 50];
-    const pctPresetsHtml = pctPresets.map((v) =>
-      '<button type="button" class="quota-alert-pct-btn' + (alertThreshold === v ? ' active' : '') + '" data-alert-pct="' + v + '">' + v + '%</button>'
-    ).join("");
+    const poolThresholdInputsHtml = modelOptions.map((m) => {
+      const val = getPoolAlertPct(m.id);
+      return (
+        '<label class="quota-alert-pool-item" title="' + esc(m.title) + ' · 按 ⇧↵ 可将当前数值一键同步到全部池">' +
+          '<span class="quota-alert-pool-item-name">' + esc(m.short || m.title) + '</span>' +
+          '<input class="quota-alert-pct-input" data-alert-pool-threshold="' + esc(m.id) + '" type="number" min="1" max="80" step="1" value="' + val + '" aria-label="' + esc(m.title) + ' 告警阈值比例" />' +
+          '<span>%</span>' +
+        '</label>'
+      );
+    }).join("");
 
     let alertFootHtml = "";
     if (!alertEnabled) {
@@ -2585,7 +2598,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       alertFootHtml = '<div class="quota-card-foot">' + (selectedAlertPools.length === 0
         ? '默认监控<strong>全部模型</strong>（点选上方胶囊可改为仅监控所选）'
         : '仅监控已选的 <strong>' + selectedAlertPools.length + '</strong> 个模型')
-        + ' · <strong>' + esc(winModeText) + '</strong> 剩余跌破 <strong>' + alertThreshold + '% / ' + alertThreshold2 + '%</strong> 两档时各推送一次桌面通知，额度恢复后自动重新武装。</div>';
+        + ' · <strong>' + esc(winModeText) + '</strong> 剩余跌破 <strong>' + esc(thresholdSummaryText) + '</strong> 时推送桌面通知，额度恢复后自动重新武装。</div>';
     }
 
     const quotaAlertCardHtml =
@@ -2593,7 +2606,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         '<div class="quota-alert-row">' +
           '<div style="min-width:0;flex:1;">' +
             '<div class="quota-card-title" style="font-size:13px;">低额度桌面通知告警</div>' +
-            '<div class="card-meta">默认开启 · 跌破两档阈值各提醒一次；不选模型则监控全部，点选后仅监控所选</div>' +
+            '<div class="card-meta">默认开启 · 各额度池独立设置阈值，跌破时推送桌面通知</div>' +
           '</div>' +
           '<div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">' +
             '<button id="btnTestQuotaAlertInline" class="btn xs" type="button">测试告警</button>' +
@@ -2622,18 +2635,15 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
                 '<button type="button" class="style-seg-btn' + (alertWinMode === 'both' ? ' active' : '') + '" data-alert-win="both" style="padding:4px 10px;font-size:12px;">5h + Weekly</button>' +
               '</div>' +
             '</div>' +
-            '<div style="display:flex;flex-direction:column;gap:5px;">' +
-              '<span class="quota-alert-subhead">3. 剩余额度两档阈值（跌破各提醒一次）</span>' +
-              '<div class="quota-alert-pct-presets">' +
-                pctPresetsHtml +
-                '<span class="quota-alert-pct-input-wrap">' +
-                  '<input id="inpQuotaAlertThreshold" class="quota-alert-pct-input" type="number" min="5" max="80" step="1" value="' + alertThreshold + '" aria-label="第一档告警比例" />' +
-                  '<span>% /</span>' +
-                  '<input id="inpQuotaAlertThreshold2" class="quota-alert-pct-input" type="number" min="1" max="79" step="1" value="' + alertThreshold2 + '" aria-label="第二档告警比例" />' +
-                  '<span>%</span>' +
+            '<div style="display:flex;flex-direction:column;gap:5px;flex:1;min-width:240px;">' +
+              '<div class="quota-alert-subhead">' +
+                '<span>3. 剩余额度告警阈值（各池独立设置）</span>' +
+                '<div style="display:flex;align-items:center;gap:6px;">' +
+                  '<button id="btnSyncAllPoolThresholds" class="btn xs quota-alert-sync-btn" type="button" title="将当前输入框数值一键同步至全部额度池（快捷键 ⇧↵ / Shift+Enter）"><span>同步三池</span><span class="quota-alert-kbd">⇧↵</span></button>' +
                   '<button id="btnSaveQuotaAlertThreshold" class="btn xs primary" type="button" style="padding:3px 8px;">应用</button>' +
-                '</span>' +
+                '</div>' +
               '</div>' +
+              '<div class="quota-alert-pool-thresholds">' + poolThresholdInputsHtml + '</div>' +
             '</div>' +
           '</div>' +
         '</div>' +
@@ -3354,34 +3364,71 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       };
     });
 
-    alertScope.querySelectorAll("[data-alert-pct]").forEach((btn) => {
-      btn.onclick = () => {
-        const pct = Number(btn.dataset.alertPct || 20);
-        saveInlineQuotaAlertPatch({ low_quota_threshold_pct: pct }, "告警剩余比例阈值已设为 ≤ " + pct + "%");
-      };
-    });
-
-    const inpAlertPct = document.getElementById("inpQuotaAlertThreshold");
-    const inpAlertPct2 = document.getElementById("inpQuotaAlertThreshold2");
-    const btnSaveAlertPct = document.getElementById("btnSaveQuotaAlertThreshold");
-    const applyCustomAlertPct = () => {
-      const raw = Number(inpAlertPct?.value || 20);
-      const clamped = Number.isFinite(raw) ? Math.max(5, Math.min(80, Math.round(raw))) : 20;
-      const raw2 = Number(inpAlertPct2?.value || 10);
-      const clamped2 = Number.isFinite(raw2) ? Math.max(1, Math.min(clamped - 1, Math.round(raw2))) : 10;
-      if (inpAlertPct) inpAlertPct.value = String(clamped);
-      if (inpAlertPct2) inpAlertPct2.value = String(clamped2);
+    const poolInputs = Array.from(alertScope.querySelectorAll("[data-alert-pool-threshold]"));
+    let lastFocusedPoolInput = poolInputs[0] || null;
+    const clampPoolPct = (val) => {
+      const n = Number(val);
+      return Number.isFinite(n) ? Math.max(1, Math.min(80, Math.round(n))) : 20;
+    };
+    const collectPoolThresholds = () => {
+      const map = {};
+      for (const inp of poolInputs) {
+        const pid = String(inp.dataset.alertPoolThreshold || "").trim();
+        if (!pid) continue;
+        const clamped = clampPoolPct(inp.value);
+        inp.value = String(clamped);
+        map[pid] = clamped;
+      }
+      return map;
+    };
+    const applyPoolThresholds = () => {
+      const map = collectPoolThresholds();
+      const vals = Object.values(map);
+      const firstVal = vals.length ? vals[0] : 20;
+      const allSame = vals.length > 0 && vals.every((v) => v === firstVal);
       saveInlineQuotaAlertPatch(
-        { low_quota_thresholds_pct: [clamped, clamped2] },
-        "低额度推送阈值已设为 " + clamped + "% / " + clamped2 + "% 两档",
+        {
+          low_quota_threshold_pct: firstVal,
+          low_quota_pool_thresholds_pct: map,
+        },
+        allSame
+          ? ("全部额度池告警阈值已设为 ≤ " + firstVal + "%")
+          : ("已保存各额度池独立告警阈值（" + vals.join("% / ") + "%）"),
       );
     };
-    if (btnSaveAlertPct) btnSaveAlertPct.onclick = applyCustomAlertPct;
-    if (inpAlertPct) {
-      inpAlertPct.onkeydown = (e) => {
-        if (e.key === "Enter") {
+    const syncAllPoolThresholds = (sourceInp = null) => {
+      const src = sourceInp || lastFocusedPoolInput || poolInputs[0];
+      if (!src) return;
+      const targetVal = clampPoolPct(src.value);
+      const map = {};
+      for (const inp of poolInputs) {
+        const pid = String(inp.dataset.alertPoolThreshold || "").trim();
+        inp.value = String(targetVal);
+        if (pid) map[pid] = targetVal;
+      }
+      saveInlineQuotaAlertPatch(
+        {
+          low_quota_threshold_pct: targetVal,
+          low_quota_pool_thresholds_pct: map,
+        },
+        "已一键同步全部额度池阈值为 ≤ " + targetVal + "%",
+      );
+    };
+
+    const btnSaveAlertPct = document.getElementById("btnSaveQuotaAlertThreshold");
+    const btnSyncAllPools = document.getElementById("btnSyncAllPoolThresholds");
+    if (btnSaveAlertPct) btnSaveAlertPct.onclick = applyPoolThresholds;
+    if (btnSyncAllPools) btnSyncAllPools.onclick = () => syncAllPoolThresholds();
+    for (const inp of poolInputs) {
+      inp.onfocus = () => { lastFocusedPoolInput = inp; };
+      inp.oninput = () => { lastFocusedPoolInput = inp; };
+      inp.onkeydown = (e) => {
+        if ((e.shiftKey || e.metaKey || e.ctrlKey) && e.key === "Enter") {
           e.preventDefault();
-          applyCustomAlertPct();
+          syncAllPoolThresholds(inp);
+        } else if (e.key === "Enter") {
+          e.preventDefault();
+          applyPoolThresholds();
         }
       };
     }
@@ -3392,7 +3439,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         if (window.webkit?.messageHandlers?.notifyLowQuota) {
           window.webkit.messageHandlers.notifyLowQuota.postMessage({
             title: "Gemini Cooperation 用量告警测试",
-            body: "通知链路正常：所选额度池（" + winModeText + "）剩余跌破 " + alertThreshold + "% / " + alertThreshold2 + "% 两档时各推送一次。",
+            body: "通知链路正常：所选额度池（" + winModeText + "）剩余跌破 " + thresholdSummaryText + " 时将推送桌面通知。",
           });
           toast("已发送测试告警通知");
         } else {

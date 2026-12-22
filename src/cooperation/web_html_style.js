@@ -564,11 +564,16 @@ export const COOPERATION_STYLE = `  :root {
     color: var(--ink-on);
     font-weight: 600;
   }
-  header, main, .ax-warning-banner, .home-update-banner, .pin-approval-banner { position: relative; z-index: 1; }
-  header {
+  .app-sticky-chrome {
     position: sticky;
     top: 0;
-    z-index: 20;
+    z-index: 200;
+    backdrop-filter: saturate(140%) blur(18px);
+    -webkit-backdrop-filter: saturate(140%) blur(18px);
+  }
+  main { position: relative; z-index: 1; }
+  header, .ax-warning-banner, .home-update-banner, .pin-approval-banner { position: relative; z-index: 1; }
+  header {
     background: var(--header-bg);
     border-bottom: 1px solid var(--border);
     padding: 10px 20px 0;

@@ -9,7 +9,7 @@ import { createMacMcpServer, getToolProfile, getMcpServerName } from "./server.j
 import { resolveToolProfile } from "./tool_profile.js";
 import { OAuth21Provider, getPublicOrigin } from "./oauth.js";
 import { handleDashboardRequest } from "./dashboard.js";
-import { handleCooperationRequest } from "./cooperation/web.js";
+import { broadcastCooperationEvent, handleCooperationRequest } from "./cooperation/web.js";
 import { runDoctorCheck } from "./tools/doctor.js";
 import { getControlState } from "./control.js";
 import { appendTransportTrace } from "./audit.js";
@@ -537,7 +537,11 @@ async function startHttp({ host, port, oauth, localPort = null }) {
     const customStatePath = process.env.MAC_MCP_OAUTH_STATE_PATH || "";
     const isTempTestState = customStatePath && customStatePath.startsWith(os.tmpdir());
     if (!isTempTestState) {
-      restoreSavedTunnelIfNeeded({ port, alreadyServingMcpPort: true }).catch(() => {});
+      restoreSavedTunnelIfNeeded({
+        port,
+        alreadyServingMcpPort: true,
+        onUpdate: (snap) => broadcastCooperationEvent("tunnel_updated", snap),
+      }).catch(() => {});
     }
   }
 }
@@ -604,7 +608,11 @@ async function startCooperationOnly({ port }) {
   // automatically restore :3847 OAuth MCP + tunnel after Mac reboot so Gemini never loses connection.
   if (process.env.MAC_MCP_NO_AUTO_RESTORE_TUNNEL !== "1") {
     const mcpPort = Number(process.env.MAC_MCP_PORT || 3847);
-    restoreSavedTunnelIfNeeded({ port: mcpPort, alreadyServingMcpPort: false }).catch(() => {});
+    restoreSavedTunnelIfNeeded({
+      port: mcpPort,
+      alreadyServingMcpPort: false,
+      onUpdate: (snap) => broadcastCooperationEvent("tunnel_updated", snap),
+    }).catch(() => {});
   }
 }
 

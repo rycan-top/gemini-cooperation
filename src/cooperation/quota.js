@@ -329,6 +329,7 @@ export function updateFleetQuotaConfig({
   low_quota_selected_pools,
   low_quota_window_mode,
   low_quota_thresholds_pct,
+  low_quota_pool_thresholds_pct,
   low_quota_cooldown_minutes,
   low_quota_hysteresis_pct,
 } = {}) {
@@ -397,6 +398,7 @@ export function updateFleetQuotaConfig({
     low_quota_selected_pools !== undefined ||
     low_quota_window_mode !== undefined ||
     low_quota_thresholds_pct !== undefined ||
+    low_quota_pool_thresholds_pct !== undefined ||
     low_quota_cooldown_minutes !== undefined ||
     low_quota_hysteresis_pct !== undefined
   ) {
@@ -405,16 +407,20 @@ export function updateFleetQuotaConfig({
     if (Array.isArray(low_quota_thresholds_pct) && low_quota_thresholds_pct.length) {
       thresholds = normalizeQuotaAlertConfig({ thresholds_pct: low_quota_thresholds_pct }).thresholds_pct;
     } else if (low_quota_threshold_pct !== undefined && Number.isFinite(Number(low_quota_threshold_pct))) {
-      // Legacy single-threshold callers set the first tier; keep a lower
-      // second tier so the two-tier push still applies.
-      const first = Math.max(5, Math.min(80, Math.round(Number(low_quota_threshold_pct))));
-      const prevSecond = prev.thresholds_pct.find((t) => t < first);
-      const second = prevSecond ?? Math.max(5, Math.floor(first / 2));
-      thresholds = second < first ? [first, second] : [first];
+      const clamped = Math.max(1, Math.min(80, Math.round(Number(low_quota_threshold_pct))));
+      thresholds = [clamped];
+    }
+    let nextPoolThresholds = { ...(prev.pool_thresholds_pct || {}) };
+    if (low_quota_pool_thresholds_pct && typeof low_quota_pool_thresholds_pct === "object" && !Array.isArray(low_quota_pool_thresholds_pct)) {
+      nextPoolThresholds = {
+        ...nextPoolThresholds,
+        ...normalizeQuotaAlertConfig({ pool_thresholds_pct: low_quota_pool_thresholds_pct }).pool_thresholds_pct,
+      };
     }
     const nextCfg = normalizeQuotaAlertConfig({
       enabled: low_quota_notify_enabled !== undefined ? Boolean(low_quota_notify_enabled) : prev.enabled,
       thresholds_pct: thresholds,
+      pool_thresholds_pct: nextPoolThresholds,
       selected_pools: low_quota_selected_pools !== undefined ? low_quota_selected_pools : prev.selected_pools,
       window_mode: low_quota_window_mode !== undefined ? low_quota_window_mode : prev.window_mode,
       cooldown_minutes: low_quota_cooldown_minutes !== undefined
@@ -2091,56 +2097,55 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
   const selectedPoolSet = new Set(Array.isArray(notifyConfig.selected_pools) ? notifyConfig.selected_pools : []);
   const winMode = notifyConfig.window_mode || "both";
   const matchWindow = (kind) => winMode === "both" || winMode === kind;
-  const alertThresholds = Array.isArray(notifyConfig.thresholds_pct) && notifyConfig.thresholds_pct.length
-    ? notifyConfig.thresholds_pct
-    : [notifyConfig.threshold_pct || 20];
-  const maxThreshold = alertThresholds[0];
-  const crossedTier = (pct) => {
-    const crossed = alertThresholds.filter((t) => pct <= t);
-    return crossed.length ? crossed[crossed.length - 1] : null;
+  const fallbackThreshold = Number.isFinite(Number(notifyConfig.threshold_pct)) ? Number(notifyConfig.threshold_pct) : 20;
+  const poolThresholdsMap = (notifyConfig.pool_thresholds_pct && typeof notifyConfig.pool_thresholds_pct === "object")
+    ? notifyConfig.pool_thresholds_pct
+    : {};
+  const thresholdForPool = (poolId) => {
+    const v = Number(poolThresholdsMap[poolId]);
+    return Number.isFinite(v) ? v : fallbackThreshold;
   };
   if (isLiveAccount && notifyConfig.enabled) {
     for (const p of activeAgyPools) {
       if (selectedPoolSet.size > 0 && !selectedPoolSet.has(p.pool)) continue;
+      const poolLimit = thresholdForPool(p.pool);
       for (const w of Array.isArray(p.windows) ? p.windows : []) {
         if (!matchWindow(w.kind)) continue;
-        if (w.pct !== null && w.pct !== undefined && Number.isFinite(Number(w.pct)) && Number(w.pct) <= maxThreshold) {
-          const tier = crossedTier(Number(w.pct));
+        if (w.pct !== null && w.pct !== undefined && Number.isFinite(Number(w.pct)) && Number(w.pct) <= poolLimit) {
           lowAlerts.push({
             id: `${p.pool}_${w.kind}`,
             pool: p.pool,
             window: w.kind,
             title: `${p.title} ${w.label}偏低`,
-            body: `仅剩 ${Number(w.pct).toFixed(1)}%（已跌破 ${tier}% 提醒档${w.reset ? `，${w.reset}` : ""}），建议切换至其他模型池或账号。`,
+            body: `仅剩 ${Number(w.pct).toFixed(1)}%（已跌破 ${poolLimit}% 阈值${w.reset ? `，${w.reset}` : ""}），建议切换至其他模型池或账号。`,
             pct: Number(w.pct),
-            threshold_pct: tier,
+            threshold_pct: poolLimit,
           });
         }
       }
     }
     if ((selectedPoolSet.size === 0 || selectedPoolSet.has("gemini_app")) && geminiApp.official_synced) {
-      if (matchWindow("5h") && geminiApp.current_remaining_pct !== null && geminiApp.current_remaining_pct <= maxThreshold) {
-        const tier = crossedTier(geminiApp.current_remaining_pct);
+      const gemLimit = thresholdForPool("gemini_app");
+      if (matchWindow("5h") && geminiApp.current_remaining_pct !== null && geminiApp.current_remaining_pct <= gemLimit) {
         lowAlerts.push({
           id: "gemini_app_5h",
           pool: "gemini_app",
           window: "5h",
           title: "Gemini App 5h 滚动用量偏低",
-          body: `仅剩 ${geminiApp.current_remaining_pct}%（已用 ${geminiApp.current_used_pct}%，已跌破 ${tier}% 提醒档${geminiApp.current_reset ? `，重置时间 ${geminiApp.current_reset}` : ""}）。`,
+          body: `仅剩 ${geminiApp.current_remaining_pct}%（已用 ${geminiApp.current_used_pct}%，已跌破 ${gemLimit}% 阈值${geminiApp.current_reset ? `，重置时间 ${geminiApp.current_reset}` : ""}）。`,
           pct: geminiApp.current_remaining_pct,
-          threshold_pct: tier,
+          threshold_pct: gemLimit,
         });
       }
-      if (matchWindow("weekly") && geminiApp.weekly_remaining_pct !== null && geminiApp.weekly_remaining_pct <= maxThreshold) {
-        const tier = crossedTier(geminiApp.weekly_remaining_pct);
+      if (matchWindow("weekly") && geminiApp.weekly_remaining_pct !== null && geminiApp.weekly_remaining_pct <= gemLimit) {
         lowAlerts.push({
           id: "gemini_app_weekly",
           pool: "gemini_app",
           window: "weekly",
           title: "Gemini App 每周限额偏低",
-          body: `仅剩 ${geminiApp.weekly_remaining_pct}%（已用 ${geminiApp.weekly_used_pct}%，已跌破 ${tier}% 提醒档${geminiApp.weekly_reset ? `，重置时间 ${geminiApp.weekly_reset}` : ""}）。`,
+          body: `仅剩 ${geminiApp.weekly_remaining_pct}%（已用 ${geminiApp.weekly_used_pct}%，已跌破 ${gemLimit}% 阈值${geminiApp.weekly_reset ? `，重置时间 ${geminiApp.weekly_reset}` : ""}）。`,
           pct: geminiApp.weekly_remaining_pct,
-          threshold_pct: tier,
+          threshold_pct: gemLimit,
         });
       }
     }

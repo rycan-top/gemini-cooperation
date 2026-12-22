@@ -36,24 +36,62 @@ function runSequence(pcts, { config = {}, startMs = 1_000_000, stepMs = 60_000 }
   return { notifications: all, state };
 }
 
-test("quota alerts: defaults are enabled with 20/10 tiers", () => {
+test("quota alerts: defaults are enabled with single 20% threshold and support per-pool overrides", () => {
   const cfg = normalizeQuotaAlertConfig({});
   assert.equal(cfg.enabled, true);
-  assert.deepEqual(cfg.thresholds_pct, [20, 10]);
+  assert.deepEqual(cfg.thresholds_pct, [20]);
+  assert.equal(cfg.threshold_pct, 20);
+  assert.deepEqual(cfg.pool_thresholds_pct, {});
   assert.deepEqual(cfg.selected_pools, []);
-  // legacy single threshold gains a second tier
-  assert.deepEqual(normalizeQuotaAlertConfig({ threshold_pct: 30 }).thresholds_pct, [30, 15]);
+  // single threshold stays single
+  assert.deepEqual(normalizeQuotaAlertConfig({ threshold_pct: 30 }).thresholds_pct, [30]);
+  // per-pool overrides normalized and clamped
+  const perPool = normalizeQuotaAlertConfig({
+    pool_thresholds_pct: { agy_gemini_weekly: 25, agy_claude_5h: 15, gemini_app: 30 },
+  });
+  assert.deepEqual(perPool.pool_thresholds_pct, {
+    agy_gemini_weekly: 25,
+    agy_claude_5h: 15,
+    gemini_app: 30,
+  });
 });
 
-test("quota alerts: crossing each tier fires once, no repeats while low", () => {
-  const { notifications } = runSequence([50, 19, 18, 15, 9, 8, 5]);
+test("quota alerts: per-pool thresholds evaluate independently", () => {
+  const res = evaluateQuotaAlerts({
+    readings: [
+      { ...reading(22, "agy_gemini_weekly:5h"), pool: "agy_gemini_weekly" },
+      { ...reading(22, "agy_claude_5h:5h"), pool: "agy_claude_5h" },
+      { ...reading(28, "gemini_app:5h"), pool: "gemini_app" },
+    ],
+    config: {
+      pool_thresholds_pct: {
+        agy_gemini_weekly: 25,
+        agy_claude_5h: 15,
+        gemini_app: 30,
+      },
+    },
+    state: null,
+    nowMs: 0,
+  });
+  assert.deepEqual(res.notifications.map((n) => [n.pool, n.threshold_pct]), [
+    ["agy_gemini_weekly", 25],
+    ["gemini_app", 30],
+  ]);
+});
+
+test("quota alerts: crossing each explicit tier fires once, no repeats while low", () => {
+  const { notifications } = runSequence([50, 19, 18, 15, 9, 8, 5], {
+    config: { thresholds_pct: [20, 10] },
+  });
   assert.equal(notifications.length, 2);
   assert.equal(notifications[0].threshold_pct, 20);
   assert.equal(notifications[1].threshold_pct, 10);
 });
 
-test("quota alerts: jumping past both tiers fires one most-severe alert", () => {
-  const { notifications } = runSequence([60, 4, 3]);
+test("quota alerts: jumping past both explicit tiers fires one most-severe alert", () => {
+  const { notifications } = runSequence([60, 4, 3], {
+    config: { thresholds_pct: [20, 10] },
+  });
   assert.equal(notifications.length, 1);
   assert.equal(notifications[0].threshold_pct, 10);
 });
@@ -70,7 +108,7 @@ test("quota alerts: recovery past threshold+hysteresis re-arms", () => {
 });
 
 test("quota alerts: cooldown suppresses re-alert but escalation passes", () => {
-  const cfg = { cooldown_ms: 30 * 60_000 };
+  const cfg = { cooldown_ms: 30 * 60_000, thresholds_pct: [20, 10] };
   let state = null;
   const step = (pct, nowMs) => {
     const res = evaluateQuotaAlerts({ readings: [reading(pct)], config: cfg, state, nowMs });
