@@ -391,14 +391,22 @@ const WRITE_ANNOTATIONS = {
   openWorldHint: false,
 };
 
-const DEFAULT_READ_FILE_MAX_CHARS = 12_000;
-const RANGE_READ_FILE_MAX_CHARS = 24_000;
-const DEFAULT_BATCH_READ_MAX_CHARS = 12_000;
-const MAX_BATCH_READ_MAX_CHARS = 32_000;
-const BATCH_PER_FILE_UNRANGED_MAX_CHARS = 4_000;
+const DEFAULT_READ_FILE_MAX_CHARS = 8_000;
+const RANGE_READ_FILE_MAX_CHARS = 16_000;
+const DEFAULT_BATCH_READ_MAX_CHARS = 10_000;
+const MAX_BATCH_READ_MAX_CHARS = 20_000;
+const BATCH_PER_FILE_UNRANGED_MAX_CHARS = 3_000;
 const DEFAULT_SEARCH_MAX_RESULTS = 30;
 const MAX_SEARCH_LINE_CHARS = 180;
 const MAX_SEARCH_TOTAL_CHARS = 8_000;
+
+function isDistilledLogPath(fullPath) {
+  const logDir = path.resolve(
+    process.env.GEMINI_COOPERATION_LOG_DIR || path.join(homeDir(), ".gemini-cooperation", "logs"),
+  );
+  const resolved = path.resolve(fullPath);
+  return resolved === logDir || resolved.startsWith(logDir + path.sep);
+}
 
 function clipSearchLine(line) {
   const s = String(line || "");
@@ -416,37 +424,81 @@ function formatSearchOutput(lines, maxResults, emptyMsg = "No matches found.") {
 export function registerFileTools(server) {
   server.tool(
     "read_file",
-    "Read a local text file on this Mac (supports 1-based start_line/end_line). Full-file reads are capped at 12,000 chars (24,000 for explicit line ranges) to save tokens; use file_outline or search_files first for large files.",
+    "Read a text file or distilled log (supports start_line/end_line, tail_lines, and line filter with context). Whole-file reads cap at 8k chars (16k ranged); use file_outline/search_files first.",
     {
-      path: z.string().describe("File path (supports ~ expansion)"),
-      start_line: z.number().int().min(1).optional().describe("1-based start line (inclusive)"),
-      end_line: z.number().int().min(1).optional().describe("1-based end line (inclusive)"),
+      path: z.string().describe("File path"),
+      start_line: z.number().int().min(1).optional().describe("1-based start line"),
+      end_line: z.number().int().min(1).optional().describe("1-based end line"),
+      tail_lines: z.number().int().min(1).max(2000).optional().describe("Read last N lines (great for logs)"),
+      filter: z.string().min(1).optional().describe("Case-insensitive substring/regex to filter lines (ideal for distilled logs)"),
+      context_lines: z.number().int().min(0).max(10).optional().default(2).describe("Context +-lines around filter hits (default 2)"),
     },
     READ_ONLY_ANNOTATIONS,
-    async ({ path: inputPath, start_line, end_line }) => {
+    async ({ path: inputPath, start_line, end_line, tail_lines, filter, context_lines = 2 }) => {
       try {
         const fullPath = resolvePath(inputPath);
-        assertPathAllowed(fullPath);
+        if (!isDistilledLogPath(fullPath)) assertPathAllowed(fullPath);
 
         const content = await fs.readFile(fullPath, "utf8");
         const lines = content.split("\n");
-        const start = start_line ? Math.max(1, start_line) : 1;
-        const end = end_line ? Math.min(lines.length, end_line) : lines.length;
+        let start = start_line ? Math.max(1, start_line) : 1;
+        let end = end_line ? Math.min(lines.length, end_line) : lines.length;
+        if (tail_lines && !start_line && !end_line) {
+          start = Math.max(1, lines.length - tail_lines + 1);
+          end = lines.length;
+        }
 
         if (start > end && lines.length > 0) {
           return textResult(`No lines in range ${start}-${end} (file has ${lines.length} lines).`);
         }
 
+        if (filter) {
+          let re;
+          try {
+            re = new RegExp(filter, "i");
+          } catch {
+            re = new RegExp(escapeRegExp(filter), "i");
+          }
+          const hitIndices = [];
+          for (let i = start - 1; i < end; i += 1) {
+            if (re.test(lines[i])) hitIndices.push(i);
+          }
+          if (!hitIndices.length) {
+            return textResult(`File: ${fullPath} (lines ${start}-${end} of ${lines.length})\nNo lines matched filter "${filter}".`);
+          }
+          const keep = new Set();
+          const ctx = Math.max(0, Math.min(10, context_lines ?? 2));
+          for (const idx of hitIndices) {
+            for (let j = Math.max(start - 1, idx - ctx); j <= Math.min(end - 1, idx + ctx); j += 1) {
+              keep.add(j);
+            }
+          }
+          const sorted = [...keep].sort((a, b) => a - b);
+          const outLines = [];
+          let prev = -2;
+          for (const idx of sorted) {
+            if (prev >= 0 && idx > prev + 1) outLines.push("---");
+            outLines.push(`${idx + 1}: ${lines[idx]}`);
+            prev = idx;
+          }
+          const header = `File: ${fullPath} (${hitIndices.length} filter hit(s) in lines ${start}-${end} of ${lines.length})\n\n`;
+          const fullOut = header + outLines.join("\n");
+          if (fullOut.length <= RANGE_READ_FILE_MAX_CHARS) return textResult(fullOut);
+          return textResult(
+            `${fullOut.slice(0, RANGE_READ_FILE_MAX_CHARS)}\n\n...[truncated ${fullOut.length - RANGE_READ_FILE_MAX_CHARS} chars; narrow filter or pass start_line/end_line]`,
+          );
+        }
+
         const slice = lines.slice(start - 1, end);
         const numbered = slice.map((line, i) => `${start + i}: ${line}`).join("\n");
         const header = `File: ${fullPath} (lines ${start}-${end} of ${lines.length})\n\n`;
-        const hasExplicitRange = Boolean(start_line || end_line);
+        const hasExplicitRange = Boolean(start_line || end_line || tail_lines);
         const cap = hasExplicitRange ? RANGE_READ_FILE_MAX_CHARS : DEFAULT_READ_FILE_MAX_CHARS;
         const fullOut = header + numbered;
         if (fullOut.length <= cap) return textResult(fullOut);
         const omitted = fullOut.length - cap;
         return textResult(
-          `${fullOut.slice(0, cap)}\n\n...[truncated ${omitted} chars (file has ${lines.length} lines). Use file_outline / search_files and pass start_line & end_line to read specific sections.]`,
+          `${fullOut.slice(0, cap)}\n\n...[truncated ${omitted} chars (${lines.length} lines). Pass start_line/end_line, tail_lines, or filter.]`,
         );
       } catch (err) {
         return textResult(`Error reading file: ${err.message}`, true);
@@ -456,11 +508,11 @@ export function registerFileTools(server) {
 
   server.tool(
     "write_file",
-    "Create or overwrite a local file on this Mac. Automatically creates parent directories.",
+    "Create or overwrite a local file (auto-creates parent dirs and snapshot).",
     {
-      path: z.string().describe("Target file path (supports ~ expansion)"),
-      content: z.string().describe("Full text content to write"),
-      append: z.boolean().optional().default(false).describe("If true, append instead of overwriting"),
+      path: z.string().describe("Target file path"),
+      content: z.string().describe("Text content"),
+      append: z.boolean().optional().default(false).describe("Append instead of overwrite"),
     },
     WRITE_ANNOTATIONS,
     async ({ path: inputPath, content, append }) => {
@@ -490,31 +542,27 @@ export function registerFileTools(server) {
 
   server.tool(
     "edit_file",
-    "Edit one or multiple files atomically in a SINGLE call. Pass `edits: [{ path?, old_text, new_text, replace_all? }, ...]` to bundle all modifications across one or several files into ONE tool call (preferred — avoids multiple sequential edits and reduces approval prompts), or pass `path` + `old_text` + `new_text` for a single edit. All matches are validated before any file is modified, and every touched file is snapshotted for 1-click rollback.",
+    "Atomically edit one or more files in a SINGLE call. Prefer `edits: [{ path?, old_text, new_text, replace_all? }]`; validates all matches before writing and auto-snapshots every touched file.",
     {
-      path: z.string().optional().describe("Target file path (supports ~ expansion). Required unless every item in `edits` specifies its own `path`."),
-      old_text: z.string().min(1).optional().describe("Exact text to find (for single-edit mode)"),
-      new_text: z.string().optional().describe("Replacement text (for single-edit mode)"),
-      replace_all: z
-        .boolean()
-        .optional()
-        .default(false)
-        .describe("Replace all occurrences in single-edit mode (default false; errors if multiple matches exist)"),
+      path: z.string().optional().describe("Default file path"),
+      old_text: z.string().min(1).optional().describe("Single-edit find text"),
+      new_text: z.string().optional().describe("Single-edit replacement"),
+      replace_all: z.boolean().optional().default(false).describe("Replace all (single-edit)"),
       edits: z
         .array(
           z.object({
-            path: z.string().optional().describe("File path for this edit (falls back to top-level `path`)"),
+            path: z.string().optional().describe("File path"),
             old_text: z.string().min(1).describe("Exact text to find"),
             new_text: z.string().describe("Replacement text"),
-            replace_all: z.boolean().optional().default(false).describe("Replace all occurrences"),
+            replace_all: z.boolean().optional().default(false),
           }),
         )
         .min(1)
         .optional()
-        .describe("PREFERRED: Batch multiple exact replacements across one or more files in a single atomic call"),
-      verify_cmd: z.string().optional().describe("Optional command run in the workspace after writing (e.g. 'node --check src/index.js'); result is returned in this same call"),
-      rollback_on_fail: z.boolean().optional().default(false).describe("If true and verify_cmd fails, restore every touched file to its pre-edit content"),
-      fuzzy_threshold: z.number().min(0.5).max(1).optional().default(0.92).describe("Similarity threshold for tier-3 fuzzy matching (default 0.92)"),
+        .describe("Batch edits across one or more files"),
+      verify_cmd: z.string().optional().describe("Optional post-edit verify command"),
+      rollback_on_fail: z.boolean().optional().default(false).describe("Restore files if verify_cmd fails"),
+      fuzzy_threshold: z.number().min(0.5).max(1).optional().default(0.92),
     },
     WRITE_ANNOTATIONS,
     async ({ path: inputPath, old_text, new_text, replace_all, edits, verify_cmd, rollback_on_fail, fuzzy_threshold }) => {
@@ -620,62 +668,12 @@ export function registerFileTools(server) {
   );
 
   server.tool(
-    "list_directory",
-    "List files and subdirectories in a local directory on this Mac.",
-    {
-      path: z.string().optional().default("~").describe("Directory path (default ~)"),
-      show_hidden: z.boolean().optional().default(false).describe("Include dotfiles"),
-      max_entries: z.number().int().min(1).max(1000).optional().default(200),
-    },
-    READ_ONLY_ANNOTATIONS,
-    async ({ path: inputPath, show_hidden, max_entries }) => {
-      try {
-        const fullPath = resolvePath(inputPath);
-        assertPathAllowed(fullPath);
-
-        const entries = await fs.readdir(fullPath, { withFileTypes: true });
-        const filtered = entries
-          .filter((e) => show_hidden || !e.name.startsWith("."))
-          .sort((a, b) => {
-            if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1;
-            return a.name.localeCompare(b.name);
-          });
-
-        const limited = filtered.slice(0, max_entries);
-        const rows = await Promise.all(
-          limited.map(async (entry) => {
-            const entryPath = path.join(fullPath, entry.name);
-            let type = "file";
-            if (entry.isDirectory()) type = "dir";
-            else if (entry.isSymbolicLink()) type = "symlink";
-            try {
-              const st = await fs.lstat(entryPath);
-              const size = type === "dir" ? "-" : `${st.size}B`;
-              return `[${type.padEnd(7)}] ${entry.name}  (${size})`;
-            } catch {
-              return `[${type.padEnd(7)}] ${entry.name}`;
-            }
-          }),
-        );
-
-        const suffix =
-          filtered.length > max_entries
-            ? `\n... (${filtered.length - max_entries} more entries omitted)`
-            : "";
-        return textResult(`Directory: ${fullPath} (${filtered.length} entries)\n\n${rows.join("\n")}${suffix}`);
-      } catch (err) {
-        return textResult(`Error listing directory: ${err.message}`, true);
-      }
-    },
-  );
-
-  server.tool(
     "search_files",
-    "Search for files by filename pattern or search text content inside a directory (defaults to 30 results, 180 chars/line, 8k total cap; auto-excludes lock/minified/map/build files).",
+    "Search files by filename glob or text/regex content (30 hits, 8k cap; auto-excludes lock/minified/build files).",
     {
-      directory: z.string().describe("Root directory to search (supports ~ expansion)"),
-      name_pattern: z.string().optional().describe("Case-insensitive filename glob (e.g. '*.ts', '*config*')"),
-      content_query: z.string().optional().describe("Text or regex to search inside file contents"),
+      directory: z.string().describe("Root directory"),
+      name_pattern: z.string().optional().describe("Filename glob (e.g. '*.ts')"),
+      content_query: z.string().optional().describe("Content text or regex"),
       max_results: z.number().int().min(1).max(200).optional().default(DEFAULT_SEARCH_MAX_RESULTS),
     },
     READ_ONLY_ANNOTATIONS,
@@ -819,12 +817,12 @@ export function registerFileTools(server) {
 
   server.tool(
     "find_symbol_refs",
-    "Find whole-word references to a code symbol (function/class/const/...) under a directory, definitions ranked first, each with +-2 lines of context. Uses ripgrep when available. Prefer this over search_files when looking up where a symbol is defined and used.",
+    "Find whole-word symbol definitions & usages with +-2 lines context (definitions first).",
     {
-      symbol: z.string().min(1).describe("Identifier to look up, e.g. \"runVerifyCommand\" (letters, digits, _ and $; must not start with a digit)"),
-      directory: z.string().optional().describe("Root directory to search (supports ~ expansion; defaults to the active workspace)"),
-      max_results: z.number().int().min(1).max(200).optional().describe("Max results to return (default 30)"),
-      maxResults: z.number().int().min(1).max(200).optional().describe("Alias of max_results"),
+      symbol: z.string().min(1).describe("Identifier name"),
+      directory: z.string().optional().describe("Root dir (default active workspace)"),
+      max_results: z.number().int().min(1).max(200).optional(),
+      maxResults: z.number().int().min(1).max(200).optional(),
     },
     READ_ONLY_ANNOTATIONS,
     async ({ symbol, directory, max_results, maxResults }) => {
@@ -896,16 +894,28 @@ export function registerFileTools(server) {
 
   server.tool(
     "rollback_file",
-    "Restore a file from its previous automatic snapshot captured before write_file or edit_file.",
+    "Restore a file from its automatic snapshot, or pass list_only=true to inspect available snapshots.",
     {
-      path: z.string().describe("Target file path to roll back (supports ~ expansion)"),
-      snapshot_id: z.string().optional().describe("Optional specific snapshot ID; defaults to the most recent snapshot"),
+      path: z.string().describe("Target file path"),
+      snapshot_id: z.string().optional().describe("Snapshot ID (default latest)"),
+      list_only: z.boolean().optional().default(false).describe("Only list snapshots without restoring"),
     },
     WRITE_ANNOTATIONS,
-    async ({ path: inputPath, snapshot_id }) => {
+    async ({ path: inputPath, snapshot_id, list_only = false }) => {
       try {
         const fullPath = resolvePath(inputPath);
         assertPathAllowed(fullPath);
+
+        if (list_only) {
+          const snapshots = await listFileSnapshots(fullPath);
+          return textResult(
+            JSON.stringify({
+              path: fullPath,
+              count: snapshots.length,
+              snapshots: snapshots.map((s) => ({ id: s.id, createdAt: s.createdAt, size: s.size })),
+            }),
+          );
+        }
 
         const restored = await rollbackFileSnapshot(fullPath, snapshot_id || null);
         return textResult(
@@ -919,9 +929,9 @@ export function registerFileTools(server) {
 
   server.tool(
     "list_file_snapshots",
-    "List available automatic snapshots for a specific file (newest first) so you can inspect or pass snapshot_id to rollback_file.",
+    "List available automatic snapshots for a file (newest first).",
     {
-      path: z.string().describe("Target file path to list snapshots for (supports ~ expansion)"),
+      path: z.string().describe("Target file path"),
     },
     READ_ONLY_ANNOTATIONS,
     async ({ path: inputPath }) => {
@@ -931,19 +941,15 @@ export function registerFileTools(server) {
 
         const snapshots = await listFileSnapshots(fullPath);
         return textResult(
-          JSON.stringify(
-            {
-              path: fullPath,
-              count: snapshots.length,
-              snapshots: snapshots.map((s) => ({
-                id: s.id,
-                createdAt: s.createdAt,
-                size: s.size,
-              })),
-            },
-            null,
-            2,
-          ),
+          JSON.stringify({
+            path: fullPath,
+            count: snapshots.length,
+            snapshots: snapshots.map((s) => ({
+              id: s.id,
+              createdAt: s.createdAt,
+              size: s.size,
+            })),
+          }),
         );
       } catch (err) {
         return textResult(`Error listing file snapshots: ${err.message}`, true);
@@ -953,27 +959,25 @@ export function registerFileTools(server) {
 
   server.tool(
     "batch_read_files",
-    "Read multiple local text files in a single tool call (with optional 1-based start_line and end_line per file) to reduce round-trips when inspecting codebases.",
+    "Read up to 20 files in one call (pass start_line/end_line on large files; default 10k, max 20k chars).",
     {
       files: z
         .array(
           z.object({
-            path: z.string().min(1).describe("File path (supports ~ expansion)"),
-            start_line: z.number().int().min(1).optional().describe("Optional 1-based start line (inclusive)"),
-            end_line: z.number().int().min(1).optional().describe("Optional 1-based end line (inclusive)"),
+            path: z.string().min(1),
+            start_line: z.number().int().min(1).optional(),
+            end_line: z.number().int().min(1).optional(),
           }),
         )
         .min(1)
-        .max(20)
-        .describe("List of up to 20 files to read"),
+        .max(20),
       max_total_chars: z
         .number()
         .int()
         .min(2000)
         .max(MAX_BATCH_READ_MAX_CHARS)
         .optional()
-        .default(DEFAULT_BATCH_READ_MAX_CHARS)
-        .describe("Max combined characters returned across all files (default 12000, max 32000; pass start_line/end_line on large files)"),
+        .default(DEFAULT_BATCH_READ_MAX_CHARS),
     },
     READ_ONLY_ANNOTATIONS,
     async ({ files, max_total_chars }) => {
@@ -1021,12 +1025,12 @@ export function registerFileTools(server) {
 
   server.tool(
     "project_tree",
-    "Return a concise, .gitignore-aware indented directory tree of a project in a single call (far fewer tokens and calls than repeated list_directory).",
+    "Return a concise .gitignore-aware directory tree in one call.",
     {
-      directory: z.string().optional().describe("Project directory path (defaults to active workspace)"),
-      max_depth: z.number().int().min(1).max(8).optional().default(4).describe("Max directory depth (default 4)"),
-      max_entries: z.number().int().min(20).max(1000).optional().default(300).describe("Max lines in tree (default 300)"),
-      include_hidden: z.boolean().optional().default(false).describe("Include dotfiles in non-git fallback walk"),
+      directory: z.string().optional().describe("Project dir (default active workspace)"),
+      max_depth: z.number().int().min(1).max(8).optional().default(4),
+      max_entries: z.number().int().min(20).max(1000).optional().default(300),
+      include_hidden: z.boolean().optional().default(false),
     },
     READ_ONLY_ANNOTATIONS,
     async ({ directory, max_depth, max_entries, include_hidden }) => {
@@ -1079,9 +1083,9 @@ export function registerFileTools(server) {
 
   server.tool(
     "file_outline",
-    "Extract top-level functions, classes, exports, methods, and Markdown headings with exact line numbers so you can jump straight to relevant line ranges via read_file.",
+    "List top-level functions, classes, exports, methods, and Markdown headings with line numbers.",
     {
-      path: z.string().min(1).describe("File path (supports ~ expansion)"),
+      path: z.string().min(1),
       max_symbols: z.number().int().min(10).max(500).optional().default(150),
     },
     READ_ONLY_ANNOTATIONS,
@@ -1106,10 +1110,10 @@ export function registerFileTools(server) {
 
   server.tool(
     "get_repo_map",
-    "Return a <=1500-token RepoMap of the workspace: source files ranked by recent git activity (last 30 commits) and cross-file references, with exported/top-level signatures (JS/TS exports, Swift struct/func, Python/Go/Rust). Use at the start of a session to orient before reading files; strictly truncated to max_chars (default 5000).",
+    "Return a <=1500-token ranked RepoMap of active source files and top-level signatures.",
     {
-      directory: z.string().optional().describe("Project directory path (defaults to active workspace)"),
-      max_chars: z.number().int().min(500).max(20000).optional().default(5000).describe("Strict character budget (default 5000, ~1500 tokens)"),
+      directory: z.string().optional(),
+      max_chars: z.number().int().min(500).max(20000).optional().default(5000),
     },
     READ_ONLY_ANNOTATIONS,
     async ({ directory, max_chars }) => {
@@ -1126,13 +1130,13 @@ export function registerFileTools(server) {
 
   server.tool(
     "apply_patch",
-    "Atomically validate (`git apply --check`), snapshot every touched file for 1-click rollback, and apply a multi-file Unified Diff patch in a single tool call.",
+    "Atomically validate, snapshot, and apply a multi-file Unified Diff patch.",
     {
-      patch: z.string().min(1).describe("Standard unified diff patch (e.g. `diff --git` or `--- a/...` / `+++ b/...`)"),
-      workspace_dir: z.string().optional().describe("Repository/workspace directory (defaults to active workspace)"),
-      dry_run: z.boolean().optional().default(false).describe("If true, only run `git apply --check` without modifying files"),
-      verify_cmd: z.string().optional().describe("Optional command run in the workspace after applying; result returned in this same call"),
-      rollback_on_fail: z.boolean().optional().default(false).describe("If true and verify_cmd fails, restore touched files to pre-patch content"),
+      patch: z.string().min(1).describe("Unified diff patch"),
+      workspace_dir: z.string().optional(),
+      dry_run: z.boolean().optional().default(false),
+      verify_cmd: z.string().optional(),
+      rollback_on_fail: z.boolean().optional().default(false),
     },
     WRITE_ANNOTATIONS,
     async ({ patch, workspace_dir, dry_run, verify_cmd, rollback_on_fail }) => {
@@ -1239,10 +1243,10 @@ export function registerFileTools(server) {
 
   server.tool(
     "diagnose_changes",
-    "Lightweight incremental diagnostics for files changed in the workspace (git status), or an explicit `files` list. JS/MJS/CJS via `node --check`, JSON via parse, TS/TSX via local tsc when present, Swift via swiftc when present; checks whose tool is missing are skipped with a note instead of failing. Returns JSON diagnostics (max 25 + total).",
+    "Incremental syntax/type diagnostics for git-changed or explicit files (JS/JSON/TS/Swift).",
     {
-      workspace_dir: z.string().optional().describe("Workspace directory (defaults to active workspace)"),
-      files: z.array(z.string()).max(100).optional().describe("Explicit files to check (relative to workspace or absolute); defaults to git-changed files"),
+      workspace_dir: z.string().optional(),
+      files: z.array(z.string()).max(100).optional().describe("Explicit file paths (default git-changed)"),
     },
     READ_ONLY_ANNOTATIONS,
     async ({ workspace_dir, files }) => {
@@ -1361,18 +1365,14 @@ export function registerFileTools(server) {
         }
 
         return textResult(
-          JSON.stringify(
-            {
-              ok: diagnostics.length === 0,
-              workspace: ws,
-              checked: targets.length,
-              total: diagnostics.length,
-              diagnostics: diagnostics.slice(0, 25),
-              skipped,
-            },
-            null,
-            2,
-          ),
+          JSON.stringify({
+            ok: diagnostics.length === 0,
+            workspace: ws,
+            checked: targets.length,
+            total: diagnostics.length,
+            diagnostics: diagnostics.slice(0, 25),
+            skipped,
+          }),
         );
       } catch (err) {
         return textResult(`Error running diagnose_changes: ${err.message}`, true);

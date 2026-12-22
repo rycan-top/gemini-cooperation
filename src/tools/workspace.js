@@ -169,10 +169,10 @@ async function fileExists(filePath) {
 export function registerWorkspaceTools(server) {
   server.tool(
     "set_active_workspace",
-    "Set the shared active project workspace directory used by default across Gemini.app and Antigravity (for PLAN.md, HANDOFF.md, git review, and start_antigravity_task).",
+    "Set the active shared project workspace directory.",
     {
-      workspace_dir: z.string().min(1).describe("Absolute or ~ path to the project directory"),
-      label: z.string().optional().describe("Optional friendly project label"),
+      workspace_dir: z.string().min(1).describe("Project directory path"),
+      label: z.string().optional(),
     },
     WRITE_ANNOTATIONS,
     async ({ workspace_dir, label }) => {
@@ -207,16 +207,12 @@ export function registerWorkspaceTools(server) {
         ]);
 
         return textResult(
-          JSON.stringify(
-            {
-              active_workspace: resolved,
-              label: nextState.activeLabel,
-              has_plan_md: hasPlan,
-              has_handoff_md: hasHandoff,
-            },
-            null,
-            2,
-          ),
+          JSON.stringify({
+            active_workspace: resolved,
+            label: nextState.activeLabel,
+            has_plan_md: hasPlan,
+            has_handoff_md: hasHandoff,
+          }),
         );
       } catch (err) {
         return textResult(`Error setting active workspace: ${err.message}`, true);
@@ -226,7 +222,7 @@ export function registerWorkspaceTools(server) {
 
   server.tool(
     "get_active_workspace",
-    "Get the currently active shared workspace directory, recent projects, and whether PLAN.md / HANDOFF.md exist.",
+    "Get the active workspace directory, git branch, and PLAN.md / HANDOFF.md presence.",
     {},
     READ_ONLY_ANNOTATIONS,
     async () => {
@@ -234,15 +230,11 @@ export function registerWorkspaceTools(server) {
         const state = readWorkspaceStateSync();
         if (!state.activeWorkspace) {
           return textResult(
-            JSON.stringify(
-              {
-                active_workspace: null,
-                hint: "Call set_active_workspace(workspace_dir) to bind your current project folder.",
-                recent_workspaces: state.recentWorkspaces || [],
-              },
-              null,
-              2,
-            ),
+            JSON.stringify({
+              active_workspace: null,
+              hint: "Call set_active_workspace(workspace_dir) to bind your current project folder.",
+              recent_workspaces: state.recentWorkspaces || [],
+            }),
           );
         }
 
@@ -263,20 +255,16 @@ export function registerWorkspaceTools(server) {
         }
 
         return textResult(
-          JSON.stringify(
-            {
-              active_workspace: ws,
-              label: state.activeLabel || path.basename(ws),
-              git_branch: gitBranch,
-              has_plan_md: hasPlan,
-              has_handoff_md: hasHandoff,
-              plan_path: path.join(ws, "PLAN.md"),
-              handoff_path: path.join(ws, "HANDOFF.md"),
-              recent_workspaces: state.recentWorkspaces || [],
-            },
-            null,
-            2,
-          ),
+          JSON.stringify({
+            active_workspace: ws,
+            label: state.activeLabel || path.basename(ws),
+            git_branch: gitBranch,
+            has_plan_md: hasPlan,
+            has_handoff_md: hasHandoff,
+            plan_path: path.join(ws, "PLAN.md"),
+            handoff_path: path.join(ws, "HANDOFF.md"),
+            recent_workspaces: state.recentWorkspaces || [],
+          }),
         );
       } catch (err) {
         return textResult(`Error reading active workspace: ${err.message}`, true);
@@ -286,10 +274,10 @@ export function registerWorkspaceTools(server) {
 
   server.tool(
     "read_handoff",
-    "Read HANDOFF.md (and optionally PLAN.md) from the active workspace or specified workspace_dir to seamlessly resume work between Gemini.app and Antigravity.",
+    "Read HANDOFF.md (and optionally PLAN.md) from the workspace.",
     {
-      workspace_dir: z.string().optional().describe("Optional project directory (defaults to active workspace)"),
-      include_plan: z.boolean().optional().default(true).describe("Also include PLAN.md if present"),
+      workspace_dir: z.string().optional(),
+      include_plan: z.boolean().optional().default(true),
     },
     READ_ONLY_ANNOTATIONS,
     async ({ workspace_dir, include_plan }) => {
@@ -325,20 +313,16 @@ export function registerWorkspaceTools(server) {
 
   server.tool(
     "write_handoff",
-    "Write or update HANDOFF.md in the active workspace (or specified workspace_dir) with structured progress so the other agent (Gemini.app or Antigravity) can seamlessly take over.",
+    "Write/update HANDOFF.md in the workspace with structured progress.",
     {
-      workspace_dir: z.string().optional().describe("Optional project directory (defaults to active workspace)"),
-      updated_by: z
-        .enum(["Gemini.app", "Antigravity", "User"])
-        .optional()
-        .default("Gemini.app")
-        .describe("Which side wrote this handoff"),
-      goal: z.string().min(1).describe("Current task objective"),
-      completed: z.array(z.string()).optional().default([]).describe("Completed items / files modified"),
-      in_progress: z.array(z.string()).optional().default([]).describe("Items currently in progress"),
-      next_steps: z.array(z.string()).optional().default([]).describe("Concrete next steps for the next agent"),
-      verification: z.string().optional().default("").describe("Tests/commands run and their latest results"),
-      notes: z.string().optional().default("").describe("Key pitfalls, decisions, or conversation_id references"),
+      workspace_dir: z.string().optional(),
+      updated_by: z.enum(["Gemini.app", "Antigravity", "User"]).optional().default("Gemini.app"),
+      goal: z.string().min(1),
+      completed: z.array(z.string()).optional().default([]),
+      in_progress: z.array(z.string()).optional().default([]),
+      next_steps: z.array(z.string()).optional().default([]),
+      verification: z.string().optional().default(""),
+      notes: z.string().optional().default(""),
     },
     WRITE_ANNOTATIONS,
     async ({ workspace_dir, updated_by, goal, completed, in_progress, next_steps, verification, notes }) => {
@@ -384,27 +368,62 @@ export function registerWorkspaceTools(server) {
 
   server.tool(
     "get_git_review_summary",
-    "Read-only git review helper: returns current branch, `git status --short`, `git diff --stat`, and optionally the patch diff so Gemini.app can audit Antigravity's edits before approving or requesting revisions. Pass worktree_path (from start_antigravity_task) to review an isolated task worktree instead of the main directory; the diff against the worktree's base commit is included.",
+    "Read-only git status/diff/history review (workspace or worktree). Defaults to compact stats (include_diff=false) and excludes lock/minified/map/svg noise; pass include_diff=true (+ files) or recent_commits/commit_ref for details.",
     {
-      workspace_dir: z.string().optional().describe("Optional git repository path (defaults to active workspace)"),
-      worktree_path: z
-        .string()
-        .optional()
-        .describe("Optional isolated task worktree path to review (takes precedence over workspace_dir)"),
-      include_diff: z.boolean().optional().default(true).describe("Include unified git diff output"),
-      max_diff_chars: z.number().int().min(1000).max(80_000).optional().default(20_000),
+      workspace_dir: z.string().optional(),
+      worktree_path: z.string().optional().describe("Isolated worktree path (takes precedence)"),
+      include_diff: z.boolean().optional().default(false).describe("Include patch diff (default false)"),
+      files: z.array(z.string()).max(50).optional().describe("Filter diff to specific paths"),
+      exclude_noisy: z.boolean().optional().default(true).describe("Exclude lock/min/map/svg from diff"),
+      recent_commits: z.number().int().min(0).max(20).optional().default(0).describe("Show last N commits (--oneline)"),
+      commit_ref: z.string().optional().describe("Read-only git show for a commit/range (e.g. HEAD~1)"),
+      max_diff_chars: z.number().int().min(1000).max(80_000).optional().default(12_000),
     },
     READ_ONLY_ANNOTATIONS,
-    async ({ workspace_dir, worktree_path, include_diff, max_diff_chars }) => {
+    async ({ workspace_dir, worktree_path, include_diff, files, exclude_noisy, recent_commits, commit_ref, max_diff_chars }) => {
       try {
         return textResult(
-          await getGitReviewSummary({ workspace_dir, worktree_path, include_diff, max_diff_chars }),
+          await getGitReviewSummary({
+            workspace_dir,
+            worktree_path,
+            include_diff,
+            files,
+            exclude_noisy,
+            recent_commits,
+            commit_ref,
+            max_diff_chars,
+          }),
         );
       } catch (err) {
         return textResult(`Error reading git review summary: ${err.message}`, true);
       }
     },
   );
+}
+
+const NOISY_DIFF_PATHSPECS = [
+  ":(exclude)package-lock.json",
+  ":(exclude)yarn.lock",
+  ":(exclude)pnpm-lock.yaml",
+  ":(exclude)*.lock",
+  ":(exclude)*.min.js",
+  ":(exclude)*.min.css",
+  ":(exclude)*.map",
+  ":(exclude)*.svg",
+];
+
+function buildDiffPathspecArgs(files, excludeNoisy) {
+  const specs = [];
+  if (Array.isArray(files) && files.length > 0) {
+    for (const f of files) {
+      const clean = String(f || "").trim();
+      if (clean && !clean.startsWith("-")) specs.push(clean);
+    }
+  }
+  if (excludeNoisy !== false) {
+    specs.push(...NOISY_DIFF_PATHSPECS);
+  }
+  return specs.length ? ["--", ...specs] : [];
 }
 
 /**
@@ -418,7 +437,11 @@ export async function getGitReviewSummary({
   workspace_dir,
   worktree_path,
   include_diff = true,
-  max_diff_chars = 20_000,
+  files = null,
+  exclude_noisy = true,
+  recent_commits = 0,
+  commit_ref = "",
+  max_diff_chars = 12_000,
 } = {}) {
   let ws;
   let baseSha = null;
@@ -440,11 +463,12 @@ export async function getGitReviewSummary({
     return stdout.trimEnd();
   };
 
+  const pathspecArgs = buildDiffPathspecArgs(files, exclude_noisy);
   const [branch, status, stat, stagedStat] = await Promise.all([
     runGit(["rev-parse", "--abbrev-ref", "HEAD"]),
     runGit(["status", "--short"]),
-    runGit(["diff", "--stat"]),
-    runGit(["diff", "--cached", "--stat"]),
+    runGit(["diff", "--stat", ...pathspecArgs]),
+    runGit(["diff", "--cached", "--stat", ...pathspecArgs]),
   ]);
 
   const parts = [
@@ -458,17 +482,34 @@ export async function getGitReviewSummary({
     parts.push(`\n--- git diff --cached --stat (staged) ---\n${stagedStat}`);
   }
 
+  if (recent_commits > 0) {
+    const logOut = await runGit(["log", `-n${Math.min(20, Math.max(1, recent_commits))}`, "--oneline", "--decorate"]).catch(() => "");
+    if (logOut) parts.push(`\n--- recent commits ---\n${logOut}`);
+  }
+
+  const cleanRef = String(commit_ref || "").trim();
+  if (cleanRef) {
+    if (cleanRef.startsWith("-") || /[\s;&|`]/.test(cleanRef)) {
+      throw new Error(`Invalid commit_ref "${cleanRef}"`);
+    }
+    const showArgs = include_diff
+      ? ["show", "--stat", "--patch", cleanRef, ...pathspecArgs]
+      : ["show", "--stat", "--format=medium", cleanRef, ...pathspecArgs];
+    const showOut = await runGit(showArgs);
+    if (showOut) parts.push(`\n--- git show ${cleanRef} ---\n${truncateText(showOut, max_diff_chars)}`);
+  }
+
   if (include_diff) {
     if (baseSha) {
       // Committed + staged + unstaged tracked changes vs the base the
       // worktree was cut from (untracked files show in status above).
-      const baseDiff = await runGit(["diff", baseSha]).catch(() => "");
+      const baseDiff = await runGit(["diff", baseSha, ...pathspecArgs]).catch(() => "");
       if (baseDiff) {
         parts.push(`\n--- git diff vs base ${String(baseSha).slice(0, 12)} ---\n${truncateText(baseDiff, max_diff_chars)}`);
       }
     }
-    const diff = await runGit(["diff"]);
-    const stagedDiff = await runGit(["diff", "--cached"]);
+    const diff = await runGit(["diff", ...pathspecArgs]);
+    const stagedDiff = await runGit(["diff", "--cached", ...pathspecArgs]);
     if (diff) {
       parts.push(`\n--- git diff (unstaged) ---\n${truncateText(diff, max_diff_chars)}`);
     }

@@ -836,12 +836,7 @@
   function applyMcpIdentityUi(control) {
     if (!control) return;
     const effName = String(control.effectiveServerName || control.serverName || "mac-mcp-server").trim() || "mac-mcp-server";
-    const badge = document.getElementById("mcpServerNameBadge");
-    if (badge) badge.textContent = effName;
-    const input = document.getElementById("mcpServerNameInput");
-    if (input && document.activeElement !== input) {
-      input.value = String(control.serverName || effName);
-    }
+    window.__mcpEffectiveServerName = effName;
     const notifyOn = control.replyNotifyEnabled !== undefined ? Boolean(control.replyNotifyEnabled) : true;
     const skipFront = control.replyNotifySkipFrontmost !== undefined ? Boolean(control.replyNotifySkipFrontmost) : true;
     const notifyBadge = document.getElementById("mcpNotifyStateBadge");
@@ -898,40 +893,6 @@
       applyMcpIdentityUi(res?.control);
     } catch {}
   }
-
-  async function saveMcpServerName(rawName) {
-    const saveBtn = document.getElementById("btnSaveMcpServerName");
-    if (saveBtn) saveBtn.disabled = true;
-    try {
-      const res = await api("/api/cooperation/control/server-name", {
-        method: "POST",
-        body: JSON.stringify({ server_name: String(rawName || "").trim() }),
-      });
-      applyMcpIdentityUi(res?.control);
-      const eff = res?.control?.effectiveServerName || "mac-mcp-server";
-      toast(rawName ? ("✓ MCP 名称已保存：" + eff) : ("✓ 已恢复默认 MCP 名称：" + eff));
-    } catch (err) {
-      toast("保存 MCP 名称失败：" + (err?.message || err));
-    } finally {
-      if (saveBtn) saveBtn.disabled = false;
-    }
-  }
-
-  document.getElementById("btnSaveMcpServerName")?.addEventListener("click", () => {
-    const input = document.getElementById("mcpServerNameInput");
-    saveMcpServerName(input ? input.value : "");
-  });
-  document.getElementById("btnResetMcpServerName")?.addEventListener("click", () => {
-    const input = document.getElementById("mcpServerNameInput");
-    if (input) input.value = "";
-    saveMcpServerName("");
-  });
-  document.getElementById("mcpServerNameInput")?.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      saveMcpServerName(e.currentTarget.value);
-    }
-  });
 
   // ===== 5. MCP TOOL CATALOG (CATEGORIZED ALL REGISTERED TOOLS) =====
   function renderToolCatalog() {

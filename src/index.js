@@ -160,9 +160,39 @@ async function startHttp({ host, port, oauth, localPort = null }) {
   const requiredStaticToken = process.env.MAC_MCP_TOKEN?.trim() || "";
   const oauthProvider = oauth ? new OAuth21Provider() : null;
   // In stateless Streamable HTTP mode each /mcp request instantiates a fresh McpServer;
-  // retain session-only switch_tool_profile changes in HTTP server memory across requests.
+  // retain session-only switch_tool_profile changes in memory with an automatic idle TTL
+  // (default 15m, or 5m for "all") so a one-off escalation never leaks 71 schemas into
+  // subsequent conversations.
+  const rawProfileTtlMs = Number(process.env.MAC_MCP_PROFILE_TTL_MS || "");
+  const defaultProfileTtlMs = Number.isFinite(rawProfileTtlMs) && rawProfileTtlMs > 0 ? rawProfileTtlMs : 15 * 60 * 1000;
+  const allProfileTtlMs = Number.isFinite(rawProfileTtlMs) && rawProfileTtlMs > 0 ? Math.min(rawProfileTtlMs, 5 * 60 * 1000) : 5 * 60 * 1000;
   let activeHttpToolProfile = null;
-  const resolveHttpToolProfile = () => activeHttpToolProfile || getToolProfile();
+  let activeHttpToolProfileExpiresAt = 0;
+  const setActiveHttpToolProfile = (nextProfile, { persisted = false } = {}) => {
+    if (persisted || !nextProfile) {
+      activeHttpToolProfile = null;
+      activeHttpToolProfileExpiresAt = 0;
+      return;
+    }
+    const ttl = nextProfile === "all" ? allProfileTtlMs : defaultProfileTtlMs;
+    activeHttpToolProfile = nextProfile;
+    activeHttpToolProfileExpiresAt = Date.now() + ttl;
+  };
+  const resolveHttpToolProfile = ({ touch = false } = {}) => {
+    if (activeHttpToolProfile) {
+      if (Date.now() >= activeHttpToolProfileExpiresAt) {
+        activeHttpToolProfile = null;
+        activeHttpToolProfileExpiresAt = 0;
+      } else {
+        // Slide TTL on active narrow-group usage; "all" uses a strict non-sliding cap.
+        if (touch && activeHttpToolProfile !== "all") {
+          activeHttpToolProfileExpiresAt = Date.now() + defaultProfileTtlMs;
+        }
+        return activeHttpToolProfile;
+      }
+    }
+    return getToolProfile();
+  };
 
   const httpServer = http.createServer(async (req, res) => {
     const origin = getPublicOrigin(req, host, port);
@@ -378,9 +408,9 @@ async function startHttp({ host, port, oauth, localPort = null }) {
           toolName = body.params.name;
         }
       }
-      server = createMacMcpServer(activeHttpToolProfile || undefined, {
-        onProfileChange: (nextProfile) => {
-          activeHttpToolProfile = nextProfile;
+      server = createMacMcpServer(resolveHttpToolProfile({ touch: true }), {
+        onProfileChange: (nextProfile, meta) => {
+          setActiveHttpToolProfile(nextProfile, meta);
         },
       });
       transport = new StreamableHTTPServerTransport({

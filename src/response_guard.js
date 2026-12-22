@@ -1,7 +1,9 @@
 /**
  * Unified MCP response guard:
  * - Enforces hard character caps on plain-text tool outputs (head or head-tail).
- * - Preserves JSON payloads untouched so structured callers never break.
+ * - Compacts pretty-printed JSON payloads (saving 20-35% tokens) and safely caps
+ *   runaway JSON payloads (>jsonMaxChars) inside a valid JSON envelope so
+ *   JSON.parse callers never break.
  * - Logs a WARN to stderr on oversized single responses (>15k chars).
  * - Tracks a 30-minute rolling output window and appends a concise soft hint
  *   to non-JSON outputs when cumulative volume exceeds 80k chars.
@@ -9,24 +11,25 @@
 
 export const GLOBAL_GUARD_LIMITS = {
   warnThresholdChars: 15_000,
+  jsonMaxChars: 36_000,
   windowMs: 30 * 60 * 1000,
   windowWarnChars: 80_000,
 };
 
 export const DEFAULT_TOOL_BUDGET = {
-  maxChars: 16_000,
+  maxChars: 12_000,
   mode: "head",
   hint: "Output truncated. Narrow the query or read smaller line ranges.",
 };
 
 export const TOOL_OUTPUT_BUDGETS = {
   read_file: {
-    maxChars: 25_000,
+    maxChars: 18_000,
     mode: "head",
-    hint: "Use file_outline or search_files first, then pass start_line/end_line.",
+    hint: "Use file_outline, search_files, or read_file(start_line/end_line/tail_lines/filter).",
   },
   batch_read_files: {
-    maxChars: 33_000,
+    maxChars: 22_000,
     mode: "head",
     hint: "Pass tighter start_line/end_line ranges or fewer files per batch.",
   },
@@ -34,11 +37,6 @@ export const TOOL_OUTPUT_BUDGETS = {
     maxChars: 10_000,
     mode: "head",
     hint: "Narrow directory, name_pattern, or content_query.",
-  },
-  list_directory: {
-    maxChars: 8_000,
-    mode: "head",
-    hint: "Specify a narrower subdirectory or lower max_entries.",
   },
   project_tree: {
     maxChars: 10_000,
@@ -48,7 +46,7 @@ export const TOOL_OUTPUT_BUDGETS = {
   run_shell: {
     maxChars: 10_000,
     mode: "head-tail",
-    hint: "Middle output omitted; full logs are saved under ~/.gemini-cooperation/logs/.",
+    hint: "Middle output omitted; inspect full log via read_file(path, tail_lines/filter).",
   },
   read_shell_job: {
     maxChars: 10_000,
@@ -61,9 +59,9 @@ export const TOOL_OUTPUT_BUDGETS = {
     hint: "Terminal output trimmed to head and tail.",
   },
   get_git_review_summary: {
-    maxChars: 22_000,
+    maxChars: 16_000,
     mode: "head",
-    hint: "Diff truncated; inspect specific files individually.",
+    hint: "Diff truncated; pass files=[...] to inspect specific files.",
   },
 };
 
@@ -118,10 +116,33 @@ export function guardPlainText(rawText, toolName, { now = Date.now() } = {}) {
     console.error(`[MCP-Guard] WARN tool=${toolName} raw_chars=${originalLen} exceeded ${GLOBAL_GUARD_LIMITS.warnThresholdChars}`);
   }
 
-  // Never alter JSON responses so structured consumers (JSON.parse) stay intact.
+  // Preserve valid JSON structure: auto-compact pretty-printed JSON to save
+  // tokens, and wrap runaway payloads (>jsonMaxChars) in a valid JSON envelope.
   if (isLikelyJsonPayload(text)) {
-    recordAndCheckWindow(originalLen, now);
-    return text;
+    let jsonOut = text;
+    if (text.includes("\n")) {
+      try {
+        const compact = JSON.stringify(JSON.parse(text));
+        if (compact.length < text.length) jsonOut = compact;
+      } catch {
+        // Not valid JSON (e.g. code snippet starting with "{"): fall through below?
+        // Keep conservative behavior for JSON-like text unless oversized.
+      }
+    }
+    if (jsonOut.length > GLOBAL_GUARD_LIMITS.jsonMaxChars) {
+      const headLen = Math.floor(GLOBAL_GUARD_LIMITS.jsonMaxChars * 0.35);
+      const tailLen = Math.floor(GLOBAL_GUARD_LIMITS.jsonMaxChars * 0.25);
+      jsonOut = JSON.stringify({
+        _truncated: true,
+        tool: toolName,
+        original_chars: originalLen,
+        head: jsonOut.slice(0, headLen),
+        tail: jsonOut.slice(-tailLen),
+        hint: budget.hint,
+      });
+    }
+    recordAndCheckWindow(jsonOut.length, now);
+    return jsonOut;
   }
 
   let out = text;

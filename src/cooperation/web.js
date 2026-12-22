@@ -796,6 +796,7 @@ export async function handleCooperationRequest(req, res, pathname, url) {
         }
       }
       if (body.news_enabled !== undefined) setSetting("news_enabled", body.news_enabled ? "1" : "0");
+      if (body.hosts_enabled !== undefined) setSetting("hosts_enabled", body.hosts_enabled ? "1" : "0");
       if (body.onboarding_completed !== undefined) {
         setSetting("onboarding_completed", body.onboarding_completed ? "1" : "0");
       }
@@ -1242,12 +1243,20 @@ export async function handleCooperationRequest(req, res, pathname, url) {
     if (pathname === "/api/cooperation/conversations/auto-track" && req.method === "POST") {
       const body = await readJsonBody(req);
       const genericTitles = new Set([
-        "", "默认会话", "当前会话", "Gemini", "Google Gemini", "新会话", "新对话", "New chat", "New Chat",
-        "常规", "快速查看", "扩展程序", "用量限额", "用量", "使用限额", "设置", "偏好设置",
+        "", "默认会话", "当前会话", "gemini", "google gemini", "新会话", "新对话", "新建对话", "发起新对话", "new chat",
+        "hi! how can i help you today?", "how can i help you today?", "how can i help you?",
+        "where should we start?", "你好！今天我能帮你什么？", "有什么可以帮你？",
+        "常规", "快速查看", "扩展程序", "用量限额", "用量", "使用限额", "设置", "偏好设置", "任务设置",
+        "已关联的应用", "关联的应用", "权限", "调试",
         "快捷键", "账号", "帐户", "隐私", "关于", "外观", "通知", "通用",
         "general", "extensions", "quick look", "usage", "usage limits", "settings", "preferences",
         "shortcuts", "account", "privacy", "about", "appearance", "notifications",
+        "tasks", "connected apps", "connectors", "computer use",
       ]);
+      const isGenericOrNonChatTitle = (t) => {
+        const s = String(t || "").trim().toLowerCase();
+        return !s || s.length < 2 || genericTitles.has(s);
+      };
       let dismissedSet = new Set();
       try {
         const rawDismissed = getSetting("dismissed_conv_ids", "[]");
@@ -1291,7 +1300,7 @@ export async function handleCooperationRequest(req, res, pathname, url) {
         const cleaned = cleanSidebarTitle(rawTitle);
         const cleanTitle = cleaned.title;
         const effectivePinned = Boolean(isPinned || cleaned.isPinned);
-        if (genericTitles.has(cleanTitle) || cleanTitle.length < 2) return null;
+        if (isGenericOrNonChatTitle(cleanTitle)) return null;
         const cleanConvId = String(rawConvId || "").trim();
         const sKey = makeSessionKeyFromTitle(cleanTitle) || String(rawSessionKey || "").trim();
         if ((cleanConvId && dismissedSet.has(cleanConvId)) || (sKey && dismissedSet.has(sKey))) {
@@ -1387,6 +1396,16 @@ export async function handleCooperationRequest(req, res, pathname, url) {
       if (!sidebarConvs.length && Array.isArray(body.sidebar_titles)) {
         for (const t of body.sidebar_titles.slice(0, 80)) {
           upsertTrackedConv({ rawTitle: t });
+        }
+      }
+
+      // Purge pre-existing unbound ghost rows whose titles are Gemini welcome/settings/Quick Look chrome
+      for (const c of existingAll) {
+        if (!c.gemini_conv_id && !c.folder_id && !c.summary && !(Array.isArray(c.tags) && c.tags.length) && isGenericOrNonChatTitle(c.title)) {
+          try {
+            const del = deleteConversation(c.id);
+            if (del?.deleted) updatedCount += 1;
+          } catch {}
         }
       }
 

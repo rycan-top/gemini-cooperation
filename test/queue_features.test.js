@@ -138,7 +138,7 @@ try {
   assert.ok(html.includes('id="queueTabDone"'), "queue done sub-tab exists");
   assert.ok(html.includes("待发送") && html.includes("已完成"));
   assert.ok(html.includes("cooperation_queue_subtab_v1"), "sub-tab choice persists");
-  assert.ok(html.includes("cooperation_queue_collapsed_v1"), "collapse state persists");
+  assert.ok(html.includes("cooperation_queue_expanded_v1"), "collapse/expand state persists");
   assert.ok(html.includes("data-q-group-toggle"), "session groups are collapsible");
   // #7 attachment composer
   assert.ok(html.includes("+ 附件"), "composer offers file attachments, not only images");

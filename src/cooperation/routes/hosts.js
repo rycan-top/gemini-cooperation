@@ -82,7 +82,7 @@ export async function handleHostsRoutes(req, res, pathname, url, ctx = {}) {
         }
         target = found;
       }
-      const snapshot = await probeHost(target, { updateCache: Boolean(body?.id) });
+      const snapshot = await probeHost(target, { updateCache: Boolean(body?.id), freshAuth: true });
       sendJson(res, 200, { ok: true, snapshot });
     } catch (err) {
       sendJson(res, 400, { ok: false, error: err?.message || "测试连接失败" });

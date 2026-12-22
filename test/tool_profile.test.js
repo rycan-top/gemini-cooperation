@@ -81,10 +81,10 @@ for (const opt of TOOL_PROFILE_OPTIONS) {
   assert.equal(catalog.total, opt.tool_count, `${opt.value} tool_count drift: catalog=${catalog.total} option=${opt.tool_count}`);
   assert.equal(catalog.profile, opt.value);
 }
-// unset env -> coding catalog (21)
+// unset env -> coding catalog (15)
 delete process.env.MAC_MCP_TOOL_PROFILE;
 assert.equal(getMcpToolCatalog().profile, "coding");
-assert.equal(getMcpToolCatalog().total, 21);
+assert.equal(getMcpToolCatalog().total, 15);
 if (prev === undefined) delete process.env.MAC_MCP_TOOL_PROFILE;
 else process.env.MAC_MCP_TOOL_PROFILE = prev;
 
@@ -124,9 +124,11 @@ assert.ok(!/<details[^>]*class="[^"]*mcp-fold[^"]*"[^>]*\bopen\b/.test(hudHtml),
     });
     const reg = server._registeredTools;
     const enabledNames = () => Object.entries(reg).filter(([, t]) => t.enabled).map(([n]) => n);
-    assert.equal(enabledNames().length, 21);
+    assert.equal(enabledNames().length, 15);
     assert.ok(enabledNames().includes("switch_tool_profile"));
     assert.ok(enabledNames().includes("run_pipeline"));
+    assert.ok(enabledNames().includes("find_tools"));
+    assert.ok(enabledNames().includes("invoke_tool"));
     assert.ok(!enabledNames().includes("take_screenshot"));
 
     const handler = reg.switch_tool_profile.handler;
@@ -138,7 +140,7 @@ assert.ok(!/<details[^>]*class="[^"]*mcp-fold[^"]*"[^>]*\bopen\b/.test(hudHtml),
     assert.equal(payload.changed, true);
     assert.equal(payload.persisted, false, "model self-switch defaults to session-only (does not overwrite .env)");
     assert.equal(observedProfile, "desktop", "onProfileChange notifies stateless HTTP host of in-memory switch");
-    assert.equal(enabledNames().length, 15);
+    assert.equal(enabledNames().length, 14);
     assert.ok(enabledNames().includes("take_screenshot"));
     assert.ok(!enabledNames().includes("edit_file"), "desktop group has no coding tools");
     assert.equal(process.env.MAC_MCP_TOOL_PROFILE, "coding", "session-only switch does not mutate process default");
@@ -147,18 +149,18 @@ assert.ok(!/<details[^>]*class="[^"]*mcp-fold[^"]*"[^>]*\bopen\b/.test(hudHtml),
     // Switch through new scenario groups
     const toTerminal = JSON.parse((await handler({ profile: "terminal" }, {})).content[0].text);
     assert.equal(toTerminal.changed, true);
-    assert.equal(enabledNames().length, 13);
+    assert.equal(enabledNames().length, 14);
     assert.ok(enabledNames().includes("open_terminal_session"));
     assert.ok(enabledNames().includes("run_background_shell"));
 
     const toAgy = JSON.parse((await handler({ profile: "antigravity" }, {})).content[0].text);
     assert.equal(toAgy.changed, true);
-    assert.equal(enabledNames().length, 14);
+    assert.equal(enabledNames().length, 15);
     assert.ok(enabledNames().includes("manage_antigravity_worktree"));
 
     const toCoop = JSON.parse((await handler({ profile: "cooperation" }, {})).content[0].text);
     assert.equal(toCoop.changed, true);
-    assert.equal(enabledNames().length, 21);
+    assert.equal(enabledNames().length, 22);
     assert.ok(enabledNames().includes("prompt_upsert"));
     assert.ok(enabledNames().includes("start_gemini_research"));
 
@@ -173,7 +175,7 @@ assert.ok(!/<details[^>]*class="[^"]*mcp-fold[^"]*"[^>]*\bopen\b/.test(hudHtml),
     const toAll = JSON.parse((await handler({ profile: "all" }, {})).content[0].text);
     assert.equal(toAll.changed, true);
     assert.equal(toAll.persisted, false, "escalating to all stays session-only by default");
-    assert.equal(enabledNames().length, 70);
+    assert.equal(enabledNames().length, 71);
   } finally {
     if (prevEnvFile === undefined) delete process.env.GEMINI_COOPERATION_ENV_FILE;
     else process.env.GEMINI_COOPERATION_ENV_FILE = prevEnvFile;

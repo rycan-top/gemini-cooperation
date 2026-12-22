@@ -23,6 +23,55 @@ export function getHostsConfigPath() {
   return path.join(homeDir(), ".gemini-cooperation", "hosts.json");
 }
 
+export function getHostKeysDir() {
+  return path.join(path.dirname(getHostsConfigPath()), "host-keys");
+}
+
+function getHostKeyFilePath(hostId) {
+  const safeId = String(hostId || "").replace(/[^A-Za-z0-9._-]/g, "_");
+  return path.join(getHostKeysDir(), `${safeId}.key`);
+}
+
+function normalizePrivateKey(rawKey) {
+  const text = String(rawKey ?? "").replace(/\r\n?/g, "\n").trim();
+  if (!text) return "";
+  if (/\0/.test(text)) {
+    throw new Error("私钥内容包含非法字符");
+  }
+  if (/^(ssh-(?:ed25519|rsa|dss)|ecdsa-sha2-)\s+/i.test(text)) {
+    throw new Error("检测到粘贴的是公钥，请粘贴完整的私钥内容（以 -----BEGIN ... PRIVATE KEY----- 开头）");
+  }
+  if (!/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(text) || !/-----END [A-Z0-9 ]*PRIVATE KEY-----/.test(text)) {
+    throw new Error("私钥格式无效，请粘贴完整的私钥（包含 -----BEGIN ... PRIVATE KEY----- 和 -----END ... PRIVATE KEY-----）");
+  }
+  return text;
+}
+
+function syncHostKeyFile(hostObj) {
+  const keyFile = getHostKeyFilePath(hostObj.id);
+  if (hostObj.privateKey) {
+    const dir = getHostKeysDir();
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    try { fs.chmodSync(dir, 0o700); } catch {}
+    const tmpPath = `${keyFile}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmpPath, `${hostObj.privateKey}\n`, { encoding: "utf8", mode: 0o600 });
+    try { fs.chmodSync(tmpPath, 0o600); } catch {}
+    fs.renameSync(tmpPath, keyFile);
+    return keyFile;
+  }
+  try {
+    if (fs.existsSync(keyFile)) fs.unlinkSync(keyFile);
+  } catch {}
+  return "";
+}
+
+function removeHostKeyFile(hostId) {
+  try {
+    const keyFile = getHostKeyFilePath(hostId);
+    if (fs.existsSync(keyFile)) fs.unlinkSync(keyFile);
+  } catch {}
+}
+
 function getSshControlDir() {
   const dir = path.join(os.tmpdir(), `gc-ssh-ctl-${process.getuid?.() ?? "u"}`);
   if (!fs.existsSync(dir)) {
@@ -44,14 +93,15 @@ export function validateHostInput(raw = {}) {
   if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
     throw new Error("SSH 端口必须是 1-65535 之间的整数");
   }
-  const keyPath = String(raw.keyPath ?? "~/.ssh/id_ed25519").trim();
+  const privateKey = normalizePrivateKey(raw.privateKey);
+  const keyPath = privateKey ? "" : String(raw.keyPath ?? "").trim();
   if (/[\0\r\n]/.test(keyPath)) {
     throw new Error("私钥路径包含非法字符");
   }
   const name = String(raw.name || "").trim().slice(0, 60) || host;
   const notes = String(raw.notes || "").trim().slice(0, 200);
   const id = String(raw.id || "").trim() || `host_${crypto.randomBytes(6).toString("hex")}`;
-  return { id, name, host, port: portNum, user, keyPath, notes };
+  return { id, name, host, port: portNum, user, privateKey, keyPath, notes };
 }
 
 export function loadHostsConfig() {
@@ -107,6 +157,7 @@ export function upsertHost(raw) {
     cfg.hosts.push(saved);
   }
   saveHostsConfig(cfg);
+  syncHostKeyFile(saved);
   return { host: saved, hosts: cfg.hosts };
 }
 
@@ -117,6 +168,7 @@ export function deleteHost(id) {
   cfg.hosts = cfg.hosts.filter((h) => h.id !== targetId);
   if (cfg.hosts.length !== before) {
     saveHostsConfig(cfg);
+    removeHostKeyFile(targetId);
   }
   snapshotCache.delete(targetId);
   prevNetCache.delete(targetId);
@@ -271,13 +323,23 @@ export function parseRemoteProbeOutput(stdout) {
   };
 }
 
-function formatSshError(err, keyPath) {
+function formatSshError(err, hostCfg) {
   const raw = String(err?.stderr || err?.message || err || "").trim();
   const lower = raw.toLowerCase();
   if (err?.killed || lower.includes("timed out") || lower.includes("operation timed out")) {
     return "SSH 连接超时（请检查主机地址、端口或网络连通性）";
   }
+  if (lower.includes("error in libcrypto") || lower.includes("invalid format")) {
+    return "私钥格式无效（请确认粘贴了完整的私钥内容，包含 BEGIN 与 END 行）";
+  }
+  if (lower.includes("passphrase")) {
+    return "私钥受密码短语保护，请使用无密码私钥或先加入 ssh-agent";
+  }
   if (lower.includes("permission denied")) {
+    if (hostCfg?.privateKey) {
+      return "SSH 认证失败（请确认填写的私钥与远端主机公钥匹配，且私钥无密码短语）";
+    }
+    const keyPath = hostCfg?.keyPath || "";
     return `SSH 认证失败（请确认公钥 ${keyPath ? `${keyPath}.pub` : ""} 已添加到远端主机 authorized_keys / 控制台 SSH Keys）`;
   }
   if (lower.includes("connection refused")) {
@@ -292,34 +354,49 @@ function formatSshError(err, keyPath) {
   return raw.split(/\r?\n/).find(Boolean)?.slice(0, 180) || "SSH 连接失败";
 }
 
-export async function probeHost(rawHost, { execFileFn = execFileAsync, updateCache = true } = {}) {
+export async function probeHost(rawHost, { execFileFn = execFileAsync, updateCache = true, freshAuth = false } = {}) {
   const hostCfg = validateHostInput(rawHost);
-  const resolvedKey = hostCfg.keyPath ? path.resolve(expandTilde(hostCfg.keyPath)) : "";
   const checkedAt = new Date().toISOString();
+  const ctlDir = getSshControlDir();
+  let tempKeyPath = "";
+  let resolvedKey = "";
 
-  if (resolvedKey && !fs.existsSync(resolvedKey)) {
-    const snap = {
-      id: hostCfg.id,
-      ok: false,
-      status: "offline",
-      error: `本机未找到私钥文件：${hostCfg.keyPath}`,
-      checkedAt,
-    };
-    if (updateCache) snapshotCache.set(hostCfg.id, snap);
-    return snap;
+  if (hostCfg.privateKey) {
+    tempKeyPath = path.join(ctlDir, `key-${process.pid}-${crypto.randomBytes(6).toString("hex")}.pem`);
+    fs.writeFileSync(tempKeyPath, `${hostCfg.privateKey}\n`, { encoding: "utf8", mode: 0o600 });
+    try { fs.chmodSync(tempKeyPath, 0o600); } catch {}
+    resolvedKey = tempKeyPath;
+  } else if (hostCfg.keyPath) {
+    resolvedKey = path.resolve(expandTilde(hostCfg.keyPath));
+    if (!fs.existsSync(resolvedKey)) {
+      const snap = {
+        id: hostCfg.id,
+        ok: false,
+        status: "offline",
+        error: `本机未找到私钥文件：${hostCfg.keyPath}`,
+        checkedAt,
+      };
+      if (updateCache) snapshotCache.set(hostCfg.id, snap);
+      return snap;
+    }
   }
 
-  const ctlDir = getSshControlDir();
   const args = [
     "-p", String(hostCfg.port),
     "-o", "BatchMode=yes",
     "-o", "ConnectTimeout=6",
     "-o", "ServerAliveInterval=5",
     "-o", "StrictHostKeyChecking=accept-new",
-    "-o", "ControlMaster=auto",
-    "-o", `ControlPath=${path.join(ctlDir, "%C")}`,
-    "-o", "ControlPersist=60",
   ];
+  if (freshAuth) {
+    args.push("-o", "ControlMaster=no", "-o", "ControlPath=none");
+  } else {
+    args.push(
+      "-o", "ControlMaster=auto",
+      "-o", `ControlPath=${path.join(ctlDir, "%C")}`,
+      "-o", "ControlPersist=60",
+    );
+  }
   if (resolvedKey) {
     args.push("-i", resolvedKey, "-o", "IdentitiesOnly=yes");
   }
@@ -370,11 +447,15 @@ export async function probeHost(rawHost, { execFileFn = execFileAsync, updateCac
       id: hostCfg.id,
       ok: false,
       status: "offline",
-      error: formatSshError(err, hostCfg.keyPath),
+      error: formatSshError(err, hostCfg),
       checkedAt,
     };
     if (updateCache) snapshotCache.set(hostCfg.id, snap);
     return snap;
+  } finally {
+    if (tempKeyPath) {
+      try { fs.unlinkSync(tempKeyPath); } catch {}
+    }
   }
 }
 
@@ -398,7 +479,11 @@ export async function probeAllHosts({ concurrency = 4, execFileFn = execFileAsyn
 export function buildSshCliCommand(rawHost) {
   const h = validateHostInput(rawHost);
   const parts = ["ssh"];
-  if (h.keyPath) {
+  if (h.privateKey) {
+    const keyFile = syncHostKeyFile(h);
+    const safeKey = keyFile.replace(/'/g, "'\\''");
+    parts.push("-i", `'${safeKey}'`);
+  } else if (h.keyPath) {
     const safeKey = h.keyPath.replace(/'/g, "'\\''");
     parts.push("-i", `'${safeKey}'`);
   }

@@ -35,7 +35,7 @@ assert.equal(JSON.parse(guardedJson).ok, true);
 // 4. Rolling 30-min window soft warning at >= 80k chars
 resetResponseGuardState();
 let now = 2_000_000;
-for (let i = 0; i < 4; i += 1) {
+for (let i = 0; i < 5; i += 1) {
   guardPlainText("a".repeat(20_000), "read_file", { now: now + i * 1000 });
 }
 const stats = getResponseGuardStats(now + 5000);

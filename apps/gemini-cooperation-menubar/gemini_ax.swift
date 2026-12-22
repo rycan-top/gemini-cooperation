@@ -678,8 +678,20 @@ extension AppDelegate {
     }
 
     func isGenericSessionTitle(_ title: String) -> Bool {
-        let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return clean.isEmpty || ["默认会话", "当前会话", "Gemini", "Google Gemini", "新会话", "新对话", "New chat"].contains(clean)
+        let clean = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if clean.isEmpty { return true }
+        let generic: Set<String> = [
+            "默认会话", "当前会话", "gemini", "google gemini",
+            "新会话", "新对话", "新建对话", "发起新对话", "new chat",
+            "hi! how can i help you today?", "how can i help you today?", "how can i help you?",
+            "where should we start?", "你好！今天我能帮你什么？", "有什么可以帮你？",
+            "quick look", "快速查看", "任务设置", "常规", "通用", "扩展程序", "已关联的应用", "关联的应用",
+            "用量限额", "用量", "使用限额", "设置", "偏好设置", "快捷键", "账号", "帐户", "隐私", "关于", "外观", "通知", "权限", "调试",
+            "general", "extensions", "usage", "usage limits", "settings", "preferences",
+            "shortcuts", "account", "privacy", "about", "appearance", "notifications",
+            "tasks", "connected apps", "connectors", "computer use",
+        ]
+        return generic.contains(clean)
     }
 
     func titlesMatch(_ a: String, _ b: String) -> Bool {

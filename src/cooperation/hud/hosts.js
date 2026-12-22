@@ -1,4 +1,4 @@
-/* Gemini Cooperation — SSH Host Monitor Tab (主机监控) */
+/* Gemini Cooperation — SSH Server Monitor Tab (服务器监控) */
 (function () {
   const hooks = window.__COOPERATION_HOOKS__;
   if (!hooks) return;
@@ -161,8 +161,8 @@
     } else if (snap && !snap.ok) {
       bodyHtml = `
         <div class="host-error-box">
-          <div class="host-error-msg">${esc(snap.error || "无法连接到远端主机")}</div>
-          <div class="host-error-hint">检查时间 ${esc(fmtClock(snap.checkedAt))} · 密钥 <code>${esc(h.keyPath || "默认 ssh-agent")}</code></div>
+          <div class="host-error-msg">${esc(snap.error || "无法连接到远端服务器")}</div>
+          <div class="host-error-hint">检查时间 ${esc(fmtClock(snap.checkedAt))} · 密钥 <code>${esc(h.privateKey ? "已填私钥" : (h.keyPath || "默认 ssh-agent"))}</code></div>
         </div>
       `;
     } else {
@@ -200,25 +200,25 @@
     const onlineCount = hosts.filter((h) => snapshots[h.id]?.ok).length;
     const summaryText = hosts.length
       ? `${onlineCount}/${hosts.length} 在线` + (lastRefreshedAt ? ` · ${fmtClock(lastRefreshedAt)}` : "")
-      : "尚未添加主机";
+      : "尚未添加服务器";
 
     const listHtml = hosts.length
       ? `<div class="host-card-list">${hosts.map(renderHostCard).join("")}</div>`
       : `<div class="empty host-empty">
-          <div style="font-size:13px;font-weight:600;color:var(--text);margin-bottom:6px;">还没有配置远程主机</div>
+          <div style="font-size:13px;font-weight:600;color:var(--text);margin-bottom:6px;">还没有配置远程服务器</div>
           <div style="margin-bottom:12px;">通过本机 SSH 密钥直连采集 CPU、内存、磁盘、网络与进程，零服务端 Agent、私钥不出本机。</div>
-          <button id="btnEmptyAddHost" class="btn primary sm" type="button">+ 添加主机</button>
+          <button id="btnEmptyAddHost" class="btn primary sm" type="button">+ 添加服务器</button>
         </div>`;
 
     root.innerHTML = `
       <div class="hosts-toolbar">
         <div class="hosts-toolbar-left">
-          <span class="hosts-title">远程主机监控</span>
+          <span class="hosts-title">远程服务器监控</span>
           <span class="hosts-summary-pill">${esc(summaryText)}</span>
         </div>
         <div class="hosts-toolbar-right">
           <button id="btnRefreshAllHosts" class="btn xs" type="button" ${loadingAll ? "disabled" : ""}>${loadingAll ? "采集中…" : "立即刷新"}</button>
-          <button id="btnAddHost" class="btn xs primary" type="button">+ 添加主机</button>
+          <button id="btnAddHost" class="btn xs primary" type="button">+ 添加服务器</button>
         </div>
       </div>
       ${listHtml}
@@ -254,14 +254,14 @@
             toast("打开终端失败：" + (err?.message || err));
           }
         } else if (act === "delete") {
-          if (!confirm(`确定删除主机「${target.name || target.host}」吗？`)) return;
+          if (!confirm(`确定删除服务器「${target.name || target.host}」吗？`)) return;
           try {
             const res = await api(`/api/cooperation/hosts/${encodeURIComponent(id)}`, { method: "DELETE" });
             hosts = res?.hosts || hosts.filter((x) => x.id !== id);
             delete snapshots[id];
             updateTabDot();
             renderHostsView();
-            toast("✓ 已删除主机");
+            toast("✓ 已删除服务器");
           } catch (err) {
             toast("删除失败：" + (err?.message || err));
           }
@@ -279,7 +279,7 @@
       snapshots = res?.snapshots && typeof res.snapshots === "object" ? res.snapshots : {};
       renderHostsView();
     } catch (err) {
-      toast("加载主机列表失败：" + (err?.message || err));
+      toast("加载服务器列表失败：" + (err?.message || err));
     }
   }
 
@@ -297,9 +297,9 @@
       if (Array.isArray(res?.hosts)) hosts = res.hosts;
       if (res?.snapshots) snapshots = { ...snapshots, ...res.snapshots };
       lastRefreshedAt = new Date().toISOString();
-      if (manual) toast("✓ 主机状态已刷新");
+      if (manual) toast("✓ 服务器状态已刷新");
     } catch (err) {
-      if (manual) toast("刷新主机状态失败：" + (err?.message || err));
+      if (manual) toast("刷新服务器状态失败：" + (err?.message || err));
     } finally {
       loadingAll = false;
       probingIds.clear();
@@ -328,12 +328,12 @@
     if (!dlg) return;
     editingHostId = hostObj?.id || null;
     const titleEl = document.getElementById("hostModalTitle");
-    if (titleEl) titleEl.textContent = editingHostId ? "编辑远程主机" : "添加远程主机";
+    if (titleEl) titleEl.textContent = editingHostId ? "编辑远程服务器" : "添加远程服务器";
     document.getElementById("hostNameInput").value = hostObj?.name || "";
     document.getElementById("hostAddrInput").value = hostObj?.host || "";
     document.getElementById("hostPortInput").value = hostObj?.port ?? 22;
     document.getElementById("hostUserInput").value = hostObj?.user || "root";
-    document.getElementById("hostKeyInput").value = hostObj ? (hostObj.keyPath ?? "") : "~/.ssh/id_ed25519";
+    document.getElementById("hostKeyInput").value = hostObj?.privateKey || "";
     const testOut = document.getElementById("hostTestResult");
     if (testOut) {
       testOut.style.display = "none";
@@ -350,7 +350,8 @@
       host: document.getElementById("hostAddrInput")?.value?.trim() || "",
       port: Number(document.getElementById("hostPortInput")?.value || 22),
       user: document.getElementById("hostUserInput")?.value?.trim() || "root",
-      keyPath: document.getElementById("hostKeyInput")?.value?.trim() ?? "",
+      privateKey: document.getElementById("hostKeyInput")?.value?.trim() || "",
+      keyPath: "",
     };
   }
 
@@ -365,7 +366,7 @@
       const out = document.getElementById("hostTestResult");
       const payload = readModalForm();
       if (!payload.host) {
-        toast("请先填写主机地址");
+        toast("请先填写服务器地址");
         return;
       }
       if (btn) { btn.disabled = true; btn.textContent = "测试中…"; }
@@ -405,7 +406,7 @@
       const saveBtn = document.getElementById("btnSaveHostModal");
       const payload = readModalForm();
       if (!payload.host) {
-        toast("请填写主机地址");
+        toast("请填写服务器地址");
         return;
       }
       if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = "保存中…"; }
@@ -418,7 +419,7 @@
         hosts = res.hosts || hosts;
         dlg.close();
         renderHostsView();
-        toast(`✓ 已保存主机：${res.host?.name || payload.host}`);
+        toast(`✓ 已保存服务器：${res.host?.name || payload.host}`);
         if (res.host?.id) refreshSingleHost(res.host.id);
       } catch (err) {
         toast("保存失败：" + (err?.message || err));

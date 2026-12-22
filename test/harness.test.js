@@ -16,14 +16,14 @@ import {
   truncateSymbolLine,
 } from "../src/harness.js";
 
-// dev-coding allowlist: core coding loop present, heavy modules absent
-for (const name of ["edit_file", "write_file", "read_file", "batch_read_files", "search_files", "find_symbol_refs", "apply_patch", "run_shell", "run_pipeline", "get_active_workspace", "project_tree", "file_outline", "get_git_review_summary", "read_handoff", "write_handoff", "diagnose_changes"]) {
+// dev-coding allowlist: lean 15-tool core coding loop (low-freq tools accessible via invoke_tool)
+for (const name of ["edit_file", "write_file", "read_file", "batch_read_files", "search_files", "find_symbol_refs", "run_shell", "run_pipeline", "project_tree", "file_outline", "get_git_review_summary", "diagnose_changes", "find_tools", "invoke_tool", "switch_tool_profile"]) {
   assert.ok(DEV_CODING_TOOLS.has(name), `dev-coding should include ${name}`);
 }
-for (const name of ["take_screenshot", "queue_add", "open_terminal_session", "set_clipboard"]) {
+for (const name of ["take_screenshot", "queue_add", "open_terminal_session", "set_clipboard", "apply_patch", "get_repo_map"]) {
   assert.ok(!DEV_CODING_TOOLS.has(name), `dev-coding should exclude ${name}`);
 }
-assert.equal(DEV_CODING_TOOLS.size, 21, "lean coding tier is 21 core tools");
+assert.equal(DEV_CODING_TOOLS.size, 15, "lean coding tier is 15 core tools");
 
 // guardrails: sensitive files blocked, .env.example allowed
 assert.ok(checkGuardrails("read_file", { path: "/proj/.env" }));

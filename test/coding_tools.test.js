@@ -69,20 +69,26 @@ const client = new Client({ name: "coding-tools-test", version: "1.0.0" });
 await client.connect(transport);
 
 try {
-  // 1. Verify lean dev-coding profile tool set
+  // 1. Verify lean dev-coding profile tool set (15 core tools; low-freq tools accessed via find_tools + invoke_tool)
   const { tools } = await client.listTools();
   const names = tools.map((t) => t.name);
-  assert.ok(names.includes("apply_patch"));
+  assert.ok(names.includes("edit_file"));
   assert.ok(names.includes("project_tree"));
   assert.ok(names.includes("file_outline"));
   assert.ok(names.includes("find_symbol_refs"));
+  assert.ok(names.includes("find_tools"));
+  assert.ok(names.includes("invoke_tool"));
+  assert.ok(!names.includes("apply_patch"), "lean coding omits low-freq apply_patch from default schema (use invoke_tool)");
   assert.ok(!names.includes("run_background_shell"), "lean coding omits heavy bg-shell tools until switched to all");
   assert.ok(!names.includes("inspect_web_page"), "lean coding omits browser inspect tool (available in desktop/all)");
   assert.ok(!names.includes("prompt_upsert"), "dev-coding should omit cooperation CRUD tools");
   assert.ok(!names.includes("take_screenshot"), "dev-coding should omit macOS GUI tools");
 
-  // Bind workspace
-  const wsRes = await client.callTool({ name: "set_active_workspace", arguments: { workspace_dir: repoDir } });
+  // Bind workspace via invoke_tool (cross-group invocation without switching profile)
+  const wsRes = await client.callTool({
+    name: "invoke_tool",
+    arguments: { tool: "set_active_workspace", args: { workspace_dir: repoDir } },
+  });
   assert.ok(!wsRes.isError, wsRes.content[0].text);
 
   // 2. Sensitive path shield & dangling symlink protection
@@ -175,8 +181,8 @@ try {
   assert.ok(shellShort.content[0].text.includes("short_marker"));
   assert.ok(!shellShort.content[0].text.includes("distilled log"), "short output not distilled");
 
-  // 5. apply_patch (bad patch, traversal guard, dry_run, real multi-file apply + snapshots + rollback)
-  const badPatch = await client.callTool({ name: "apply_patch", arguments: { patch: "garbage patch" } });
+  // 5. apply_patch via invoke_tool (bad patch, traversal guard, dry_run, real multi-file apply + snapshots + rollback)
+  const badPatch = await client.callTool({ name: "invoke_tool", arguments: { tool: "apply_patch", args: { patch: "garbage patch" } } });
   assert.equal(badPatch.isError, true);
 
   const escapePatch = [
@@ -186,7 +192,7 @@ try {
     "-a",
     "+b",
   ].join("\n");
-  const escapeRes = await client.callTool({ name: "apply_patch", arguments: { patch: escapePatch } });
+  const escapeRes = await client.callTool({ name: "invoke_tool", arguments: { tool: "apply_patch", args: { patch: escapePatch } } });
   assert.equal(escapeRes.isError, true);
   assert.ok(escapeRes.content[0].text.includes("escapes workspace"));
 
@@ -208,11 +214,11 @@ try {
     "",
   ].join("\n");
 
-  const dryRes = await client.callTool({ name: "apply_patch", arguments: { patch: multiPatch, dry_run: true } });
+  const dryRes = await client.callTool({ name: "invoke_tool", arguments: { tool: "apply_patch", args: { patch: multiPatch, dry_run: true } } });
   assert.ok(!dryRes.isError, dryRes.content[0].text);
   assert.ok(fs.readFileSync(path.join(repoDir, "src", "greet.js"), "utf8").includes("Hi "));
 
-  const applyRes = await client.callTool({ name: "apply_patch", arguments: { patch: multiPatch } });
+  const applyRes = await client.callTool({ name: "invoke_tool", arguments: { tool: "apply_patch", args: { patch: multiPatch } } });
   assert.ok(!applyRes.isError, applyRes.content[0].text);
   const applyJson = JSON.parse(applyRes.content[0].text);
   assert.equal(applyJson.applied_files.length, 2);
@@ -220,8 +226,8 @@ try {
   assert.ok(fs.readFileSync(path.join(repoDir, "src", "greet.js"), "utf8").includes("Hello "));
 
   const rbRes = await client.callTool({
-    name: "rollback_file",
-    arguments: { path: path.join(repoDir, "src", "greet.js") },
+    name: "invoke_tool",
+    arguments: { tool: "rollback_file", args: { path: path.join(repoDir, "src", "greet.js") } },
   });
   assert.ok(!rbRes.isError, rbRes.content[0].text);
   assert.ok(fs.readFileSync(path.join(repoDir, "src", "greet.js"), "utf8").includes("Hi "));

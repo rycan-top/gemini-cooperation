@@ -73,7 +73,8 @@ extension AppDelegate {
             let version = body["version"] as? String ?? ""
             let build = body["build"] as? String ?? ""
             let signature = body["signature"] as? String ?? ""
-            performHotUpdate(reqId: reqId, bundleUrlString: bundleUrl, expectedSha256: sha256, version: version, build: build, signatureB64: signature)
+            let silent = body["silent"] as? Bool ?? false
+            performHotUpdate(reqId: reqId, bundleUrlString: bundleUrl, expectedSha256: sha256, version: version, build: build, signatureB64: signature, silent: silent)
             return
         }
 
@@ -119,7 +120,13 @@ extension AppDelegate {
             let reqId = body["reqId"] as? String ?? ""
             let downloadUrl = (body["download_url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let version = (body["version"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            performShellAppUpdate(reqId: reqId, downloadUrlString: downloadUrl, version: version)
+            let sizeBytes: Int64 = {
+                if let v = body["size_bytes"] as? Int64 { return v }
+                if let v = body["size_bytes"] as? Int { return Int64(v) }
+                if let v = body["size_bytes"] as? Double { return Int64(v) }
+                return 0
+            }()
+            performShellAppUpdate(reqId: reqId, downloadUrlString: downloadUrl, version: version, expectedSizeBytes: sizeBytes)
             return
         }
 
@@ -149,6 +156,98 @@ extension AppDelegate {
             let raw = (body["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if let url = URL(string: raw), (url.scheme == "https" || url.scheme == "http") {
                 NSWorkspace.shared.open(url)
+            }
+            return
+        }
+
+        if message.name == "getNativeAppPrefs" {
+            let body = message.body as? [String: Any] ?? [:]
+            let reqId = body["reqId"] as? String ?? ""
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.sendNativeBridgeResult(
+                    callbackName: "__onNativeAppPrefsResult",
+                    reqId: reqId,
+                    payload: self.collectNativeAppPrefsPayload()
+                )
+            }
+            return
+        }
+
+        if message.name == "setNativeAppPref" {
+            let body = message.body as? [String: Any] ?? [:]
+            let reqId = body["reqId"] as? String ?? ""
+            let key = (body["key"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let boolVal = body["value"] as? Bool ?? false
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                var errMsg = ""
+                switch key {
+                case "isPinnedOnTop":
+                    self.isPinnedOnTop = boolVal
+                    UserDefaults.standard.set(boolVal, forKey: "isPinnedOnTop")
+                    self.applyWindowPinBehavior()
+                case "showDockIcon":
+                    self.showDockIcon = boolVal
+                    UserDefaults.standard.set(boolVal, forKey: "showDockIcon")
+                    NSApp.setActivationPolicy(boolVal ? .regular : .accessory)
+                    self.dockMenuItem?.state = boolVal ? .on : .off
+                    self.showPanel()
+                case "launchAtLogin":
+                    if #available(macOS 13.0, *) {
+                        do {
+                            if boolVal {
+                                try SMAppService.mainApp.register()
+                            } else {
+                                try SMAppService.mainApp.unregister()
+                            }
+                            self.launchAtLoginMenuItem?.state = self.isLaunchAtLoginEnabled() ? .on : .off
+                        } catch {
+                            errMsg = "请先将 Gemini Cooperation.app 放入 /Applications 目录后再开启开机自启（\(error.localizedDescription)）"
+                        }
+                    } else {
+                        errMsg = "当前 macOS 版本不支持系统开机自启注册"
+                    }
+                default:
+                    errMsg = "未知配置项：\(key)"
+                }
+                var payload = self.collectNativeAppPrefsPayload()
+                if !errMsg.isEmpty {
+                    payload["ok"] = false
+                    payload["error"] = errMsg
+                }
+                self.sendNativeBridgeResult(
+                    callbackName: "__onNativeAppPrefsResult",
+                    reqId: reqId,
+                    payload: payload
+                )
+            }
+            return
+        }
+
+        if message.name == "nativeAppAction" {
+            let body = message.body as? [String: Any] ?? [:]
+            let action = (body["action"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                switch action {
+                case "openServerLog":
+                    self.openServerLogFile()
+                case "openInBrowser":
+                    self.openInBrowser()
+                case "restartServer":
+                    self.restartEmbeddedServerAction()
+                case "relaunchApp":
+                    self.relaunchAppAction()
+                case "openDataDir":
+                    self.openDataDirectory()
+                case "openAccessibility":
+                    self.openAccessibilitySettings()
+                case "reloadWebView":
+                    self.reloadWebView()
+                default:
+                    break
+                }
             }
             return
         }

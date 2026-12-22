@@ -120,6 +120,7 @@ jobs:
             "${APP_SRC}/gemini_quota.swift" \
             "${APP_SRC}/hot_update_verifier.swift" \
             "${APP_SRC}/menubar.swift" \
+            "${APP_SRC}/status_popover.swift" \
             "${APP_SRC}/onboarding.swift" \
             "${APP_SRC}/ui_shell.swift" \
             "${APP_SRC}/updater_shell.swift" \

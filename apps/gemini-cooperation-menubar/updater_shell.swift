@@ -12,6 +12,92 @@ import Sparkle
 // Hot update + Sparkle/fallback update checking.
 // Split from main.swift (pure move; private -> internal for cross-file access).
 
+final class ShellUpdateDownloadDelegate: NSObject, URLSessionDownloadDelegate {
+    let expectedFallbackBytes: Int64
+    let onProgress: (_ pct: Int?, _ received: Int64, _ total: Int64, _ speedText: String) -> Void
+    let onFinish: (_ tempURL: URL?, _ response: URLResponse?, _ error: Error?) -> Void
+
+    private var lastReportTime: CFAbsoluteTime = 0
+    private var lastReportedPct: Int = -1
+    private var lastSpeedSampleTime: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()
+    private var lastSpeedSampleBytes: Int64 = 0
+    private var smoothedSpeedBps: Double = 0
+    private var completed = false
+    private var downloadedFileURL: URL?
+
+    init(
+        expectedFallbackBytes: Int64,
+        onProgress: @escaping (_ pct: Int?, _ received: Int64, _ total: Int64, _ speedText: String) -> Void,
+        onFinish: @escaping (_ tempURL: URL?, _ response: URLResponse?, _ error: Error?) -> Void
+    ) {
+        self.expectedFallbackBytes = expectedFallbackBytes
+        self.onProgress = onProgress
+        self.onFinish = onFinish
+    }
+
+    private func formatSpeed(_ bps: Double) -> String {
+        if bps >= 1_048_576 {
+            return String(format: "%.1f MB/s", bps / 1_048_576.0)
+        } else if bps >= 1024 {
+            return String(format: "%.0f KB/s", bps / 1024.0)
+        }
+        return ""
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        let now = CFAbsoluteTimeGetCurrent()
+        let dt = now - lastSpeedSampleTime
+        if dt >= 0.45 {
+            let instantBps = Double(max(0, totalBytesWritten - lastSpeedSampleBytes)) / dt
+            smoothedSpeedBps = smoothedSpeedBps > 0 ? (smoothedSpeedBps * 0.65 + instantBps * 0.35) : instantBps
+            lastSpeedSampleTime = now
+            lastSpeedSampleBytes = totalBytesWritten
+        }
+        let effectiveTotal: Int64 = totalBytesExpectedToWrite > 0
+            ? totalBytesExpectedToWrite
+            : (expectedFallbackBytes > 0 ? expectedFallbackBytes : 0)
+        let pct: Int? = effectiveTotal > 0
+            ? max(0, min(99, Int((Double(totalBytesWritten) / Double(effectiveTotal) * 100.0).rounded())))
+            : nil
+
+        let shouldEmit = (now - lastReportTime >= 0.30) || (pct != nil && pct != lastReportedPct)
+        if shouldEmit {
+            lastReportTime = now
+            if let pct { lastReportedPct = pct }
+            onProgress(pct, totalBytesWritten, effectiveTotal, formatSpeed(smoothedSpeedBps))
+        }
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        // Copy out immediately because URLSession removes `location` once this delegate method returns
+        let fm = FileManager.default
+        let stableURL = fm.temporaryDirectory.appendingPathComponent("gc-dl-\(UUID().uuidString).tmp")
+        do {
+            try? fm.removeItem(at: stableURL)
+            try fm.moveItem(at: location, to: stableURL)
+            downloadedFileURL = stableURL
+        } catch {
+            downloadedFileURL = nil
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard !completed else { return }
+        completed = true
+        if error != nil, let tmp = downloadedFileURL {
+            try? FileManager.default.removeItem(at: tmp)
+            downloadedFileURL = nil
+        }
+        onFinish(downloadedFileURL, task.response, error)
+    }
+}
+
 extension AppDelegate {
     func hasValidSparklePublicKey() -> Bool {
         let raw = (Bundle.main.infoDictionary?["SUPublicEDKey"] as? String ?? "")
@@ -105,7 +191,7 @@ extension AppDelegate {
         }
     }
 
-    /// Resolve active server root: prefer `~/.gemini-cooperation/hot-server` when valid, healthy, and version >= bundled shell version.
+    /// Resolve active server root: prefer `~/.gemini-cooperation/hot-server` when valid, healthy, and build >= bundled build (decoupled from semver).
     func resolveActiveServerRoot() -> (root: URL, entry: URL, isHot: Bool, hotVersion: String, hotBuild: String) {
         let fm = FileManager.default
         let hotRoot = hotServerRootURL()
@@ -119,28 +205,20 @@ extension AppDelegate {
            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             let hotVer = (obj["version"] as? String) ?? ""
             let hotBuild = (obj["build"] as? String) ?? ""
-            let shellVer = appShortVersion()
             let bundledBuild = (Bundle.main.infoDictionary?["GCBundledBuild"] as? String) ?? ""
-            // A same-version hot bundle older than the bundled UI must not
-            // shadow it (installing a newer DMG of the same version would
-            // otherwise stay stuck on the old interface, possibly one
-            // without a hot-update entry point). Hot builds and bundled
-            // builds share the YYYYMMDDHHMMSS-<commit> stamp format, so the
-            // timestamp prefix compares lexicographically. Shells built
-            // before GCBundledBuild existed keep the legacy behaviour.
-            let hotIsStale = compareSemverStrings(hotVer, shellVer) == 0
-                && !bundledBuild.isEmpty
-                && (hotBuild.isEmpty || hotBuild < bundledBuild)
-            if !hotVer.isEmpty && compareSemverStrings(hotVer, shellVer) >= 0 && !hotIsStale {
+            // Decoupled from semver: hot bundles shadow bundled JS whenever their build timestamp
+            // is >= bundled build (YYYYMMDDHHMMSS-<commit> compares lexicographically).
+            let hotIsStale = !bundledBuild.isEmpty && (hotBuild.isEmpty || hotBuild < bundledBuild)
+            if !hotBuild.isEmpty && !hotIsStale {
                 ensureHotNodeModulesSymlink(at: hotRoot)
-                return (hotRoot, hotEntry, true, hotVer, hotBuild)
+                return (hotRoot, hotEntry, true, hotVer.isEmpty ? appShortVersion() : hotVer, hotBuild)
             }
         }
         let bundledRoot = embeddedServerRootURL()
         return (bundledRoot, embeddedServerEntryURL(), false, "", "")
     }
 
-    func performHotUpdate(reqId: String, bundleUrlString: String, expectedSha256: String, version: String, build: String, signatureB64: String = "") {
+    func performHotUpdate(reqId: String, bundleUrlString: String, expectedSha256: String, version: String, build: String, signatureB64: String = "", silent: Bool = false) {
         let reply: ([String: Any]) -> Void = { [weak self] payload in
             guard let self, !reqId.isEmpty else { return }
             self.sendNativeBridgeResult(callbackName: "__onNativeHotUpdateResult", reqId: reqId, payload: payload)
@@ -149,20 +227,15 @@ extension AppDelegate {
             reply(["ok": false, "error": "热更新正在进行中，请稍候"])
             return
         }
-        let shellVer = appShortVersion()
         let bundledBuild = (Bundle.main.infoDictionary?["GCBundledBuild"] as? String) ?? ""
-        let verCmp = compareSemverStrings(version, shellVer)
-        if verCmp < 0 || (verCmp == 0 && !bundledBuild.isEmpty && (build.isEmpty || build <= bundledBuild)) {
-            reply(["ok": false, "skipped": true, "error": "当前内置版本已是最新或更新，已跳过旧的热更新包"])
+        if !bundledBuild.isEmpty && (build.isEmpty || build <= bundledBuild) {
+            reply(["ok": false, "skipped": true, "error": "当前内置构建已是最新，已跳过旧的热更新包"])
             return
         }
         let activeResolved = resolveActiveServerRoot()
-        if activeResolved.isHot && !activeResolved.hotVersion.isEmpty {
-            let activeHotVerCmp = compareSemverStrings(version, activeResolved.hotVersion)
-            if activeHotVerCmp < 0 || (activeHotVerCmp == 0 && !build.isEmpty && !activeResolved.hotBuild.isEmpty && build <= activeResolved.hotBuild) {
-                reply(["ok": false, "skipped": true, "error": "当前已运行该热更新版本，无需重复应用"])
-                return
-            }
+        if activeResolved.isHot && !activeResolved.hotBuild.isEmpty && !build.isEmpty && build <= activeResolved.hotBuild {
+            reply(["ok": false, "skipped": true, "error": "当前已运行该热更新构建，无需重复应用"])
+            return
         }
         guard let url = URL(string: bundleUrlString), url.scheme == "https" else {
             reply(["ok": false, "error": "无效的 HTTPS 热更新包地址"])
@@ -190,8 +263,8 @@ extension AppDelegate {
         hotUpdateInProgress = true
 
         let sessionCfg = URLSessionConfiguration.ephemeral
-        sessionCfg.timeoutIntervalForRequest = 45.0
-        sessionCfg.timeoutIntervalForResource = 75.0
+        sessionCfg.timeoutIntervalForRequest = 30.0
+        sessionCfg.timeoutIntervalForResource = 60.0
         sessionCfg.waitsForConnectivity = false
         let hotSession = URLSession(configuration: sessionCfg)
 
@@ -199,14 +272,26 @@ extension AppDelegate {
             hotSession.finishTasksAndInvalidate()
             DispatchQueue.main.async {
                 self?.hotUpdateInProgress = false
-                self?.notifyShellUpdateProgress(stage: "error", message: msg)
+                if !silent {
+                    self?.notifyShellUpdateProgress(stage: "error", message: msg, mode: "hot")
+                }
                 reply(["ok": false, "error": msg])
             }
         }
 
-        func startDownload(attempt: Int) {
-            self.notifyShellUpdateProgress(stage: "downloading", message: "正在下载… 0%", percent: 0)
-            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 45.0)
+        // Download hot bundle directly from official release URL (~450 KB)
+        let hotURLs: [URL] = [url]
+
+        func startDownload(idx: Int) {
+            guard idx < hotURLs.count else {
+                finishFail("下载热更新包失败，请检查网络或代理后重试")
+                return
+            }
+            let targetURL = hotURLs[idx]
+            if !silent {
+                self.notifyShellUpdateProgress(stage: "downloading", message: "正在下载热更新…", percent: 0, mode: "hot")
+            }
+            var req = URLRequest(url: targetURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 25.0)
             req.setValue("Gemini-Cooperation-Updater", forHTTPHeaderField: "User-Agent")
             var progressObs: NSKeyValueObservation?
             var lastReportedPct = -1
@@ -217,42 +302,42 @@ extension AppDelegate {
                     hotSession.finishTasksAndInvalidate()
                     return
                 }
-                if let error {
-                    if attempt == 0 {
-                        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.8) {
-                            startDownload(attempt: 1)
-                        }
+                if error != nil {
+                    if idx + 1 < hotURLs.count {
+                        startDownload(idx: idx + 1)
                         return
                     }
-                    let nsErr = error as NSError
-                    let hint = nsErr.code == NSURLErrorTimedOut
-                        ? "下载热更新包超时（当前网络直连 GitHub 较慢，可切换网络/代理后重试）"
-                        : "下载热更新包失败：\(error.localizedDescription)"
-                    finishFail(hint)
+                    finishFail("下载热更新包失败：\(error?.localizedDescription ?? "网络异常")")
                     return
                 }
                 if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
-                    if attempt == 0 && (http.statusCode >= 500 || http.statusCode == 408 || http.statusCode == 429) {
-                        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.8) {
-                            startDownload(attempt: 1)
-                        }
+                    if idx + 1 < hotURLs.count {
+                        startDownload(idx: idx + 1)
                         return
                     }
                     finishFail("下载热更新包返回 HTTP \(http.statusCode)")
                     return
                 }
                 guard let data, !data.isEmpty else {
+                    if idx + 1 < hotURLs.count {
+                        startDownload(idx: idx + 1)
+                        return
+                    }
                     finishFail("下载的热更新包为空")
                     return
                 }
-                hotSession.finishTasksAndInvalidate()
-
-                self.notifyShellUpdateProgress(stage: "installing", message: "正在安装…")
+                if !silent {
+                    self.notifyShellUpdateProgress(stage: "installing", message: "正在校验并应用热更新…", mode: "hot")
+                }
 
                 // Strict SHA256 verification before extracting anything
                 let digest = SHA256.hash(data: data)
                 let actualSha = digest.map { String(format: "%02x", $0) }.joined()
                 guard actualSha == cleanSha else {
+                    if idx + 1 < hotURLs.count {
+                        startDownload(idx: idx + 1)
+                        return
+                    }
                     finishFail("SHA256 校验不匹配，已中止安装")
                     return
                 }
@@ -307,7 +392,7 @@ extension AppDelegate {
 
                     self.ensureHotNodeModulesSymlink(at: stagingDir)
                     let metaObj: [String: Any] = [
-                        "version": version,
+                        "version": version.isEmpty ? self.appShortVersion() : version,
                         "build": build,
                         "sha256": actualSha,
                         "applied_at": ISO8601DateFormatter().string(from: Date()),
@@ -329,17 +414,17 @@ extension AppDelegate {
                     return
                 }
 
+                hotSession.finishTasksAndInvalidate()
                 DispatchQueue.main.async {
                     self.hotUpdateInProgress = false
-                    // Reply first so the frosted "将在 3 秒后重启…" countdown pill displays cleanly before reloading.
-                    self.notifyShellUpdateProgress(stage: "relaunching", message: "将在 3 秒后重启…", countdownSeconds: 3)
+                    self.notifyShellUpdateProgress(stage: "relaunching", message: "热更新已就绪 · 3 秒后自动刷新…", countdownSeconds: 3, mode: "hot")
                     reply([
                         "ok": true,
                         "applied": true,
                         "countdown_seconds": 3,
                         "version": version,
                         "build": build,
-                        "message": "热更新已完成（v\(version)），将在 3 秒后重启…",
+                        "message": "热更新已就绪，将在 3 秒后自动刷新…",
                     ])
                     DispatchQueue.main.asyncAfter(deadline: .now() + 3.2) { [weak self] in
                         guard let self, !self.isTerminatingApp else { return }
@@ -350,16 +435,18 @@ extension AppDelegate {
                     }
                 }
             }
-            progressObs = task.progress.observe(\.fractionCompleted, options: [.new]) { [weak self] progress, _ in
-                let pct = max(0, min(100, Int((progress.fractionCompleted * 100.0).rounded())))
-                if pct != lastReportedPct {
-                    lastReportedPct = pct
-                    self?.notifyShellUpdateProgress(stage: "downloading", message: "正在下载… \(pct)%", percent: pct)
+            if !silent {
+                progressObs = task.progress.observe(\.fractionCompleted, options: [.new]) { [weak self] progress, _ in
+                    let pct = max(0, min(100, Int((progress.fractionCompleted * 100.0).rounded())))
+                    if pct != lastReportedPct {
+                        lastReportedPct = pct
+                        self?.notifyShellUpdateProgress(stage: "downloading", message: "正在下载热更新 \(pct)%", percent: pct, mode: "hot")
+                    }
                 }
             }
             task.resume()
         }
-        startDownload(attempt: 0)
+        startDownload(idx: 0)
     }
 
     func appShortVersion() -> String {
@@ -433,14 +520,16 @@ extension AppDelegate {
     }
 
     @objc func checkForUpdatesAction() {
-        #if SPARKLE_ENABLED
-        if let controller = sparkleUpdaterController {
-            NSApp.activate(ignoringOtherApps: true)
-            controller.checkForUpdates(nil)
-            return
+        // Unified in-app update experience: show the HUD panel and run the in-app Liquid Glass checker (no NSAlert).
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.showPanel()
+            if self.webView != nil {
+                self.webView.evaluateJavaScript("window.__triggerUnifiedUpdateCheck && window.__triggerUnifiedUpdateCheck();", completionHandler: nil)
+            } else {
+                self.performFallbackUpdateCheck(interactive: true, reqId: "")
+            }
         }
-        #endif
-        performFallbackUpdateCheck(interactive: true, reqId: "")
     }
 
     func performFallbackUpdateCheck(interactive: Bool, reqId: String) {
@@ -612,10 +701,25 @@ extension AppDelegate {
         }
     }
 
-    private func notifyShellUpdateProgress(stage: String, message: String, percent: Int? = nil, countdownSeconds: Int? = nil) {
+    private func notifyShellUpdateProgress(
+        stage: String,
+        message: String,
+        percent: Int? = nil,
+        countdownSeconds: Int? = nil,
+        mode: String? = nil,
+        speedText: String? = nil,
+        receivedBytes: Int64? = nil,
+        totalBytes: Int64? = nil,
+        downloadUrl: String? = nil
+    ) {
         var payload: [String: Any] = ["stage": stage, "message": message]
         if let percent { payload["percent"] = percent }
         if let countdownSeconds { payload["countdown_seconds"] = countdownSeconds }
+        if let mode { payload["mode"] = mode }
+        if let speedText, !speedText.isEmpty { payload["speed_text"] = speedText }
+        if let receivedBytes, receivedBytes > 0 { payload["received_bytes"] = receivedBytes }
+        if let totalBytes, totalBytes > 0 { payload["total_bytes"] = totalBytes }
+        if let downloadUrl, !downloadUrl.isEmpty { payload["download_url"] = downloadUrl }
         DispatchQueue.main.async { [weak self] in
             guard let self,
                   let data = try? JSONSerialization.data(withJSONObject: payload),
@@ -636,30 +740,37 @@ extension AppDelegate {
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    private func resolveShellUpdateCandidateURLs(downloadUrlString: String, version: String) -> [URL] {
+    /// Resolve official GitHub DMG download candidates.
+    /// Prefer the ~4-5 MB universal-lite DMG whenever the current app is already lite or a usable system Node.js >= 22.5 exists;
+    /// otherwise prefer the per-arch standalone DMG. Fall back to the alternate asset only if the preferred asset returns 404.
+    private func resolveShellUpdateCandidateURLs(downloadUrlString: String, version: String, canUseLite: Bool) -> [URL] {
         let cleanVer = version.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "^v", with: "", options: .regularExpression)
-        let isStandalone = FileManager.default.isExecutableFile(atPath: embeddedNodeURL().path)
         #if arch(arm64)
         let hostArch = "arm64"
         #else
         let hostArch = "x86_64"
         #endif
-        let preferredName = cleanVer.isEmpty ? "" : (
-            isStandalone
-                ? "Gemini-Cooperation-\(cleanVer)-\(hostArch)-standalone.dmg"
-                : "Gemini-Cooperation-\(cleanVer)-universal-lite.dmg"
-        )
+        let liteName = cleanVer.isEmpty ? "" : "Gemini-Cooperation-\(cleanVer)-universal-lite.dmg"
+        let standaloneName = cleanVer.isEmpty ? "" : "Gemini-Cooperation-\(cleanVer)-\(hostArch)-standalone.dmg"
+        let preferredName = canUseLite ? liteName : standaloneName
+        let fallbackName = canUseLite ? standaloneName : liteName
 
-        var candidates: [URL] = []
+        var urls: [URL] = []
         let addUnique: (URL?) -> Void = { u in
             guard let u, u.scheme == "https" else { return }
-            if !candidates.contains(u) { candidates.append(u) }
+            if !urls.contains(u) { urls.append(u) }
         }
 
         if let rawUrl = URL(string: downloadUrlString), rawUrl.scheme == "https" {
             if !preferredName.isEmpty && rawUrl.path.contains("/releases/download/") {
                 addUnique(rawUrl.deletingLastPathComponent().appendingPathComponent(preferredName))
+            }
+            if !canUseLite && rawUrl.pathExtension.lowercased() == "dmg" {
+                addUnique(rawUrl)
+            }
+            if !fallbackName.isEmpty && rawUrl.path.contains("/releases/download/") {
+                addUnique(rawUrl.deletingLastPathComponent().appendingPathComponent(fallbackName))
             }
             if rawUrl.pathExtension.lowercased() == "dmg" {
                 addUnique(rawUrl)
@@ -667,32 +778,31 @@ extension AppDelegate {
         }
         if !preferredName.isEmpty {
             addUnique(URL(string: "https://github.com/rycan-top/gemini-cooperation/releases/download/v\(cleanVer)/\(preferredName)"))
-            // Fallback to standalone arm64/x86_64 if lite isn't published for a release
-            if !isStandalone {
-                addUnique(URL(string: "https://github.com/rycan-top/gemini-cooperation/releases/download/v\(cleanVer)/Gemini-Cooperation-\(cleanVer)-\(hostArch)-standalone.dmg"))
-            }
         }
-        return candidates
+        if !fallbackName.isEmpty {
+            addUnique(URL(string: "https://github.com/rycan-top/gemini-cooperation/releases/download/v\(cleanVer)/\(fallbackName)"))
+        }
+        return urls
     }
 
-    /// Download the matching macOS .dmg directly inside the app, verify SHA256 & codesign,
-    /// atomically replace the running .app bundle in place, and relaunch automatically.
-    func performShellAppUpdate(reqId: String, downloadUrlString: String, version: String) {
+    /// Download the matching macOS .dmg directly from GitHub via URLSessionDownloadDelegate
+    /// (prefer universal-lite when system Node >= 22.5 is available, true byte progress + real-time speed),
+    /// verify official SHA256 & codesign, atomically replace the running .app in place, and relaunch.
+    func performShellAppUpdate(reqId: String, downloadUrlString: String, version: String, expectedSizeBytes: Int64 = 0) {
+        let cleanVer = version.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "^v", with: "", options: .regularExpression)
+        let defaultBrowserURL = cleanVer.isEmpty
+            ? "https://github.com/rycan-top/gemini-cooperation/releases/latest"
+            : "https://github.com/rycan-top/gemini-cooperation/releases/tag/v\(cleanVer)"
+
         let reply: ([String: Any]) -> Void = { [weak self] payload in
             guard let self else { return }
             if !reqId.isEmpty {
                 self.sendNativeBridgeResult(callbackName: "__onNativeShellUpdateResult", reqId: reqId, payload: payload)
             } else if let ok = payload["ok"] as? Bool, !ok {
                 let errMsg = (payload["error"] as? String) ?? "更新失败"
-                self.showNativeUpdateAlert(
-                    reqId: "",
-                    title: "应用更新失败",
-                    message: errMsg,
-                    primaryButton: "好",
-                    secondaryButton: "",
-                    actionUrl: "",
-                    style: "warning"
-                )
+                let dlUrl = (payload["download_url"] as? String) ?? defaultBrowserURL
+                self.notifyShellUpdateProgress(stage: "error", message: errMsg, mode: "shell", downloadUrl: dlUrl)
             }
         }
 
@@ -703,359 +813,367 @@ extension AppDelegate {
 
         let currentAppURL = Bundle.main.bundleURL.standardizedFileURL
         guard currentAppURL.pathExtension.lowercased() == "app" else {
-            reply(["ok": false, "error": "当前不是打包版 .app 运行环境，无法直接替换安装"])
+            reply(["ok": false, "error": "当前不是打包版 .app 运行环境，无法直接替换安装", "download_url": defaultBrowserURL])
             return
         }
         let parentDir = currentAppURL.deletingLastPathComponent()
         guard FileManager.default.isWritableFile(atPath: parentDir.path) else {
-            reply(["ok": false, "error": "应用所在目录无写入权限（\(parentDir.path)），请将应用拖入 /Applications 后重试"])
-            return
-        }
-
-        let candidates = resolveShellUpdateCandidateURLs(downloadUrlString: downloadUrlString, version: version)
-        guard !candidates.isEmpty else {
-            reply(["ok": false, "error": "未找到可用的安装包下载地址"])
+            reply(["ok": false, "error": "应用所在目录无写入权限（\(parentDir.path)），请将应用拖入 /Applications 后重试", "download_url": defaultBrowserURL])
             return
         }
 
         shellUpdateInProgress = true
-        let cleanVer = version.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "^v", with: "", options: .regularExpression)
-        notifyShellUpdateProgress(stage: "downloading", message: "正在下载… 0%", percent: 0)
+        notifyShellUpdateProgress(stage: "downloading", message: "正在连接下载源…", percent: 0, mode: "shell")
 
-        let sessionCfg = URLSessionConfiguration.ephemeral
-        sessionCfg.timeoutIntervalForRequest = 60.0
-        sessionCfg.timeoutIntervalForResource = 300.0
-        sessionCfg.waitsForConnectivity = false
-        let dlSession = URLSession(configuration: sessionCfg)
+        // Detect system Node.js >= 22.5 off the main thread so lite-vs-standalone selection never blocks UI.
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            let isStandalone = FileManager.default.isExecutableFile(atPath: self.embeddedNodeURL().path)
+            let canUseLite = !isStandalone || (self.resolveSystemNodeBinaryURL() != nil)
+            let candidates = self.resolveShellUpdateCandidateURLs(
+                downloadUrlString: downloadUrlString,
+                version: cleanVer,
+                canUseLite: canUseLite
+            )
+            let browserFallbackURL = candidates.first?.absoluteString ?? defaultBrowserURL
 
-        let finishFail: (String) -> Void = { [weak self] msg in
-            dlSession.finishTasksAndInvalidate()
-            DispatchQueue.main.async {
-                self?.shellUpdateInProgress = false
-                self?.notifyShellUpdateProgress(stage: "error", message: msg)
-                reply(["ok": false, "error": msg])
-            }
-        }
-
-        func fetchExpectedSha256(for dmgURL: URL, completion: @escaping (String?) -> Void) {
-            let sumsURL = dmgURL.deletingLastPathComponent().appendingPathComponent("SHA256SUMS.txt")
-            var req = URLRequest(url: sumsURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 10.0)
-            req.setValue("Gemini-Cooperation-Updater", forHTTPHeaderField: "User-Agent")
-            dlSession.dataTask(with: req) { data, resp, _ in
-                guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
-                      let data, let text = String(data: data, encoding: .utf8) else {
-                    completion(nil)
-                    return
+            guard !candidates.isEmpty else {
+                DispatchQueue.main.async {
+                    self.shellUpdateInProgress = false
+                    let msg = "未找到可用的安装包下载地址"
+                    self.notifyShellUpdateProgress(stage: "error", message: msg, mode: "shell", downloadUrl: browserFallbackURL)
+                    reply(["ok": false, "error": msg, "download_url": browserFallbackURL])
                 }
-                let targetName = dmgURL.lastPathComponent
-                for rawLine in text.split(separator: "\n") {
-                    let parts = rawLine.split(whereSeparator: { $0 == " " || $0 == "\t" })
-                    if parts.count >= 2 {
-                        let hash = String(parts[0]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                        let file = String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "^\\*", with: "", options: .regularExpression)
-                        if file == targetName && hash.count == 64 {
-                            completion(hash)
+                return
+            }
+
+            let metaCfg = URLSessionConfiguration.ephemeral
+            metaCfg.timeoutIntervalForRequest = 12.0
+            metaCfg.timeoutIntervalForResource = 15.0
+            metaCfg.waitsForConnectivity = false
+            let metaSession = URLSession(configuration: metaCfg)
+
+            let finishFail: (String, String?) -> Void = { [weak self] msg, fallbackUrl in
+                metaSession.finishTasksAndInvalidate()
+                let effectiveBrowserUrl = (fallbackUrl?.isEmpty == false ? fallbackUrl : nil) ?? browserFallbackURL
+                DispatchQueue.main.async {
+                    self?.shellUpdateInProgress = false
+                    self?.notifyShellUpdateProgress(stage: "error", message: msg, mode: "shell", downloadUrl: effectiveBrowserUrl)
+                    reply(["ok": false, "error": msg, "download_url": effectiveBrowserUrl])
+                }
+            }
+
+            func fetchExpectedSha256(for canonicalDmgURL: URL, completion: @escaping (String?) -> Void) {
+                let sumsURL = canonicalDmgURL.deletingLastPathComponent().appendingPathComponent("SHA256SUMS.txt")
+                var req = URLRequest(url: sumsURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 10.0)
+                req.setValue("Gemini-Cooperation-Updater", forHTTPHeaderField: "User-Agent")
+                metaSession.dataTask(with: req) { data, resp, _ in
+                    guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
+                          let data, let text = String(data: data, encoding: .utf8) else {
+                        completion(nil)
+                        return
+                    }
+                    let targetName = canonicalDmgURL.lastPathComponent
+                    for rawLine in text.split(separator: "\n") {
+                        let parts = rawLine.split(whereSeparator: { $0 == " " || $0 == "\t" })
+                        if parts.count >= 2 {
+                            let hash = String(parts[0]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                            let file = String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "^\\*", with: "", options: .regularExpression)
+                            if file == targetName && hash.count == 64 {
+                                completion(hash)
+                                return
+                            }
+                        }
+                    }
+                    completion(nil)
+                }.resume()
+            }
+
+            func installDownloadedDMG(localDmgURL: URL, sourceURL: URL, expectedSha: String?) {
+                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                    guard let self else {
+                        try? FileManager.default.removeItem(at: localDmgURL)
+                        return
+                    }
+                    let fm = FileManager.default
+                    let workDir = fm.temporaryDirectory.appendingPathComponent("gc-shell-update-\(UUID().uuidString)", isDirectory: true)
+                    let mntDir = workDir.appendingPathComponent("mnt", isDirectory: true)
+                    var mounted = false
+                    defer {
+                        if mounted {
+                            let detach = Process()
+                            detach.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+                            detach.arguments = ["detach", mntDir.path, "-force"]
+                            detach.standardOutput = FileHandle.nullDevice
+                            detach.standardError = FileHandle.nullDevice
+                            try? detach.run()
+                            detach.waitUntilExit()
+                        }
+                        try? fm.removeItem(at: localDmgURL)
+                        try? fm.removeItem(at: workDir)
+                    }
+
+                    self.notifyShellUpdateProgress(stage: "installing", message: "正在校验安装包与签名…", mode: "shell")
+                    if let expectedSha, !expectedSha.isEmpty {
+                        guard let actualSha = self.sha256OfFile(at: localDmgURL), actualSha == expectedSha else {
+                            finishFail("安装包 SHA256 校验不匹配，已中止安装", sourceURL.absoluteString)
                             return
                         }
                     }
-                }
-                completion(nil)
-            }.resume()
-        }
 
-        func installDownloadedDMG(localDmgURL: URL, sourceURL: URL, expectedSha: String?) {
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                guard let self else {
-                    try? FileManager.default.removeItem(at: localDmgURL)
-                    return
-                }
-                let fm = FileManager.default
-                let workDir = fm.temporaryDirectory.appendingPathComponent("gc-shell-update-\(UUID().uuidString)", isDirectory: true)
-                let mntDir = workDir.appendingPathComponent("mnt", isDirectory: true)
-                var mounted = false
-                defer {
-                    if mounted {
-                        let detach = Process()
-                        detach.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
-                        detach.arguments = ["detach", mntDir.path, "-force"]
-                        detach.standardOutput = FileHandle.nullDevice
-                        detach.standardError = FileHandle.nullDevice
-                        try? detach.run()
-                        detach.waitUntilExit()
-                    }
-                    try? fm.removeItem(at: localDmgURL)
-                    try? fm.removeItem(at: workDir)
-                }
-
-                self.notifyShellUpdateProgress(stage: "installing", message: "正在安装…")
-                if let expectedSha, !expectedSha.isEmpty {
-                    guard let actualSha = self.sha256OfFile(at: localDmgURL), actualSha == expectedSha else {
-                        finishFail("安装包 SHA256 校验不匹配，已中止安装")
-                        return
-                    }
-                }
-
-                do {
-                    try fm.createDirectory(at: mntDir, withIntermediateDirectories: true)
-                } catch {
-                    finishFail("创建临时挂载目录失败：\(error.localizedDescription)")
-                    return
-                }
-
-                let attach = Process()
-                attach.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
-                attach.arguments = ["attach", localDmgURL.path, "-nobrowse", "-readonly", "-mountpoint", mntDir.path]
-                attach.standardOutput = FileHandle.nullDevice
-                attach.standardError = FileHandle.nullDevice
-                do {
-                    try attach.run()
-                    attach.waitUntilExit()
-                } catch {
-                    finishFail("挂载安装包失败：\(error.localizedDescription)")
-                    return
-                }
-                guard attach.terminationStatus == 0 else {
-                    finishFail("挂载安装包失败 (hdiutil exit \(attach.terminationStatus))")
-                    return
-                }
-                mounted = true
-
-                // Locate Gemini Cooperation.app inside mounted DMG
-                let preferredApp = mntDir.appendingPathComponent("Gemini Cooperation.app")
-                let srcAppURL: URL
-                if fm.fileExists(atPath: preferredApp.path) {
-                    srcAppURL = preferredApp
-                } else if let found = (try? fm.contentsOfDirectory(at: mntDir, includingPropertiesForKeys: nil))?.first(where: { $0.pathExtension.lowercased() == "app" }) {
-                    srcAppURL = found
-                } else {
-                    finishFail("安装包内未找到 Gemini Cooperation.app")
-                    return
-                }
-
-                // Verify bundle identifier matches
-                let expectedBundleId = Bundle.main.bundleIdentifier ?? "local.macmcp.gemini-cooperation-menubar"
-                let srcPlistURL = srcAppURL.appendingPathComponent("Contents/Info.plist")
-                if let plistData = try? Data(contentsOf: srcPlistURL),
-                   let plist = try? PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any],
-                   let srcBid = plist["CFBundleIdentifier"] as? String,
-                   srcBid != expectedBundleId {
-                    finishFail("安装包身份不匹配（\(srcBid)），已中止替换")
-                    return
-                }
-
-                // Verify code signature integrity
-                let verify = Process()
-                verify.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-                verify.arguments = ["--verify", "--deep", "--strict", srcAppURL.path]
-                verify.standardOutput = FileHandle.nullDevice
-                verify.standardError = FileHandle.nullDevice
-                do {
-                    try verify.run()
-                    verify.waitUntilExit()
-                } catch {
-                    finishFail("校验安装包签名失败：\(error.localizedDescription)")
-                    return
-                }
-                guard verify.terminationStatus == 0 else {
-                    finishFail("安装包签名校验未通过，已中止替换")
-                    return
-                }
-
-                self.notifyShellUpdateProgress(stage: "installing", message: "正在安装…")
-                let stagingURL = parentDir.appendingPathComponent(".\(currentAppURL.lastPathComponent).updating")
-                let backupURL = parentDir.appendingPathComponent(".\(currentAppURL.lastPathComponent).bak")
-                try? fm.removeItem(at: stagingURL)
-
-                let ditto = Process()
-                ditto.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-                ditto.arguments = [srcAppURL.path, stagingURL.path]
-                ditto.standardOutput = FileHandle.nullDevice
-                ditto.standardError = FileHandle.nullDevice
-                do {
-                    try ditto.run()
-                    ditto.waitUntilExit()
-                } catch {
-                    try? fm.removeItem(at: stagingURL)
-                    finishFail("复制新版应用失败：\(error.localizedDescription)")
-                    return
-                }
-                guard ditto.terminationStatus == 0 else {
-                    try? fm.removeItem(at: stagingURL)
-                    finishFail("复制新版应用失败 (ditto exit \(ditto.terminationStatus))")
-                    return
-                }
-
-                // Clear quarantine attribute on staged app before swap
-                let xattrProc = Process()
-                xattrProc.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
-                xattrProc.arguments = ["-dr", "com.apple.quarantine", stagingURL.path]
-                xattrProc.standardOutput = FileHandle.nullDevice
-                xattrProc.standardError = FileHandle.nullDevice
-                try? xattrProc.run()
-                xattrProc.waitUntilExit()
-
-                // Write detached swap-and-relaunch script outside workDir so it survives defer cleanup
-                let scriptURL = fm.temporaryDirectory.appendingPathComponent("gc-apply-shell-update-\(UUID().uuidString).sh")
-                let scriptContent = """
-                #!/bin/sh
-                PID="$1"
-                TARGET="$2"
-                STAGING="$3"
-                BAK="$4"
-                SELF="$5"
-                i=0
-                while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 150 ]; do
-                  sleep 0.1
-                  i=$((i + 1))
-                done
-                rm -rf "$BAK"
-                if [ -e "$TARGET" ]; then
-                  mv "$TARGET" "$BAK" || exit 1
-                fi
-                if mv "$STAGING" "$TARGET"; then
-                  rm -rf "$BAK"
-                  /usr/bin/xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null || true
-                  /usr/bin/open -n "$TARGET"
-                else
-                  [ -e "$BAK" ] && mv "$BAK" "$TARGET"
-                  exit 1
-                fi
-                rm -f "$SELF"
-                """
-                do {
-                    try scriptContent.write(to: scriptURL, atomically: true, encoding: .utf8)
-                    try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
-                } catch {
-                    try? fm.removeItem(at: stagingURL)
-                    finishFail("生成替换脚本失败：\(error.localizedDescription)")
-                    return
-                }
-
-                dlSession.finishTasksAndInvalidate()
-                DispatchQueue.main.async {
-                    self.shellUpdateInProgress = false
-                    self.notifyShellUpdateProgress(stage: "relaunching", message: "将在 3 秒后重启…", countdownSeconds: 3)
-                    reply([
-                        "ok": true,
-                        "relaunching": true,
-                        "countdown_seconds": 3,
-                        "version": cleanVer,
-                        "source": sourceURL.lastPathComponent,
-                        "message": "新版安装包已就绪，将在 3 秒后重启…",
-                    ])
-                    let swapProc = Process()
-                    swapProc.executableURL = URL(fileURLWithPath: "/bin/sh")
-                    swapProc.arguments = [
-                        scriptURL.path,
-                        String(ProcessInfo.processInfo.processIdentifier),
-                        currentAppURL.path,
-                        stagingURL.path,
-                        backupURL.path,
-                        scriptURL.path,
-                    ]
-                    swapProc.standardInput = FileHandle.nullDevice
-                    swapProc.standardOutput = FileHandle.nullDevice
-                    swapProc.standardError = FileHandle.nullDevice
                     do {
-                        try swapProc.run()
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 3.2) {
-                            NSApp.terminate(nil)
-                        }
+                        try fm.createDirectory(at: mntDir, withIntermediateDirectories: true)
                     } catch {
-                        try? fm.removeItem(at: scriptURL)
+                        finishFail("创建临时挂载目录失败：\(error.localizedDescription)", sourceURL.absoluteString)
+                        return
+                    }
+
+                    let attach = Process()
+                    attach.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+                    attach.arguments = ["attach", localDmgURL.path, "-nobrowse", "-readonly", "-mountpoint", mntDir.path]
+                    attach.standardOutput = FileHandle.nullDevice
+                    attach.standardError = FileHandle.nullDevice
+                    do {
+                        try attach.run()
+                        attach.waitUntilExit()
+                    } catch {
+                        finishFail("挂载安装包失败：\(error.localizedDescription)", sourceURL.absoluteString)
+                        return
+                    }
+                    guard attach.terminationStatus == 0 else {
+                        finishFail("挂载安装包失败 (hdiutil exit \(attach.terminationStatus))", sourceURL.absoluteString)
+                        return
+                    }
+                    mounted = true
+
+                    // Locate Gemini Cooperation.app inside mounted DMG
+                    let preferredApp = mntDir.appendingPathComponent("Gemini Cooperation.app")
+                    let srcAppURL: URL
+                    if fm.fileExists(atPath: preferredApp.path) {
+                        srcAppURL = preferredApp
+                    } else if let found = (try? fm.contentsOfDirectory(at: mntDir, includingPropertiesForKeys: nil))?.first(where: { $0.pathExtension.lowercased() == "app" }) {
+                        srcAppURL = found
+                    } else {
+                        finishFail("安装包内未找到 Gemini Cooperation.app", sourceURL.absoluteString)
+                        return
+                    }
+
+                    // Verify bundle identifier matches
+                    let expectedBundleId = Bundle.main.bundleIdentifier ?? "local.macmcp.gemini-cooperation-menubar"
+                    let srcPlistURL = srcAppURL.appendingPathComponent("Contents/Info.plist")
+                    if let plistData = try? Data(contentsOf: srcPlistURL),
+                       let plist = try? PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any],
+                       let srcBid = plist["CFBundleIdentifier"] as? String,
+                       srcBid != expectedBundleId {
+                        finishFail("安装包身份不匹配（\(srcBid)），已中止替换", sourceURL.absoluteString)
+                        return
+                    }
+
+                    // Verify code signature integrity
+                    let verify = Process()
+                    verify.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+                    verify.arguments = ["--verify", "--deep", "--strict", srcAppURL.path]
+                    verify.standardOutput = FileHandle.nullDevice
+                    verify.standardError = FileHandle.nullDevice
+                    do {
+                        try verify.run()
+                        verify.waitUntilExit()
+                    } catch {
+                        finishFail("校验安装包签名失败：\(error.localizedDescription)", sourceURL.absoluteString)
+                        return
+                    }
+                    guard verify.terminationStatus == 0 else {
+                        finishFail("安装包签名校验未通过，已中止替换", sourceURL.absoluteString)
+                        return
+                    }
+
+                    self.notifyShellUpdateProgress(stage: "installing", message: "正在原地替换应用…", mode: "shell")
+                    let stagingURL = parentDir.appendingPathComponent(".\(currentAppURL.lastPathComponent).updating")
+                    let backupURL = parentDir.appendingPathComponent(".\(currentAppURL.lastPathComponent).bak")
+                    try? fm.removeItem(at: stagingURL)
+
+                    let ditto = Process()
+                    ditto.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+                    ditto.arguments = [srcAppURL.path, stagingURL.path]
+                    ditto.standardOutput = FileHandle.nullDevice
+                    ditto.standardError = FileHandle.nullDevice
+                    do {
+                        try ditto.run()
+                        ditto.waitUntilExit()
+                    } catch {
                         try? fm.removeItem(at: stagingURL)
-                        self.showNativeUpdateAlert(
-                            reqId: "",
-                            title: "启动替换失败",
-                            message: error.localizedDescription,
-                            primaryButton: "好",
-                            secondaryButton: "",
-                            actionUrl: "",
-                            style: "warning"
+                        finishFail("复制新版应用失败：\(error.localizedDescription)", sourceURL.absoluteString)
+                        return
+                    }
+                    guard ditto.terminationStatus == 0 else {
+                        try? fm.removeItem(at: stagingURL)
+                        finishFail("复制新版应用失败 (ditto exit \(ditto.terminationStatus))", sourceURL.absoluteString)
+                        return
+                    }
+
+                    // Clear quarantine attribute on staged app before swap
+                    let xattrProc = Process()
+                    xattrProc.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
+                    xattrProc.arguments = ["-dr", "com.apple.quarantine", stagingURL.path]
+                    xattrProc.standardOutput = FileHandle.nullDevice
+                    xattrProc.standardError = FileHandle.nullDevice
+                    try? xattrProc.run()
+                    xattrProc.waitUntilExit()
+
+                    // Write detached swap-and-relaunch script outside workDir so it survives defer cleanup
+                    let scriptURL = fm.temporaryDirectory.appendingPathComponent("gc-apply-shell-update-\(UUID().uuidString).sh")
+                    let scriptContent = """
+                    #!/bin/sh
+                    PID="$1"
+                    TARGET="$2"
+                    STAGING="$3"
+                    BAK="$4"
+                    SELF="$5"
+                    i=0
+                    while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 150 ]; do
+                      sleep 0.1
+                      i=$((i + 1))
+                    done
+                    rm -rf "$BAK"
+                    if [ -e "$TARGET" ]; then
+                      mv "$TARGET" "$BAK" || exit 1
+                    fi
+                    if mv "$STAGING" "$TARGET"; then
+                      rm -rf "$BAK"
+                      /usr/bin/xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null || true
+                      /usr/bin/open -n "$TARGET"
+                    else
+                      [ -e "$BAK" ] && mv "$BAK" "$TARGET"
+                      exit 1
+                    fi
+                    rm -f "$SELF"
+                    """
+                    do {
+                        try scriptContent.write(to: scriptURL, atomically: true, encoding: .utf8)
+                        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
+                    } catch {
+                        try? fm.removeItem(at: stagingURL)
+                        finishFail("生成替换脚本失败：\(error.localizedDescription)", sourceURL.absoluteString)
+                        return
+                    }
+
+                    metaSession.finishTasksAndInvalidate()
+                    DispatchQueue.main.async {
+                        self.shellUpdateInProgress = false
+                        self.notifyShellUpdateProgress(stage: "relaunching", message: "将在 3 秒后自动重启…", countdownSeconds: 3, mode: "shell")
+                        reply([
+                            "ok": true,
+                            "relaunching": true,
+                            "countdown_seconds": 3,
+                            "version": cleanVer,
+                            "source": sourceURL.lastPathComponent,
+                            "message": "新版安装包已就绪，将在 3 秒后自动重启…",
+                        ])
+                        let swapProc = Process()
+                        swapProc.executableURL = URL(fileURLWithPath: "/bin/sh")
+                        swapProc.arguments = [
+                            scriptURL.path,
+                            String(ProcessInfo.processInfo.processIdentifier),
+                            currentAppURL.path,
+                            stagingURL.path,
+                            backupURL.path,
+                            scriptURL.path,
+                        ]
+                        swapProc.standardInput = FileHandle.nullDevice
+                        swapProc.standardOutput = FileHandle.nullDevice
+                        swapProc.standardError = FileHandle.nullDevice
+                        do {
+                            try swapProc.run()
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 3.2) {
+                                NSApp.terminate(nil)
+                            }
+                        } catch {
+                            try? fm.removeItem(at: scriptURL)
+                            try? fm.removeItem(at: stagingURL)
+                            self.notifyShellUpdateProgress(stage: "error", message: "启动替换失败：\(error.localizedDescription)", mode: "shell", downloadUrl: sourceURL.absoluteString)
+                        }
+                    }
+                }
+            }
+
+            func tryCandidate(index: Int) {
+                guard index < candidates.count else {
+                    finishFail("未找到对应版本的安装包，请前往浏览器下载", browserFallbackURL)
+                    return
+                }
+                let targetURL = candidates[index]
+                let fallbackSize: Int64 = (targetURL.absoluteString == downloadUrlString) ? expectedSizeBytes : 0
+
+                let dlCfg = URLSessionConfiguration.ephemeral
+                dlCfg.timeoutIntervalForRequest = 25.0
+                dlCfg.timeoutIntervalForResource = 180.0
+                dlCfg.waitsForConnectivity = false
+
+                var attemptSession: URLSession?
+                let delegate = ShellUpdateDownloadDelegate(
+                    expectedFallbackBytes: fallbackSize,
+                    onProgress: { [weak self] pct, received, total, speedText in
+                        let label = pct != nil ? "正在下载 \(pct!)%" : "正在下载…"
+                        self?.notifyShellUpdateProgress(
+                            stage: "downloading",
+                            message: label,
+                            percent: pct,
+                            mode: "shell",
+                            speedText: speedText,
+                            receivedBytes: received,
+                            totalBytes: total
                         )
-                    }
-                }
-            }
-        }
-
-        func tryCandidate(index: Int, attempt: Int) {
-            guard index < candidates.count else {
-                finishFail("下载安装包失败：所有候选地址均不可用")
-                return
-            }
-            let targetURL = candidates[index]
-            var req = URLRequest(url: targetURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 60.0)
-            req.setValue("Gemini-Cooperation-Updater", forHTTPHeaderField: "User-Agent")
-            var progressObs: NSKeyValueObservation?
-            var lastReportedPct = -1
-            let task = dlSession.downloadTask(with: req) { [weak self] tempFileURL, response, error in
-                progressObs?.invalidate()
-                progressObs = nil
-                guard self != nil else {
-                    dlSession.finishTasksAndInvalidate()
-                    return
-                }
-                if let error {
-                    if attempt == 0 {
-                        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.8) {
-                            tryCandidate(index: index, attempt: 1)
+                    },
+                    onFinish: { [weak self] tempURL, response, error in
+                        attemptSession?.finishTasksAndInvalidate()
+                        attemptSession = nil
+                        guard self != nil else { return }
+                        if let error {
+                            let nsErr = error as NSError
+                            let hint = nsErr.code == NSURLErrorTimedOut
+                                ? "下载超时，可重试或用浏览器下载"
+                                : "下载失败：\(error.localizedDescription)"
+                            finishFail(hint, targetURL.absoluteString)
+                            return
                         }
-                        return
-                    }
-                    if index + 1 < candidates.count {
-                        tryCandidate(index: index + 1, attempt: 0)
-                        return
-                    }
-                    let nsErr = error as NSError
-                    let hint = nsErr.code == NSURLErrorTimedOut
-                        ? "下载安装包超时（当前网络直连 GitHub 较慢，可切换网络或代理后重试）"
-                        : "下载安装包失败：\(error.localizedDescription)"
-                    finishFail(hint)
-                    return
-                }
-                if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
-                    if http.statusCode == 404 && index + 1 < candidates.count {
-                        tryCandidate(index: index + 1, attempt: 0)
-                        return
-                    }
-                    if attempt == 0 && (http.statusCode >= 500 || http.statusCode == 408 || http.statusCode == 429) {
-                        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.8) {
-                            tryCandidate(index: index, attempt: 1)
+                        if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
+                            if let tempURL { try? FileManager.default.removeItem(at: tempURL) }
+                            // Only fall back to alternate asset naming (e.g. standalone) when preferred asset is missing (404).
+                            if http.statusCode == 404 && index + 1 < candidates.count {
+                                tryCandidate(index: index + 1)
+                                return
+                            }
+                            finishFail("下载返回 HTTP \(http.statusCode)，可改用浏览器下载", targetURL.absoluteString)
+                            return
                         }
-                        return
+                        guard let tempURL else {
+                            finishFail("下载的安装包临时文件为空", targetURL.absoluteString)
+                            return
+                        }
+                        let fm = FileManager.default
+                        let stableDmg = fm.temporaryDirectory.appendingPathComponent("gc-update-\(UUID().uuidString).dmg")
+                        do {
+                            try? fm.removeItem(at: stableDmg)
+                            try fm.moveItem(at: tempURL, to: stableDmg)
+                        } catch {
+                            try? fm.removeItem(at: tempURL)
+                            finishFail("保存安装包临时文件失败：\(error.localizedDescription)", targetURL.absoluteString)
+                            return
+                        }
+                        fetchExpectedSha256(for: targetURL) { expectedSha in
+                            installDownloadedDMG(localDmgURL: stableDmg, sourceURL: targetURL, expectedSha: expectedSha)
+                        }
                     }
-                    finishFail("下载安装包返回 HTTP \(http.statusCode)")
-                    return
-                }
-                guard let tempFileURL else {
-                    finishFail("下载的安装包临时文件为空")
-                    return
-                }
-                // Move URLSession temp file to our own stable path before the callback returns
-                let fm = FileManager.default
-                let stableDmg = fm.temporaryDirectory.appendingPathComponent("gc-update-\(UUID().uuidString).dmg")
-                do {
-                    try? fm.removeItem(at: stableDmg)
-                    try fm.moveItem(at: tempFileURL, to: stableDmg)
-                } catch {
-                    finishFail("保存安装包临时文件失败：\(error.localizedDescription)")
-                    return
-                }
-                fetchExpectedSha256(for: targetURL) { expectedSha in
-                    installDownloadedDMG(localDmgURL: stableDmg, sourceURL: targetURL, expectedSha: expectedSha)
-                }
+                )
+                let session = URLSession(configuration: dlCfg, delegate: delegate, delegateQueue: nil)
+                attemptSession = session
+                var req = URLRequest(url: targetURL, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 25.0)
+                req.setValue("Gemini-Cooperation-Updater", forHTTPHeaderField: "User-Agent")
+                let task = session.downloadTask(with: req)
+                task.resume()
             }
-            progressObs = task.progress.observe(\.fractionCompleted, options: [.new]) { [weak self] progress, _ in
-                let pct = max(0, min(100, Int((progress.fractionCompleted * 100.0).rounded())))
-                if pct != lastReportedPct {
-                    lastReportedPct = pct
-                    self?.notifyShellUpdateProgress(stage: "downloading", message: "正在下载… \(pct)%", percent: pct)
-                }
-            }
-            task.resume()
-        }
 
-        tryCandidate(index: 0, attempt: 0)
+            tryCandidate(index: 0)
+        }
     }
 }

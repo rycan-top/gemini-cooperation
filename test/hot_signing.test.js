@@ -112,7 +112,7 @@ test("hot-update skips older/equal remote build when GCBundledBuild is newer (no
     const updaterSwift = fs.readFileSync(path.join(repoRoot, "apps/gemini-cooperation-menubar/updater_shell.swift"), "utf8");
     assert.ok(engineSwift.includes("GEMINI_COOPERATION_BUNDLED_BUILD"), "engine passes bundled build to Node");
     assert.ok(updaterSwift.includes("build <= bundledBuild"), "shell refuses applying stale hot bundle");
-    assert.ok(updaterSwift.includes("activeResolved.hotVersion"), "shell deduplicates hot update against active hotVersion, not shellVersion");
+    assert.ok(updaterSwift.includes("activeResolved.hotBuild"), "shell deduplicates hot update against active hotBuild (decoupled from semver)");
     assert.ok(updaterSwift.includes("/api/cooperation/updates/hot"), "menu bar fallback update check also queries hot updates");
   } finally {
     server.close();
@@ -148,7 +148,8 @@ test("checkForUpdates distinguishes hot-synced latest vs older shell (no duplica
     GEMINI_COOPERATION_HOT_META_PATH: process.env.GEMINI_COOPERATION_HOT_META_PATH,
   };
   try {
-    // Shell is 1.5.5, hot-update already upgraded running code to 1.5.6
+    // Shell is 1.5.5, hot-update already upgraded running code to 1.5.6:
+    // Shell update MUST still trigger has_update=true so 3 blue dots stay consistent with shell_version.
     process.env.GEMINI_COOPERATION_APP_VERSION = "1.5.6";
     process.env.GEMINI_COOPERATION_SHELL_VERSION = "1.5.5";
     process.env.GEMINI_COOPERATION_HOT_ACTIVE = "1";
@@ -156,13 +157,12 @@ test("checkForUpdates distinguishes hot-synced latest vs older shell (no duplica
     process.env.GEMINI_COOPERATION_HOT_META_PATH = "";
 
     const res = await checkForUpdates({ appcastUrl, currentVersion: "1.5.6" });
-    assert.equal(res.has_update, false);
-    assert.equal(res.hot_already_at_latest, true);
+    assert.equal(res.has_update, true);
     assert.equal(res.shell_behind, true);
-    assert.equal(res.status, "hot_synced_shell_behind");
-    assert.ok(res.message.includes("当前已是最新版本（v1.5.6）"));
+    assert.equal(res.status, "update_available");
+    assert.ok(res.message.includes("发现新版本 v1.5.6"));
 
-    // Both shell and running are 1.5.6 -> clean up_to_date without misleading "热更新已是最新" copy
+    // Both shell and running are 1.5.6 -> clean up_to_date
     process.env.GEMINI_COOPERATION_SHELL_VERSION = "1.5.6";
     process.env.GEMINI_COOPERATION_HOT_ACTIVE = "0";
     const upToDate = await checkForUpdates({ appcastUrl, currentVersion: "1.5.6" });

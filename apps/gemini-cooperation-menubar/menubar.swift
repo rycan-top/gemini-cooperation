@@ -101,97 +101,62 @@ extension AppDelegate {
         launchAtLoginMenuItem = NSMenuItem(title: "开机自动启动", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
         launchAtLoginMenuItem.target = self
         launchAtLoginMenuItem.state = isLaunchAtLoginEnabled() ? .on : .off
+
+        setupStatusPopover()
+    }
+
+    func setupStatusPopover() {
+        let vc = MenubarStatusPopoverViewController(
+            basePortProvider: { [weak self] in
+                Int(self?.cooperationURL.port ?? 3848)
+            },
+            onOpenApp: { [weak self] tab in
+                guard let self else { return }
+                self.statusPopover?.performClose(nil)
+                self.showPanel()
+                if let tab, !tab.isEmpty {
+                    let js = "window.__openCooperationTab && window.__openCooperationTab('\(tab)');"
+                    self.webView?.evaluateJavaScript(js, completionHandler: nil)
+                }
+            },
+            onOpenSettings: { [weak self] in
+                guard let self else { return }
+                self.statusPopover?.performClose(nil)
+                self.openAppSettingsAction()
+            }
+        )
+        let pop = NSPopover()
+        pop.behavior = .transient
+        pop.animates = true
+        pop.contentViewController = vc
+        statusPopoverVC = vc
+        statusPopover = pop
     }
 
     func buildContextMenu() -> NSMenu {
         let menu = NSMenu()
 
-        let statusInfoItem = NSMenuItem(title: "● \(serverStatusText)", action: nil, keyEquivalent: "")
-        statusInfoItem.isEnabled = false
-        menu.addItem(statusInfoItem)
-        menu.addItem(NSMenuItem.separator())
-
-        let toggleItem = NSMenuItem(title: "显示 / 隐藏浮窗 (⌘⇧G)", action: #selector(togglePanel), keyEquivalent: "")
-        toggleItem.target = self
-        menu.addItem(toggleItem)
-
-        let quoteItem = NSMenuItem(title: "引用选中文本追问 (⌘⇧R)", action: #selector(quoteSelectionToCooperation), keyEquivalent: "")
-        quoteItem.target = self
-        menu.addItem(quoteItem)
-
-        let errItem = NSMenuItem(title: "报错一键送修 (⌘⇧E)", action: #selector(captureErrorToCooperation), keyEquivalent: "")
-        errItem.target = self
-        menu.addItem(errItem)
-
-        let shotItem = NSMenuItem(title: "区域截图提问 (⌘⇧S)", action: #selector(captureRegionScreenshotToCooperation), keyEquivalent: "")
-        shotItem.target = self
-        menu.addItem(shotItem)
-
-        menu.addItem(NSMenuItem.separator())
-        menu.addItem(pinMenuItem)
-        menu.addItem(notifyMenuItem)
-        dockMenuItem.state = showDockIcon ? .on : .off
-        menu.addItem(dockMenuItem)
-        launchAtLoginMenuItem.state = isLaunchAtLoginEnabled() ? .on : .off
-        menu.addItem(launchAtLoginMenuItem)
-
-        // Server runtime mode submenu
-        let modeMenuItem = NSMenuItem(title: "协作引擎运行模式", action: nil, keyEquivalent: "")
-        let modeSubmenu = NSMenu()
-        let coopOnlyItem = NSMenuItem(title: "纯协作模式（仅本机 :3848）", action: #selector(selectCooperationOnlyMode), keyEquivalent: "")
-        coopOnlyItem.target = self
-        coopOnlyItem.state = (serverMode == "cooperation") ? .on : .off
-        modeSubmenu.addItem(coopOnlyItem)
-
-        let mcpModeItem = NSMenuItem(title: "完整协作 + Mac MCP（:3847 + :3848）", action: #selector(selectMcpMode), keyEquivalent: "")
-        mcpModeItem.target = self
-        mcpModeItem.state = (serverMode == "mcp") ? .on : .off
-        modeSubmenu.addItem(mcpModeItem)
-
-        if hasEmbeddedServerRuntime() {
-            modeSubmenu.addItem(NSMenuItem.separator())
-            let restartSrvItem = NSMenuItem(title: "重启内置协作引擎", action: #selector(restartEmbeddedServerAction), keyEquivalent: "")
-            restartSrvItem.target = self
-            modeSubmenu.addItem(restartSrvItem)
-        }
-        modeMenuItem.submenu = modeSubmenu
-        menu.addItem(modeMenuItem)
+        let openItem = NSMenuItem(title: "打开 Gemini Cooperation", action: #selector(openMainWindowAction), keyEquivalent: "")
+        openItem.target = self
+        menu.addItem(openItem)
 
         menu.addItem(NSMenuItem.separator())
 
-        let reloadItem = NSMenuItem(title: "刷新页面", action: #selector(reloadWebView), keyEquivalent: "r")
-        reloadItem.target = self
-        menu.addItem(reloadItem)
-
-        let openBrowserItem = NSMenuItem(title: "在默认浏览器打开", action: #selector(openInBrowser), keyEquivalent: "")
-        openBrowserItem.target = self
-        menu.addItem(openBrowserItem)
-
-        let openDataItem = NSMenuItem(title: "打开数据与配置目录 (~/.gemini-cooperation)", action: #selector(openDataDirectory), keyEquivalent: "")
-        openDataItem.target = self
-        menu.addItem(openDataItem)
-
-        let openLogItem = NSMenuItem(title: "查看内置服务日志", action: #selector(openServerLogFile), keyEquivalent: "")
-        openLogItem.target = self
-        menu.addItem(openLogItem)
-
-        let axItem = NSMenuItem(title: "辅助功能权限设置...", action: #selector(openAccessibilitySettings), keyEquivalent: "")
-        axItem.target = self
-        menu.addItem(axItem)
-
-        let onbMenuItem = NSMenuItem(title: "首次启动向导…", action: #selector(openOnboardingWizardAction), keyEquivalent: "")
-        onbMenuItem.target = self
-        menu.addItem(onbMenuItem)
-
-        let checkUpdItem = NSMenuItem(title: "检查更新…", action: #selector(checkForUpdatesAction), keyEquivalent: "")
-        checkUpdItem.target = self
-        menu.addItem(checkUpdItem)
+        let settingsItem = NSMenuItem(title: "设置…", action: #selector(openAppSettingsAction), keyEquivalent: ",")
+        settingsItem.target = self
+        menu.addItem(settingsItem)
 
         menu.addItem(NSMenuItem.separator())
 
-        let aboutMenuItem = NSMenuItem(title: "关于 Gemini Cooperation", action: #selector(showAboutPanel), keyEquivalent: "")
-        aboutMenuItem.target = self
-        menu.addItem(aboutMenuItem)
+        let versionItem = NSMenuItem(title: "版本 \(appShortVersion())", action: nil, keyEquivalent: "")
+        versionItem.isEnabled = false
+        menu.addItem(versionItem)
+
+        let restartItem = NSMenuItem(title: "重启 Gemini Cooperation", action: #selector(relaunchAppAction), keyEquivalent: "")
+        restartItem.target = self
+        menu.addItem(restartItem)
+
+        menu.addItem(NSMenuItem.separator())
 
         let quitItem = NSMenuItem(title: "退出 Gemini Cooperation", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
@@ -265,7 +230,7 @@ extension AppDelegate {
         applyWindowPinBehavior()
 
         let config = WKWebViewConfiguration()
-        config.preferences.setValue(true, forKey: "developerExtrasEnabled")
+        config.preferences.setValue(false, forKey: "developerExtrasEnabled")
         config.userContentController.add(self, name: "pasteToGemini")
         config.userContentController.add(self, name: "checkGeminiBusy")
         config.userContentController.add(self, name: "pickFolder")
@@ -289,6 +254,9 @@ extension AppDelegate {
         config.userContentController.add(self, name: "installAppUpdate")
         config.userContentController.add(self, name: "showNativeUpdateAlert")
         config.userContentController.add(self, name: "openExternalUrl")
+        config.userContentController.add(self, name: "getNativeAppPrefs")
+        config.userContentController.add(self, name: "setNativeAppPref")
+        config.userContentController.add(self, name: "nativeAppAction")
         webView = DragInterceptWebView(frame: panel.contentView!.bounds, configuration: config)
         webView.autoresizingMask = [.width, .height]
         webView.uiDelegate = self
@@ -806,13 +774,71 @@ extension AppDelegate {
         completionHandler()
     }
 
+    @objc func openMainWindowAction() {
+        statusPopover?.performClose(nil)
+        showPanel()
+    }
+
+    @objc func openAppSettingsAction() {
+        statusPopover?.performClose(nil)
+        showPanel()
+        let js = "window.__openCooperationSettings && window.__openCooperationSettings();"
+        webView?.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    @objc func relaunchAppAction() {
+        statusPopover?.performClose(nil)
+        let bundlePath = Bundle.main.bundlePath
+        if bundlePath.hasSuffix(".app") {
+            let task = Process()
+            task.executableURL = URL(fileURLWithPath: "/bin/sh")
+            task.arguments = ["-c", "sleep 0.4 && open -n \"$1\"", "--", bundlePath]
+            try? task.run()
+            NSApp.terminate(nil)
+        } else {
+            restartEmbeddedServerAction()
+        }
+    }
+
+    func collectNativeAppPrefsPayload() -> [String: Any] {
+        return [
+            "ok": true,
+            "isPinnedOnTop": isPinnedOnTop,
+            "showDockIcon": showDockIcon,
+            "launchAtLogin": isLaunchAtLoginEnabled(),
+            "axTrusted": AXIsProcessTrusted(),
+            "appVersion": appShortVersion(),
+            "serverMode": serverMode,
+            "serverStatusText": serverStatusText,
+            "hasEmbeddedServer": hasEmbeddedServerRuntime(),
+        ]
+    }
+
     @objc func statusItemClicked(_ sender: NSStatusBarButton) {
         if let event = NSApp.currentEvent, event.type == .rightMouseUp {
+            statusPopover?.performClose(nil)
             statusItem.menu = buildContextMenu()
             statusItem.button?.performClick(nil)
             statusItem.menu = nil
         } else {
+            toggleStatusPopover(sender)
+        }
+    }
+
+    func toggleStatusPopover(_ sender: NSStatusBarButton) {
+        if statusPopover == nil {
+            setupStatusPopover()
+        }
+        guard let pop = statusPopover else {
             togglePanel()
+            return
+        }
+        if pop.isShown {
+            pop.performClose(sender)
+        } else {
+            statusPopoverVC?.refreshData(forceProbeRemoteHosts: false)
+            pop.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
+            pop.contentViewController?.view.window?.makeKey()
         }
     }
 

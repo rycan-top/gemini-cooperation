@@ -272,6 +272,7 @@ SWIFT_SOURCES=(
   "${APP_SRC_DIR}/main.swift"
   "${APP_SRC_DIR}/updater_shell.swift"
   "${APP_SRC_DIR}/menubar.swift"
+  "${APP_SRC_DIR}/status_popover.swift"
   "${APP_SRC_DIR}/onboarding.swift"
   "${APP_SRC_DIR}/engine_process.swift"
   "${APP_SRC_DIR}/bridge.swift"

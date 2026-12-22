@@ -30,8 +30,8 @@ import { TOOL_PROFILES, TOOL_PROFILE_OPTIONS, resolveToolProfile, writeToolProfi
 
 /**
  * Resolve active tool exposure profile from MAC_MCP_TOOL_PROFILE.
- * Six scenario groups: "coding" (default, 21 tools), "desktop", "terminal",
- * "antigravity", "cooperation", "all" (70 tools). Legacy values map onto these
+ * Six scenario groups: "coding" (default, 15 tools), "desktop", "terminal",
+ * "antigravity", "cooperation", "all" (71 tools). Legacy values map onto these
  * (see tool_profile.js); unset/invalid falls back to "coding".
  */
 export function getToolProfile() {
@@ -81,11 +81,11 @@ export function createMacMcpServer(profileOverride, { onProfileChange } = {}) {
     },
     {
       instructions: [
-        `Efficiency rules for ${serverName} (minimize round-trips & token burn):`,
-        "1. Targeted reads only: for files >300 lines, call `file_outline` or `search_files` first, then `read_file` / `batch_read_files` with tight `start_line`/`end_line` ranges instead of dumping whole files.",
-        "2. Batch edits & pipelines: bundle file edits into a SINGLE `edit_file({ edits: [...] })` or `apply_patch`, or chain search -> edit -> verify in one `run_pipeline` call. Every write auto-snapshots for 1-click rollback.",
-        `3. Scenario tool groups (current: "${profile}"): call \`switch_tool_profile\` autonomously for this session when the task shifts -- "coding" (21 core coding/pipeline), "desktop" (15 macOS GUI/browser), "terminal" (13 terminal/background shell), "antigravity" (14 agy/worktree/handoff), "cooperation" (21 prompts/queue/research), "all" (70 everything). Stay in the narrowest group that fits.`,
-        "4. Context & verification: decide autonomously when to call `get_repo_map`, `read_handoff`, `diagnose_changes`, or pass `verify_cmd` to write/shell tools; never ask the user to fill them manually.",
+        `${serverName} efficiency rules:`,
+        "1. Targeted reads: use file_outline / search_files / find_symbol_refs before reading; pass start_line/end_line (or tail_lines/filter for logs).",
+        "2. Batch writes & pipelines: bundle edits in one edit_file({ edits }) or apply_patch, or chain steps in run_pipeline (use return_output='on_error' on intermediate steps).",
+        `3. Cross-group tools (current group: "${profile}"): prefer find_tools + invoke_tool to call any of the 71 registered tools without switching profiles (preserves Prompt Cache and works over stateless HTTP). Only use switch_tool_profile for sustained multi-turn workflows; avoid "all".`,
+        "4. Autonomous verification: decide get_repo_map, read_handoff, diagnose_changes, or verify_cmd yourself; never ask the user to fill them.",
       ].join("\n"),
       capabilities: {
         tools: {},
@@ -216,38 +216,133 @@ export function createMacMcpServer(profileOverride, { onProfileChange } = {}) {
   registerCooperationTools(server);
   registerResearchBridgeTools(server);
   registerDoctorTools(server);
+  const invokeRegisteredTool = async (toolName, toolArgs, extra) => {
+    const fn = toolHandlers.get(toolName);
+    if (!fn) throw new Error(`Unknown tool: ${toolName}`);
+    const regInfo = server?._registeredTools?.[toolName];
+    let parsedArgs = toolArgs && typeof toolArgs === "object" ? toolArgs : {};
+    const schema = regInfo?.inputSchema;
+    if (schema && typeof schema.safeParse === "function") {
+      const parsed = schema.safeParse(parsedArgs);
+      if (!parsed.success) {
+        const issues = parsed.error.issues
+          .slice(0, 5)
+          .map((i) => `${i.path.join(".") || "args"}: ${i.message}`)
+          .join("; ");
+        return textResult(JSON.stringify({ ok: false, tool: toolName, error: `Invalid args: ${issues}` }), true);
+      }
+      parsedArgs = parsed.data;
+    }
+    return fn(parsedArgs, extra);
+  };
+
   registerPipelineTools(server, {
     isToolEnabled: (toolName) => {
       const handle = toolHandles.get(toolName);
       return Boolean(handle && handle.enabled !== false && toolHandlers.has(toolName));
     },
-    invokeTool: async (toolName, toolArgs, extra) => {
-      const fn = toolHandlers.get(toolName);
-      if (!fn) throw new Error(`Unknown tool: ${toolName}`);
-      return fn(toolArgs, extra);
-    },
+    hasTool: (toolName) => toolHandlers.has(toolName),
+    invokeTool: invokeRegisteredTool,
   });
 
+  const extractToolParams = (schema) => {
+    if (!schema) return [];
+    const shape =
+      (schema.shape && typeof schema.shape === "object" ? schema.shape : null) ||
+      (typeof schema._def?.shape === "function" ? schema._def.shape() : schema._def?.shape) ||
+      (typeof schema === "object" && !schema._def ? schema : null);
+    if (!shape || typeof shape !== "object") return [];
+    return Object.entries(shape).map(([k, v]) => {
+      const optional = Boolean(typeof v?.isOptional === "function" ? v.isOptional() : v?._def?.typeName === "ZodOptional" || v?._def?.typeName === "ZodDefault");
+      return optional ? `${k}?` : k;
+    });
+  };
+
+  const findToolGroups = (toolName) => {
+    const groups = [];
+    for (const [g, set] of Object.entries(PROFILE_TOOL_SETS)) {
+      if (set && set.has(toolName)) groups.push(g);
+    }
+    return groups.length ? groups : ["all"];
+  };
+
+  // Progressive-discovery meta tools (visible in every group): discover and
+  // invoke any of the 71 registered tools on demand without mutating tools/list,
+  // preserving Prompt Cache and working reliably over stateless Streamable HTTP.
+  server.tool(
+    "find_tools",
+    "Discover any registered MCP tool (including tools outside the current group) by keyword or group, then call it directly via invoke_tool without switching profiles.",
+    {
+      query: z.string().optional().describe("Keyword matching tool name or description"),
+      group: z.enum(TOOL_PROFILES).optional().describe("Filter by scenario group"),
+      include_params: z.boolean().optional().default(true).describe("Include parameter names"),
+    },
+    {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    async ({ query, group, include_params = true }) => {
+      const reg = server?._registeredTools || {};
+      const q = String(query || "").trim().toLowerCase();
+      const groupSet = group && group !== "all" ? PROFILE_TOOL_SETS[group] : null;
+      const matches = [];
+      for (const [name, info] of Object.entries(reg)) {
+        if (groupSet && !groupSet.has(name)) continue;
+        const desc = String(info?.description || "").trim().split("\n")[0];
+        const groups = findToolGroups(name);
+        if (q && !name.toLowerCase().includes(q) && !desc.toLowerCase().includes(q) && !groups.some((g) => g.includes(q))) {
+          continue;
+        }
+        const entry = {
+          name,
+          groups,
+          read_only: Boolean(info?.annotations?.readOnlyHint),
+          enabled: info?.enabled !== false,
+          desc: desc.length > 140 ? `${desc.slice(0, 140)}…` : desc,
+        };
+        if (include_params) entry.params = extractToolParams(info?.inputSchema);
+        matches.push(entry);
+      }
+      return textResult(JSON.stringify({ total: matches.length, active_profile: currentProfile, matches }));
+    },
+  );
+
+  server.tool(
+    "invoke_tool",
+    "Invoke ANY registered MCP tool (even outside the current group) with full guardrails, pause gate, PIN approval, and audit logging. Preserves Prompt Cache; use find_tools first to inspect tool names/params.",
+    {
+      tool: z.string().min(1).describe("Registered tool name"),
+      args: z.record(z.string(), z.any()).optional().default({}).describe("Arguments object"),
+    },
+    {
+      // Inner wrapped handler enforces readOnly/pause/PIN/guardrails per target tool.
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+    async ({ tool, args = {} }, extra) => {
+      const target = String(tool || "").trim();
+      if (target === "invoke_tool" || target === "run_pipeline") {
+        return textResult(JSON.stringify({ ok: false, error: `Cannot invoke "${target}" recursively via invoke_tool.` }), true);
+      }
+      if (!toolHandlers.has(target)) {
+        return textResult(JSON.stringify({ ok: false, error: `Unknown tool "${target}". Call find_tools(query) first.` }), true);
+      }
+      return invokeRegisteredTool(target, args, extra);
+    },
+  );
+
   // Meta tool, visible in every group: the model picks its own scenario group
-  // autonomously instead of requiring manual user switching. readOnlyHint keeps
-  // it out of the PIN/pause gate -- widening exposure is safe on its own
-  // because every write/execution tool behind it stays PIN-gated, and the
-  // switch itself is audit-logged via withAudit like any other tool.
+  // autonomously instead of requiring manual user switching.
   server.tool(
     "switch_tool_profile",
-    [
-      "Switch visible MCP tools by scenario group for the current session (do not ask user):",
-      '- "coding" (21 tools, default): lean file/search/edit/shell/git/handoff/run_pipeline loop.',
-      '- "desktop" (15 tools): macOS apps, clipboard, screenshot, AppleScript, browser check.',
-      '- "terminal" (13 tools): iTerm2/Terminal/tmux/WezTerm/Kitty sessions + background shell jobs.',
-      '- "antigravity" (14 tools): Antigravity Desktop/CLI tasks, worktrees, workspace & git handoff.',
-      '- "cooperation" (21 tools): prompts, folders, conversations, task queue & reverse research bridge.',
-      '- "all" (70 tools): everything across all scenarios (higher schema token cost).',
-      "Defaults to session/process memory only (does not overwrite user .env unless persist=true).",
-    ].join("\n"),
+    "Switch active scenario tool group for this session (prefer find_tools + invoke_tool for occasional cross-group calls to preserve Prompt Cache). Groups: coding (default), desktop, terminal, antigravity, cooperation, all.",
     {
-      profile: z.enum(TOOL_PROFILES).describe("Target scenario group: coding | desktop | terminal | antigravity | cooperation | all"),
-      persist: z.boolean().optional().default(false).describe("Persist to user .env for future sessions (default false: session-only)"),
+      profile: z.enum(TOOL_PROFILES).describe("coding | desktop | terminal | antigravity | cooperation | all"),
+      persist: z.boolean().optional().default(false).describe("Write to user .env (default false: session-only)"),
     },
     {
       readOnlyHint: true,
@@ -258,7 +353,7 @@ export function createMacMcpServer(profileOverride, { onProfileChange } = {}) {
     async ({ profile: requested, persist = false }) => {
       const previous = currentProfile;
       if (requested === previous && !persist) {
-        return textResult(JSON.stringify({ ok: true, profile: requested, previous, changed: false, persisted: false, message: `Already in the "${requested}" tier.` }, null, 2));
+        return textResult(JSON.stringify({ ok: true, profile: requested, previous, changed: false, persisted: false, message: `Already in "${requested}".` }));
       }
       let persisted = false;
       if (persist) {
@@ -273,7 +368,7 @@ export function createMacMcpServer(profileOverride, { onProfileChange } = {}) {
       applyToolProfile(requested);
       if (typeof onProfileChange === "function") {
         try {
-          onProfileChange(requested);
+          onProfileChange(requested, { persisted });
         } catch { /* ignore callback failure */ }
       }
       let notified = false;
@@ -289,9 +384,9 @@ export function createMacMcpServer(profileOverride, { onProfileChange } = {}) {
         persisted,
         list_changed_notified: notified,
         message: persisted
-          ? `Switched to "${requested}" tier and saved to .env.`
-          : `Switched to "${requested}" tier in memory for this server session (does not overwrite .env).`,
-      }, null, 2));
+          ? `Switched to "${requested}" and saved to .env.`
+          : `Switched to "${requested}" in memory (session-only; auto-resets after idle TTL).`,
+      }));
     },
   );
 
@@ -306,7 +401,7 @@ const TOOL_CATEGORY_RULES = [
   {
     id: "file_read",
     label: "读文件与检索",
-    tools: ["read_file", "batch_read_files", "list_directory", "search_files", "project_tree", "file_outline", "get_repo_map", "list_file_snapshots"],
+    tools: ["read_file", "batch_read_files", "search_files", "find_symbol_refs", "project_tree", "file_outline", "get_repo_map", "list_file_snapshots"],
   },
   {
     id: "file_write",
@@ -350,14 +445,14 @@ const TOOL_CATEGORY_RULES = [
       "prompt_upsert", "prompt_list", "prompt_delete",
       "folder_upsert", "folder_list", "folder_delete",
       "conv_organize", "conv_list", "conv_delete", "conv_export", "conv_open",
-      "cooperation_sync", "companion_sync",
+      "cooperation_sync",
       "queue_list", "queue_add", "queue_next", "queue_complete",
     ],
   },
   {
     id: "diagnostics",
-    label: "诊断、批处理与扩展",
-    tools: ["run_pipeline", "mac_mcp_doctor", "diagnose_changes", "switch_tool_profile", "voyager_probe", "voyager_probe_report"],
+    label: "诊断、元工具与批处理",
+    tools: ["find_tools", "invoke_tool", "run_pipeline", "diagnose_changes", "mac_mcp_doctor", "switch_tool_profile", "voyager_probe", "voyager_probe_report"],
   },
 ];
 

@@ -20,7 +20,7 @@ export function registerPrompts(server) {
               workspace_dir
                 ? `1. Call set_active_workspace("${workspace_dir}") and read_handoff().`
                 : `1. Call get_active_workspace() and read_handoff().`,
-              `2. Research the codebase using list_directory / search_files / read_file and write a concrete PLAN.md.`,
+              `2. Research the codebase using project_tree / file_outline / search_files / read_file and write a concrete PLAN.md.`,
               `3. BEFORE invoking Antigravity Desktop or CLI, STOP and explicitly ask the user for approval (show workspace, execution target: Antigravity Desktop preferred or agy CLI fallback, and concise task summary). Only after the user explicitly agrees, call start_desktop_task(..., user_confirmed=true) first — or start_antigravity_task(..., user_confirmed=true) only if Desktop is unavailable.`,
               `4. Poll get_desktop_task_status (or get_antigravity_task_status if CLI fallback was used) until finished. If quota_exhausted=true, seamlessly continue executing directly with Mac Mcp Server tools.`,
               `5. Run get_git_review_summary to audit changes (for a CLI worktree task pass worktree_path from get_antigravity_task_status); if issues exist, ask the user for confirmation before resuming with the returned conversation_id via start_desktop_task(..., user_confirmed=true) (or start_antigravity_task). For a worktree task, only after the user explicitly approves the reviewed diff, call manage_antigravity_worktree(task_id, action='merge_and_cleanup', confirmed=true); never merge or clean up automatically.`,

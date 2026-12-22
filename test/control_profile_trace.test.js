@@ -92,7 +92,7 @@ try {
     ["all", "prompt_upsert", "no_such_tool_xyz", []],
     ["minimal", "read_file", "prompt_upsert", []],
     ["dev", "open_terminal_session", "no_such_tool_xyz", []],
-    ["dev-coding", "apply_patch", "prompt_upsert", []],
+    ["dev-coding", "edit_file", "prompt_upsert", []],
   ]) {
     const env = { ...process.env, MAC_MCP_CONTROL_STATE_PATH: ctrlPath };
     if (cliArgs.length) delete env.MAC_MCP_TOOL_PROFILE;
@@ -132,8 +132,8 @@ try {
     assert.equal(writeBlocked.isError, true, "write_file must be blocked when paused");
     assert.ok(writeBlocked.content[0].text.includes("control_paused"), writeBlocked.content[0].text);
 
-    const docAllowed = await pausedClient.callTool({ name: "mac_mcp_doctor", arguments: {} });
-    assert.ok(!docAllowed.isError, "Read-only mac_mcp_doctor must remain allowed when paused");
+    const docAllowed = await pausedClient.callTool({ name: "invoke_tool", arguments: { tool: "mac_mcp_doctor", args: {} } });
+    assert.ok(!docAllowed.isError, "Read-only mac_mcp_doctor via invoke_tool must remain allowed when paused");
     const docJson = JSON.parse(docAllowed.content[0].text);
     assert.equal(docJson.sandbox.controlPaused, true);
 
@@ -142,7 +142,7 @@ try {
       name: "run_pipeline",
       arguments: {
         steps: [
-          { tool: "mac_mcp_doctor", args: {} },
+          { tool: "find_tools", args: { query: "doctor" } },
           { tool: "write_file", args: { path: path.join(tmpDir, "blocked2.txt"), content: "nope" } },
         ],
       },
@@ -227,7 +227,7 @@ try {
     });
     assert.equal(mcpRes.status, 200);
     const listDefaultPayload = parseSseOrJson(await mcpRes.text());
-    assert.equal(listDefaultPayload.result?.tools?.length, 21, "HTTP /mcp defaults to coding (21 tools)");
+    assert.equal(listDefaultPayload.result?.tools?.length, 15, "HTTP /mcp defaults to coding (15 tools)");
 
     // Stateless HTTP switch_tool_profile must retain the switched profile in server memory across requests
     const swRes = await fetch(`http://127.0.0.1:${port}/mcp`, {
@@ -253,7 +253,7 @@ try {
     });
     assert.equal(listAfterSwitchRes.status, 200);
     const listAfterSwitch = parseSseOrJson(await listAfterSwitchRes.text());
-    assert.equal(listAfterSwitch.result?.tools?.length, 15, "subsequent stateless HTTP tools/list retains desktop (15 tools)");
+    assert.equal(listAfterSwitch.result?.tools?.length, 14, "subsequent stateless HTTP tools/list retains desktop (14 tools)");
 
     const traceApiJson = await fetch(`http://127.0.0.1:${port}/api/dashboard/trace?limit=10`).then((r) => r.json());
     assert.equal(traceApiJson.enabled, true);

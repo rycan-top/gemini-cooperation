@@ -193,6 +193,19 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
 
   const queueInputEl = document.getElementById("queueInput");
   const unifiedComposerBoxEl = document.getElementById("unifiedComposerBox") || queueInputEl;
+  const btnExpandQueueInputEl = document.getElementById("btnExpandQueueInput");
+  if (btnExpandQueueInputEl && unifiedComposerBoxEl) {
+    const EXPAND_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>';
+    const COLLAPSE_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>';
+    btnExpandQueueInputEl.addEventListener("click", () => {
+      const isExpanded = unifiedComposerBoxEl.classList.toggle("expanded");
+      btnExpandQueueInputEl.setAttribute("aria-pressed", isExpanded ? "true" : "false");
+      btnExpandQueueInputEl.title = isExpanded ? "收起输入框" : "放大输入框";
+      btnExpandQueueInputEl.setAttribute("aria-label", isExpanded ? "收起输入框" : "放大输入框");
+      btnExpandQueueInputEl.innerHTML = isExpanded ? COLLAPSE_SVG : EXPAND_SVG;
+      if (queueInputEl) queueInputEl.focus();
+    });
+  }
   queueInputEl.addEventListener("paste", (e) => {
     const dt = e.clipboardData;
     if (!dt) return;
@@ -316,7 +329,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     const baseLive = liveGeminiMentionsCache.get("")?.items || [];
     for (const it of baseLive) push(it.name, it.desc, it.kind || "Gemini");
     // 2. Local custom MCP name & user's recent @ mentions
-    const mcpName = document.getElementById("mcpServerNameBadge")?.textContent?.trim();
+    const mcpName = String(window.__mcpEffectiveServerName || "").trim();
     if (mcpName) push(mcpName, "本机 MCP 服务", "MCP");
     for (const r of loadRecentMentions()) push(r, "最近使用", "常用");
     // 3. Fallback built-ins only if Gemini.app hasn't returned a live list yet
@@ -874,6 +887,22 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
   let _queueTargetInteracting = false;
   let _queueTargetRenderPending = false;
   let _queueTargetInteractTimer = null;
+  const NON_REAL_SESSION_TITLES = new Set([
+    "", "默认会话", "当前会话", "gemini", "google gemini",
+    "新会话", "新对话", "新建对话", "发起新对话", "new chat",
+    "hi! how can i help you today?", "how can i help you today?", "how can i help you?",
+    "where should we start?", "你好！今天我能帮你什么？", "有什么可以帮你？",
+    "quick look", "快速查看", "任务设置", "常规", "通用", "扩展程序", "已关联的应用", "关联的应用",
+    "用量限额", "用量", "使用限额", "设置", "偏好设置", "快捷键", "账号", "帐户", "隐私", "关于", "外观", "通知", "权限", "调试",
+    "general", "extensions", "usage", "usage limits", "settings", "preferences",
+    "shortcuts", "account", "privacy", "about", "appearance", "notifications",
+    "tasks", "connected apps", "connectors", "computer use",
+  ]);
+  function isNonRealSessionTitle(rawTitle) {
+    const t = String(rawTitle || "").trim().toLowerCase();
+    return !t || NON_REAL_SESSION_TITLES.has(t);
+  }
+
   let _queueTargetOptions = [];
   let _queueTargetMenuOpen = false;
 
@@ -887,16 +916,20 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     }
     _queueTargetRenderPending = false;
 
-    const curTitle = currentGeminiSession.title && !["默认会话", "当前会话", "Gemini", "Google Gemini"].includes(currentGeminiSession.title)
+    const curTitle = currentGeminiSession.title && !isNonRealSessionTitle(currentGeminiSession.title)
       ? currentGeminiSession.title
       : "";
     const autoLabel = curTitle
       ? ("✦ 跟随当前：" + (curTitle.length > 18 ? curTitle.slice(0, 18) + "…" : curTitle))
       : (currentGeminiSession.hasActiveWindow ? "✦ 跟随当前 Gemini 会话" : "✦ 跟随当前（无窗口将自动新建）");
 
-    const openArr = [...openGeminiSessions.values()].filter((s) => s.session_key && s.session_key !== "sess_default");
+    const openArr = [...openGeminiSessions.values()].filter(
+      (s) => s.session_key && s.session_key !== "sess_default" && !isNonRealSessionTitle(s.session_title),
+    );
     const openKeySet = new Set(openArr.map((s) => s.session_key));
-    const syncedConvs = (state.conversations || []).filter((c) => c.title && !openKeySet.has(c.session_key));
+    const syncedConvs = (state.conversations || []).filter(
+      (c) => c.title && !openKeySet.has(c.session_key) && (c.gemini_conv_id || !isNonRealSessionTitle(c.title)),
+    );
 
     const options = [{ val: "new", label: "✦ 新建独立会话", group: "" }, { val: "auto", label: autoLabel, group: "" }];
     for (const s of openArr) {
@@ -1424,22 +1457,22 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     return { badges, displayText: cleaned, firstLine: firstLine.slice(0, 120) };
   }
 
-  // Queue sub-tabs (待发送 / 已完成) + per-session collapse, persisted locally.
+  // Queue sub-tabs (待发送 / 已完成) + per-session collapse (default collapsed), persisted locally.
   const QUEUE_SUBTAB_KEY = "cooperation_queue_subtab_v1";
-  const QUEUE_COLLAPSED_KEY = "cooperation_queue_collapsed_v1";
+  const QUEUE_EXPANDED_KEY = "cooperation_queue_expanded_v1";
   let queueSubTab = (() => {
     try { return localStorage.getItem(QUEUE_SUBTAB_KEY) === "done" ? "done" : "pending"; } catch { return "pending"; }
   })();
-  let collapsedQueueGroups = (() => {
+  let expandedQueueGroups = (() => {
     try {
-      const arr = JSON.parse(localStorage.getItem(QUEUE_COLLAPSED_KEY) || "[]");
+      const arr = JSON.parse(localStorage.getItem(QUEUE_EXPANDED_KEY) || "[]");
       return new Set(Array.isArray(arr) ? arr.filter((x) => typeof x === "string") : []);
     } catch { return new Set(); }
   })();
   function persistQueueViewState() {
     try {
       localStorage.setItem(QUEUE_SUBTAB_KEY, queueSubTab);
-      localStorage.setItem(QUEUE_COLLAPSED_KEY, JSON.stringify([...collapsedQueueGroups].slice(-200)));
+      localStorage.setItem(QUEUE_EXPANDED_KEY, JSON.stringify([...expandedQueueGroups].slice(-200)));
     } catch {}
   }
   function isQueueDoneItem(x) {
@@ -1461,8 +1494,19 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     }
   }
   function buildQueueReassignSessionOptions() {
-    const opts = [];
-    const openArr = [...openGeminiSessions.values()].filter((s) => s.session_key && s.session_key !== "sess_default");
+    const opts = [
+      {
+        session_key: "sess_new",
+        session_title: "新会话",
+        display_title: "✦ 新建会话",
+        gemini_conv_id: "",
+        badge: "发送时新建",
+        group: "",
+      },
+    ];
+    const openArr = [...openGeminiSessions.values()].filter(
+      (s) => s.session_key && s.session_key !== "sess_default" && !isNonRealSessionTitle(s.session_title),
+    );
     const openKeySet = new Set(openArr.map((s) => s.session_key));
     for (const s of openArr) {
       const meta = findConversationMetaForSession(s.session_key, s.session_title);
@@ -1474,7 +1518,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         group: "已打开的 Gemini 窗口",
       });
     }
-    const syncedConvs = (state.conversations || []).filter((c) => c.title && !openKeySet.has(c.session_key));
+    const syncedConvs = (state.conversations || []).filter(
+      (c) => c.title && !openKeySet.has(c.session_key) && (c.gemini_conv_id || !isNonRealSessionTitle(c.title)),
+    );
     for (const c of syncedConvs.slice(0, 80)) {
       opts.push({
         session_key: c.session_key || "sess_default",
@@ -1517,7 +1563,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     const renderOpts = (query) => {
       const q = String(query || "").trim().toLowerCase();
       const filtered = q
-        ? allOpts.filter((o) => String(o.session_title || "").toLowerCase().includes(q))
+        ? allOpts.filter((o) => String(o.display_title || o.session_title || "").toLowerCase().includes(q) || String(o.session_title || "").toLowerCase().includes(q))
         : allOpts;
       if (!filtered.length) {
         listEl.innerHTML = '<div class="queue-target-empty">没有匹配的会话</div>';
@@ -1528,9 +1574,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         const grpHtml = o.group && o.group !== lastGrp ? '<div class="queue-target-group">' + esc(o.group) + '</div>' : "";
         lastGrp = o.group;
         const isCur = o.session_key === currentKey;
+        const labelText = o.display_title || o.session_title;
         return grpHtml +
           '<button type="button" role="option" aria-selected="' + (isCur ? "true" : "false") + '" class="queue-item-sess-opt' + (isCur ? " active" : "") + '" data-opt-idx="' + idx + '">' +
-            '<span class="queue-item-sess-opt-title">' + esc(o.session_title) + (isCur ? ' ✓' : '') + '</span>' +
+            '<span class="queue-item-sess-opt-title">' + esc(labelText) + (isCur ? ' ✓' : '') + '</span>' +
             (o.badge ? '<span class="card-meta" style="flex-shrink:0;">' + esc(o.badge) + '</span>' : '') +
           '</button>';
       }).join("");
@@ -1669,7 +1716,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       editingQueueItemId || "",
       currentGeminiSession?.key || "",
       queueSubTab,
-      [...collapsedQueueGroups].sort().join(","),
+      [...expandedQueueGroups].sort().join(","),
       openSig,
       waitSig,
       items.map((x) => x.id + "|" + x.status + "|" + (x.is_paused ? "P" : "") + "|" + (x.sort_order ?? "") + "|" + (x.updated_at || "") + "|" + (x.image_count || 0) + "|" + (x.attachment_count || 0) + "|" + (x.session_key || "") + "|" + (x.content || "").length + "|" + (x.verify_cmd || "") + "|" + (x.max_retries ?? "") + "|" + (x.verify_status || "")).join(";"),
@@ -1773,11 +1820,11 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         const waitReasonHint = (isPending && !isPausedSelf && !isBlockedByPause && pendingIdx === 1 && drainStForGroup?.waitReason) ? drainStForGroup.waitReason : "";
         const pauseCls = isPausedSelf ? " is-paused" : (isBlockedByPause ? " is-pause-blocked" : "");
         return \`
-          <div class="queue-item \${esc(st)}\${pauseCls}" \${canDrag ? 'draggable="true" data-q-drag-id="' + esc(item.id) + '" data-q-drag-group="' + esc(g.key) + '"' : ''}>
+          <div class="queue-item \${esc(st)}\${pauseCls}" \${canDrag ? 'draggable="true" data-q-drag-id="' + esc(item.id) + '" data-q-drag-group="' + esc(g.key) + '"' : ''}\${isEditable ? ' data-q-dbl-edit="' + esc(item.id) + '" title="双击直接编辑"' : ''}>
             <span class="queue-num" \${canDrag ? 'title="按住拖动可上下调整顺序"' : ''}>\${isPausedSelf ? "⏸" : badgeNum}</span>
             <div class="queue-body">
               \${ctxBadgesHtml ? '<div class="card-meta" style="margin-bottom:3px;">' + ctxBadgesHtml + '</div>' : ''}
-              <div class="queue-text clamp-2" data-q-expand="\${esc(item.id)}" \${isEditable ? 'data-q-dbl-edit="' + esc(item.id) + '" title="点击展开/收起，双击直接编辑"' : 'title="点击展开/收起全文"'}>\${esc(parsed.displayText || (item.has_image ? "[图片附件]" : ""))}</div>
+              <div class="queue-text clamp-2" data-q-expand="\${esc(item.id)}" title="\${isEditable ? '点击展开/收起，双击编辑' : '点击展开/收起全文'}">\${esc(parsed.displayText || (item.has_image ? "[图片附件]" : ""))}</div>
               \${thumbHtml}
               \${(item.attachments || []).length ? '<div class="queue-file-chips">' + item.attachments.map((a) => '<span class="queue-file-chip" title="' + esc(a.name) + (a.cleaned ? '（附件已随发送清理）' : '（发送时附在消息后）') + '"><span class="queue-file-chip-name">' + esc(a.name) + '</span><span class="card-meta">' + esc(formatFileSize(a.size)) + (a.cleaned ? ' · 已清理' : '') + '</span></span>').join("") + '</div>' : ''}
               \${isActivelySending ? '<div class="card-meta" style="color:var(--accent);margin-top:3px;">⏳ 正在发送到 Gemini…</div>' : ''}
@@ -1847,7 +1894,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       }
       const markerClass = isCurrent ? "live" : (openSess ? "open" : "");
       const collapseKey = queueSubTab + ":" + g.key;
-      const isCollapsed = collapsedQueueGroups.has(collapseKey);
+      const isCollapsed = !expandedQueueGroups.has(collapseKey);
       const groupCountLabel = queueSubTab === "done"
         ? ("已完成 " + doneItems.length)
         : ("待发 " + pendingInGroup);
@@ -1871,14 +1918,20 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       return \`<div class="queue-session-group \${isCurrent ? "active-session" : ""} \${isCollapsed ? "collapsed" : ""}">\${headerHtml}\${bodyHtml}</div>\`;
     }).join("");
 
+    let queueExpandTimer = null;
     container.querySelectorAll("[data-q-expand]").forEach((el) => {
-      el.onclick = () => el.classList.toggle("clamp-2");
+      el.onclick = () => {
+        clearTimeout(queueExpandTimer);
+        queueExpandTimer = setTimeout(() => {
+          el.classList.toggle("clamp-2");
+        }, 220);
+      };
     });
     container.querySelectorAll("[data-q-group-toggle]").forEach((btn) => {
       btn.onclick = () => {
         const key = btn.dataset.qGroupToggle;
-        if (collapsedQueueGroups.has(key)) collapsedQueueGroups.delete(key);
-        else collapsedQueueGroups.add(key);
+        if (expandedQueueGroups.has(key)) expandedQueueGroups.delete(key);
+        else expandedQueueGroups.add(key);
         persistQueueViewState();
         renderQueue(true);
       };
@@ -2090,7 +2143,12 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       renderInlineEditFiles(editingQueueItemId);
     }
     container.querySelectorAll("[data-q-dbl-edit]").forEach((el) => {
-      el.ondblclick = () => openInlineEditor(el.dataset.qDblEdit);
+      el.ondblclick = (e) => {
+        if (e.target.closest("button, a, details, summary, input, textarea, .queue-num, .queue-edit-box, .queue-row-actions")) return;
+        clearTimeout(queueExpandTimer);
+        window.getSelection?.()?.removeAllRanges?.();
+        openInlineEditor(el.dataset.qDblEdit);
+      };
     });
 
     container.querySelectorAll("[data-q-move]").forEach((btn) => {
@@ -2396,18 +2454,32 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         }
         btn.disabled = true;
         const isDefaultFallback = sKey === "sess_default";
-        const meta = findConversationMetaForSession(sKey, item.session_title);
+        const isNewChatTarget = sKey === "sess_new" || sKey.startsWith("sess_new_");
+        const meta = isNewChatTarget ? null : findConversationMetaForSession(sKey, item.session_title);
         const canSilent = !item.has_image && !detectLeadingMention(item.content || "");
         try {
-          const res = await sendPayloadToGemini({
+          let res = await sendPayloadToGemini({
             id: item.id,
             auto_send: true,
-            targetSessionKey: isDefaultFallback ? "" : sKey,
-            targetSessionTitle: item.session_title || meta?.title || "",
-            targetConvId: item.gemini_conv_id || meta?.gemini_conv_id || "",
-            checkBusyAfterSwitch: true,
+            createNewChat: isNewChatTarget,
+            targetSessionKey: (isDefaultFallback || isNewChatTarget) ? "" : sKey,
+            targetSessionTitle: isNewChatTarget ? "" : (item.session_title || meta?.title || ""),
+            targetConvId: isNewChatTarget ? "" : (item.gemini_conv_id || meta?.gemini_conv_id || ""),
+            checkBusyAfterSwitch: !isNewChatTarget,
             silentBackground: canSilent,
           });
+          if (isNewChatTarget && canSilent && res && res.background_deferred) {
+            res = await sendPayloadToGemini({
+              id: item.id,
+              auto_send: true,
+              createNewChat: true,
+              targetSessionKey: "",
+              targetSessionTitle: "",
+              targetConvId: "",
+              checkBusyAfterSwitch: false,
+              silentBackground: false,
+            });
+          }
           const st = getOrCreateDrainState(sKey);
           if (res && res.pasted) {
             lastDispatchedSessionKey = sKey;
@@ -2418,7 +2490,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
             st.nextCheckAt = 0;
             st.targetBusyCount = 0;
             st.waitReason = "";
-            toast("✓ 已发送「" + (item.session_title || "目标会话") + "」");
+            toast(isNewChatTarget ? "✓ 已新建会话并发送" : ("✓ 已发送「" + (item.session_title || "目标会话") + "」"));
           } else if (res && res.ambiguous) {
             toast("发送结果待确认，已保留为处理中防重复");
           } else if (res && res.composer_has_text) {
@@ -2601,11 +2673,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         );
         const openSess = openMap.get(sKey);
         const isDefaultFallback = sKey === "sess_default";
+        const isNewChatTarget = sKey === "sess_new" || sKey.startsWith("sess_new_");
         const focusedSess = openList.find((s) => s.is_focused) || openList[0] || null;
-        const isBlankNewChat = (title) => {
-          const t = String(title || "").trim().toLowerCase();
-          return !t || ["默认会话", "当前会话", "gemini", "google gemini", "新会话", "新对话", "new chat"].includes(t);
-        };
+        const isBlankNewChat = (title) => isNonRealSessionTitle(title);
 
         // Queue dispatch is decoupled from the session the user is viewing:
         // a bound session B may auto-send while the user stays in session A.
@@ -2619,8 +2689,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         //    switch sessions, so sending B's item there could misdeliver);
         //  - global idle must be stable for ~1.2s before we switch away.
         const hasNativeBridge = Boolean(window.webkit?.messageHandlers?.pasteToGemini);
-        const isCrossSession = !isDefaultFallback && !(openSess && openSess.is_focused);
-        if (isCrossSession && !matchingVerify.length && (!hasNativeBridge || !busy.running || !busy.hasActiveWindow)) {
+        const isCrossSession = !isDefaultFallback && !isNewChatTarget && !(openSess && openSess.is_focused);
+        if ((isCrossSession || isNewChatTarget) && !matchingVerify.length && (!hasNativeBridge || !busy.running || !busy.hasActiveWindow)) {
           st.consecutiveIdle = 0;
           st.crossIdleSince = 0;
           continue;
@@ -2637,9 +2707,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         // 2) Never yank Gemini away while the user is actively viewing another page
         //    that cannot be cleanly restored (e.g. New Chat / unsaved page), just
         //    switched pages (<3s), has draft text, or is watching the current page generate.
-        const focusedApproval = Boolean(isCrossSession && focusedSess?.awaiting_approval);
-        const focusedHasDraft = Boolean(isCrossSession && focusedSess?.composer_has_text);
-        const focusedFrontmostBusy = Boolean(isCrossSession && busy.geminiFrontmost && focusedSess?.busy);
+        const focusedApproval = Boolean((isCrossSession || isNewChatTarget) && focusedSess?.awaiting_approval);
+        const focusedHasDraft = Boolean((isCrossSession || isNewChatTarget) && focusedSess?.composer_has_text);
+        const focusedFrontmostBusy = Boolean(((isCrossSession && busy.geminiFrontmost) || isNewChatTarget) && focusedSess?.busy);
         const firstTarget = matching[0] || matchingVerify[0] || null;
         const firstMeta = firstTarget ? findConversationMetaForSession(sKey, firstTarget.session_title) : null;
         const firstConvId = firstTarget?.gemini_conv_id || firstMeta?.gemini_conv_id || "";
@@ -2805,10 +2875,11 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         const res = await sendPayloadToGemini({
           id: target.id,
           auto_send: true,
-          targetSessionKey: isDefaultFallback ? "" : sKey,
-          targetSessionTitle: target.session_title || meta?.title || "",
-          targetConvId: target.gemini_conv_id || meta?.gemini_conv_id || "",
-          checkBusyAfterSwitch: true,
+          createNewChat: isNewChatTarget,
+          targetSessionKey: (isDefaultFallback || isNewChatTarget) ? "" : sKey,
+          targetSessionTitle: isNewChatTarget ? "" : (target.session_title || meta?.title || ""),
+          targetConvId: isNewChatTarget ? "" : (target.gemini_conv_id || meta?.gemini_conv_id || ""),
+          checkBusyAfterSwitch: !isNewChatTarget,
           silentBackground: true,
           allowMediaAutoActivate: needsForegroundMedia,
           clientIdleSeconds: localIdleSec,

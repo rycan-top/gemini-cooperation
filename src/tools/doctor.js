@@ -195,7 +195,7 @@ export async function runDoctorCheck({ probeTunnel = true } = {}) {
 export function registerDoctorTools(server) {
   server.tool(
     "mac_mcp_doctor",
-    "Run a one-click environment, tunnel, OAuth state permission, shell policy, and audit/snapshot configuration health check.",
+    "Check local environment, tunnel, OAuth permissions, shell policy, and audit/snapshot health.",
     {},
     {
       readOnlyHint: true,
@@ -205,7 +205,7 @@ export function registerDoctorTools(server) {
     },
     async () => {
       const report = await runDoctorCheck({ probeTunnel: true });
-      return textResult(JSON.stringify(report, null, 2));
+      return textResult(JSON.stringify(report));
     },
   );
 }

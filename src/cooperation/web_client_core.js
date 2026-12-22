@@ -406,7 +406,7 @@ export const CLIENT_SCRIPT_PART = `(() => {
   window.addEventListener("scroll", updateQuotaFloatRefresh, { passive: true });
   document.addEventListener("scroll", updateQuotaFloatRefresh, { passive: true, capture: true });
   window.addEventListener("resize", updateQuotaFloatRefresh, { passive: true });
-  const SECONDARY_TABS = new Set(["conversations", "prompts", "preview"]);
+  const SECONDARY_TABS = new Set(["conversations", "prompts", "preview", "hosts"]);
   // 「更多」横向展开剩余 Tab 一行展示；再次点击收起。状态不持久化，重启恢复首屏+更多
   document.getElementById("navMoreBtn")?.addEventListener("click", (e) => {
     const btn = e.currentTarget;
@@ -417,7 +417,7 @@ export const CLIENT_SCRIPT_PART = `(() => {
     // 展开后「更多」文字隐藏，按钮本身变成分隔线「|」，点击分隔线收起
     btn.classList.toggle("expanded", expanded);
     btn.textContent = expanded ? "|" : "更多 ▸";
-    btn.title = expanded ? "收起会话、提示词与预览" : "展开会话、提示词与预览";
+    btn.title = expanded ? "收起会话、提示词、预览与服务器" : "展开会话、提示词、预览与服务器";
     btn.setAttribute("aria-label", expanded ? "收起更多标签" : "展开更多标签");
   });
   document.querySelectorAll(".tab-btn[data-tab]").forEach((btn) => {
@@ -441,10 +441,10 @@ export const CLIENT_SCRIPT_PART = `(() => {
   });
   syncHeaderTabActions(document.querySelector(".tab-btn.active")?.dataset?.tab || "quota");
 
-  // Click backdrop outside modal dialog to close (except guided onboarding)
+  // Click backdrop outside modal dialog to close (guided onboarding only allows backdrop close once all configured)
   document.querySelectorAll("dialog").forEach((dlg) => {
-    if (dlg.id === "onboardingDialog") return;
     dlg.addEventListener("click", (e) => {
+      if (dlg.id === "onboardingDialog" && dlg.dataset.allConfigured !== "1") return;
       if (e.target === dlg) dlg.close();
     });
   });

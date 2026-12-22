@@ -14,18 +14,9 @@ import Sparkle
 
 extension AppDelegate {
 
-    func resolveNodeBinaryURL() -> URL? {
-        if didResolveNodeBinary {
-            return cachedNodeBinaryURL
-        }
+    /// Discover a usable system Node.js >= 22.5 binary (ignoring any bundled Contents/MacOS/node).
+    func resolveSystemNodeBinaryURL() -> URL? {
         let fm = FileManager.default
-        let bundled = embeddedNodeURL()
-        if fm.isExecutableFile(atPath: bundled.path) {
-            cachedNodeBinaryURL = bundled
-            didResolveNodeBinary = true
-            return bundled
-        }
-        // Lite build fallback: automatically discover system Node.js >= 22.5 (nvm / Homebrew / /usr/local)
         var candidates: [String] = []
         let env = ProcessInfo.processInfo.environment
         if let custom = env["COOPERATION_NODE_BIN"], !custom.isEmpty { candidates.append(custom) }
@@ -58,17 +49,30 @@ extension AppDelegate {
                         .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     let parts = out.split(separator: ".").compactMap { Int($0) }
                     if parts.count >= 2 && (parts[0] > 22 || (parts[0] == 22 && parts[1] >= 5)) {
-                        let found = URL(fileURLWithPath: path)
-                        cachedNodeBinaryURL = found
-                        didResolveNodeBinary = true
-                        return found
+                        return URL(fileURLWithPath: path)
                     }
                 }
             }
         }
-        didResolveNodeBinary = true
-        cachedNodeBinaryURL = nil
         return nil
+    }
+
+    func resolveNodeBinaryURL() -> URL? {
+        if didResolveNodeBinary {
+            return cachedNodeBinaryURL
+        }
+        let fm = FileManager.default
+        let bundled = embeddedNodeURL()
+        if fm.isExecutableFile(atPath: bundled.path) {
+            cachedNodeBinaryURL = bundled
+            didResolveNodeBinary = true
+            return bundled
+        }
+        // Lite build fallback: automatically discover system Node.js >= 22.5 (nvm / Homebrew / /usr/local)
+        let found = resolveSystemNodeBinaryURL()
+        didResolveNodeBinary = true
+        cachedNodeBinaryURL = found
+        return found
     }
 
     func hasEmbeddedServerRuntime() -> Bool {

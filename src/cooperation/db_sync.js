@@ -378,6 +378,8 @@ export function getAllSettings() {
     mcp_enabled: map.mcp_enabled === "1",
     // News defaults ON but lazy-loads on first 热点 tab open; explicit "0" hides the tab and stops fetching.
     news_enabled: map.news_enabled !== "0",
+    // Remote SSH server monitor defaults ON inside 「更多」; explicit "0" hides it and stops polling.
+    hosts_enabled: map.hosts_enabled !== "0",
     onboarding_completed: map.onboarding_completed === "1",
     auto_check_updates: map.auto_check_updates !== "0",
     auto_hot_update: map.auto_hot_update !== "0",

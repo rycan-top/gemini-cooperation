@@ -191,11 +191,11 @@ function readAntigravityStoredEmail() {
 
 function formatCountdown(resetIso, windowKind = "", pct = null) {
   if (!resetIso || String(resetIso).startsWith("1970-01-01")) {
-    if (windowKind === "5h" && pct !== null && pct >= 99.9) {
+    if (windowKind === "5h" && pct !== null && pct >= 100) {
       return { text: "待唤醒（首请求启动 5h 计时）", hoursLeft: null, idleUnstarted: true };
     }
-    if (windowKind === "weekly" && pct !== null && pct >= 99.9) {
-      return { text: "7天滚动周期（满额）", hoursLeft: null, idleUnstarted: true };
+    if (windowKind === "weekly" && pct !== null && pct >= 100) {
+      return { text: "7天滚动周期（满额）", hoursLeft: null, idleUnstarted: false };
     }
     return { text: "未知重置时间", hoursLeft: null, idleUnstarted: false };
   }

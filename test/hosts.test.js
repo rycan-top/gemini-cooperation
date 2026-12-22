@@ -6,6 +6,7 @@ import path from "node:path";
 import {
   buildSshCliCommand,
   deleteHost,
+  getHostKeysDir,
   listHosts,
   parseRemoteProbeOutput,
   probeHost,
@@ -26,6 +27,19 @@ try {
   assert.throws(() => validateHostInput({ host: "-oProxyCommand=bad" }), /主机地址/);
   assert.throws(() => validateHostInput({ host: "us-lax01.altare.global", port: 99999 }), /端口/);
   assert.throws(() => validateHostInput({ host: "us-lax01.altare.global", user: "root;id" }), /用户名/);
+  assert.throws(() => validateHostInput({ host: "us-lax01.altare.global", privateKey: "ssh-ed25519 AAAAC3Nza user@host" }), /公钥/);
+  assert.throws(() => validateHostInput({ host: "us-lax01.altare.global", privateKey: "not-a-valid-key" }), /私钥格式/);
+
+  const sampleInlineKey = "-----BEGIN OPENSSH PRIVATE KEY-----\r\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmU=\r\n-----END OPENSSH PRIVATE KEY-----";
+  const validInline = validateHostInput({
+    name: "Altare Inline Key",
+    host: "us-lax01.altare.global",
+    port: 26332,
+    user: "root",
+    privateKey: sampleInlineKey,
+  });
+  assert.equal(validInline.keyPath, "");
+  assert.ok(!validInline.privateKey.includes("\r"), "privateKey should normalize CRLF");
 
   const valid = validateHostInput({
     name: "Altare US-LAX",
@@ -41,16 +55,21 @@ try {
     "ssh -i '~/.ssh/id_ed25519' -p 26332 root@us-lax01.altare.global",
   );
 
-  // 2. CRUD persistence
+  // 2. CRUD persistence (including inline privateKey materialized to 0600 file & cleaned on delete)
   const added = upsertHost({
     name: "Altare US-LAX",
     host: "us-lax01.altare.global",
     port: 26332,
     user: "root",
-    keyPath: "",
+    privateKey: sampleInlineKey,
   });
   assert.equal(listHosts().length, 1);
   assert.equal(added.host.name, "Altare US-LAX");
+  assert.equal(added.host.keyPath, "");
+  const materializedKeyFile = path.join(getHostKeysDir(), `${added.host.id}.key`);
+  const keyText = await fsp.readFile(materializedKeyFile, "utf8");
+  assert.ok(keyText.endsWith("\n"), "materialized key must end with newline for OpenSSH");
+  assert.ok(buildSshCliCommand(added.host).includes(`-i '${materializedKeyFile}'`));
 
   // 3. Remote probe parser
   const sampleOut = [
@@ -97,18 +116,26 @@ try {
   assert.equal(parsed.topProcesses.length, 2);
   assert.equal(parsed.topProcesses[0].command, "node");
 
-  // 4. Mocked probeHost
+  // 4. Mocked probeHost (inline privateKey writes temp 0600 file and cleans up afterward)
+  let capturedKeyArg = "";
   const snap1 = await probeHost(added.host, {
     execFileFn: async (bin, args) => {
       assert.equal(bin, "ssh");
       assert.ok(args.includes("26332"));
       assert.ok(args.includes("root@us-lax01.altare.global"));
+      const iIdx = args.indexOf("-i");
+      assert.ok(iIdx >= 0, "ssh args should include -i for inline privateKey");
+      capturedKeyArg = args[iIdx + 1];
+      const tempContent = await fsp.readFile(capturedKeyArg, "utf8");
+      assert.ok(tempContent.includes("BEGIN OPENSSH PRIVATE KEY"));
+      assert.ok(tempContent.endsWith("\n"));
       return { stdout: sampleOut, stderr: "" };
     },
   });
   assert.equal(snap1.ok, true);
   assert.equal(snap1.status, "online");
   assert.equal(snap1.metrics.cpuPercent, 30.0);
+  await assert.rejects(() => fsp.access(capturedKeyArg), "temp key file should be removed after probe");
 
   // 5. HTTP routes & HUD static asset check
   const server = http.createServer(async (req, res) => {
@@ -168,6 +195,7 @@ try {
 
   deleteHost(added.host.id);
   assert.equal(listHosts().length, 0);
+  await assert.rejects(() => fsp.access(materializedKeyFile), "materialized key file should be deleted with host");
 
   console.log("PASS: hosts.test.js (validation, CRUD, probe parser, mocked SSH, HTTP routes & HUD)");
 } finally {

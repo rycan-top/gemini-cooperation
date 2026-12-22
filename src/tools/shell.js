@@ -229,18 +229,11 @@ export function registerShellTools(server) {
   const defaultTimeout = getDefaultShellTimeoutMs();
   server.tool(
     "run_shell",
-    "Run a shell command in the platform shell (zsh/bash on macOS/Linux, PowerShell on Windows) for building code, running scripts, git, package managers, or editing configs. Output over 80 lines or 4000 chars is distilled (head + error context + tail) with the full log saved under ~/.gemini-cooperation/logs/ and its path appended.",
+    "Run a local shell command (output >80 lines or 4k chars is distilled with full log saved under ~/.gemini-cooperation/logs/; inspect logs via read_file tail_lines/filter).",
     {
-      command: z.string().min(1).describe("The shell command string to execute (zsh/bash syntax on POSIX, PowerShell syntax on Windows)"),
-      cwd: z.string().optional().describe("Working directory (defaults to user home directory)"),
-      timeout_ms: z
-        .number()
-        .int()
-        .min(1000)
-        .max(300_000)
-        .optional()
-        .default(defaultTimeout)
-        .describe(`Timeout in milliseconds (default ${defaultTimeout}, max 300000)`),
+      command: z.string().min(1).describe("Shell command"),
+      cwd: z.string().optional().describe("Working directory"),
+      timeout_ms: z.number().int().min(1000).max(300_000).optional().default(defaultTimeout),
     },
     {
       readOnlyHint: false,

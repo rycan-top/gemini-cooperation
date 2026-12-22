@@ -11,12 +11,12 @@ export function renderCooperationBody() {
       <button class="tab-btn" data-tab="news" role="tab">热点<span id="newsResetDot" class="news-tab-dot" style="display:none;"></span></button>
       <button class="tab-btn" data-tab="mcp" role="tab" style="display:none;">MCP<span id="mcpPendingBadge" class="tab-count-badge"></span></button>
       <button class="tab-btn" data-tab="changes" role="tab">变更<span id="changesCountBadge" class="tab-count-badge"></span></button>
-      <button class="tab-btn" data-tab="hosts" role="tab">主机<span id="hostsStatusDot" class="hosts-tab-dot" style="display:none;"></span></button>
-      <button id="navMoreBtn" class="tab-more-btn" type="button" aria-expanded="false" title="展开会话、提示词与预览">更多 ▸</button>
+      <button id="navMoreBtn" class="tab-more-btn" type="button" aria-expanded="false" title="展开会话、提示词、预览与服务器">更多 ▸</button>
       <span id="navSecondaryTabs" class="nav-secondary-tabs" hidden>
         <button class="tab-btn" data-tab="conversations" role="tab">会话</button>
         <button class="tab-btn" data-tab="prompts" role="tab">提示词</button>
         <button class="tab-btn" data-tab="preview" role="tab">预览</button>
+        <button class="tab-btn" data-tab="hosts" role="tab">服务器<span id="hostsStatusDot" class="hosts-tab-dot" style="display:none;"></span></button>
       </span>
     </div>
   </div>
@@ -72,10 +72,10 @@ export function renderCooperationBody() {
     </div>
   </section>
 
-  <!-- TAB HOSTS: REMOTE SSH HOST MONITOR -->
+  <!-- TAB HOSTS: REMOTE SSH SERVER MONITOR -->
   <section id="view-hosts" class="view">
     <div id="hostsDashboardRoot" class="hosts-dashboard">
-      <div class="empty">正在加载远程主机列表…</div>
+      <div class="empty">正在加载远程服务器列表…</div>
     </div>
   </section>
 
@@ -148,7 +148,12 @@ export function renderCooperationBody() {
       <div id="chipPreviewBox" class="chip-preview-box" style="display:none;" role="region" aria-label="已挂载上下文预览"></div>
       <div id="unifiedComposerBox" class="unified-input-box">
         <div id="composerCmdPopover" class="composer-cmd-popover" role="listbox" aria-label="快捷指令、& 续接历史会话与 @ 提及补全"></div>
-        <textarea id="queueInput" rows="3" placeholder="输入消息，输入 & 续接历史会话，@ 提及扩展/MCP，/ 调用模板或 /handoff，⌘V 粘贴图片…（↵ 发送，⇧↵ 换行）"></textarea>
+        <div class="unified-textarea-wrap">
+          <textarea id="queueInput" rows="3" placeholder="输入消息，输入 & 续接历史会话，@ 提及扩展/MCP，/ 调用模板或 /handoff，⌘V 粘贴图片…（↵ 发送，⇧↵ 换行）"></textarea>
+          <button id="btnExpandQueueInput" class="composer-expand-btn" type="button" aria-pressed="false" title="放大输入框" aria-label="放大输入框">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+          </button>
+        </div>
         <div id="queueImagePreviewBar" class="unified-img-strip" style="display:none;"></div>
         <div class="unified-composer-footer">
           <div style="display:flex; align-items:center; gap:8px;">
@@ -338,7 +343,7 @@ flowchart LR
             <summary class="settings-advanced-summary"><span class="mcp-row-title">工具与能力</span><span id="toolProfileSummaryMeta" class="card-meta mcp-row-meta">模型按需选组 · 工具加载中</span><span id="mcpCatalogCountMeta" class="card-meta mcp-row-meta"></span></summary>
             <div class="settings-advanced-body" style="padding:8px 14px 12px;">
               <div class="mcp-groups-overview">
-                <div class="card-meta" style="margin-bottom:8px;">内置场景分组由模型在调用时通过 <code>switch_tool_profile</code> 按任务自动按需选择，无需手动切换；下方展示全部已注册工具。</div>
+                <div class="card-meta" style="margin-bottom:8px;">默认仅暴露精简核心组以省 Token；模型可通过 <code>find_tools</code> + <code>invoke_tool</code> 跨组按需调用全部工具（不破坏缓存），也可按需切换分组；下方展示全部已注册工具。</div>
                 <div id="mcpScenarioGroupsRoot" class="mcp-scenario-groups"></div>
               </div>
               <div class="mcp-subsection-title">全部工具目录</div>
@@ -357,22 +362,6 @@ flowchart LR
             <div class="settings-advanced-body" style="padding:12px 14px 14px;">
               <div class="card-meta" style="margin-bottom:8px;">什么时候用：AI 第一次要改文件或跑命令时，会让你在本机输 PIN 确认，防误操作；这里可开关或重置 PIN。</div>
               <div id="pinGateSettingsRoot"><div class="card-meta">读取 PIN 门禁配置…</div></div>
-            </div>
-          </details>
-          <details class="settings-advanced-details mcp-fold" id="mcpFoldIdentity">
-            <summary class="settings-advanced-summary"><span class="mcp-row-title">服务标识</span><span id="mcpServerNameBadge" class="card-meta mcp-row-meta">mac-mcp-server</span></summary>
-            <div class="settings-advanced-body" style="padding:12px 14px 14px;">
-              <div class="card-meta" style="margin-bottom:8px;">什么时候用：有多台电脑时给这台起个名字（如 my-mac），在 AI 工具里一眼分清连的是哪台。</div>
-              <div id="mcpIdentityRoot">
-                <div style="display:flex; gap:6px; align-items:center;">
-                  <input id="mcpServerNameInput" type="text" maxlength="80" placeholder="mac-mcp-server" style="flex:1; min-width:0;" />
-                  <button id="btnSaveMcpServerName" class="btn xs primary" type="button">保存</button>
-                  <button id="btnResetMcpServerName" class="btn xs" type="button" title="恢复默认名称">恢复默认</button>
-                </div>
-                <div id="mcpServerNameHint" class="card-meta" style="margin-top:6px;">
-                  保存后立即生效，无需重启；在 AI 工具里重新连接后就会显示这个新名字。
-                </div>
-              </div>
             </div>
           </details>
           <details class="settings-advanced-details mcp-fold" id="mcpFoldResearch">
@@ -689,6 +678,62 @@ flowchart LR
   </div>
 
   <div class="settings-section-title">常用设置</div>
+  <div id="settingsNativeDesktopSection" style="display:none;">
+    <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;padding-right:4px;">
+      <span>窗口与系统</span>
+      <span id="settingsNativeServerBadge" class="tag-quiet">协作 + Mac MCP</span>
+    </div>
+    <div class="settings-group">
+      <div class="settings-row">
+        <div class="settings-row-info">
+          <div class="settings-row-label">窗口始终置顶</div>
+          <div class="settings-row-desc">让协作浮窗保持在其他应用窗口上方，方便边写边发。</div>
+        </div>
+        <div class="settings-row-actions">
+          <label class="hig-switch" aria-label="窗口始终置顶">
+            <input id="chkNativePinOnTop" type="checkbox" />
+            <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+          </label>
+        </div>
+      </div>
+      <div class="settings-row">
+        <div class="settings-row-info">
+          <div class="settings-row-label">在 Dock 中显示图标</div>
+          <div class="settings-row-desc">关闭时仅常驻顶部菜单栏，界面更简洁。</div>
+        </div>
+        <div class="settings-row-actions">
+          <label class="hig-switch" aria-label="在 Dock 中显示图标">
+            <input id="chkNativeShowDock" type="checkbox" />
+            <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+          </label>
+        </div>
+      </div>
+      <div class="settings-row">
+        <div class="settings-row-info">
+          <div class="settings-row-label">开机自动启动</div>
+          <div class="settings-row-desc">登录 macOS 时自动在后台启动菜单栏服务。</div>
+        </div>
+        <div class="settings-row-actions">
+          <label class="hig-switch" aria-label="开机自动启动">
+            <input id="chkNativeLaunchAtLogin" type="checkbox" />
+            <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+          </label>
+        </div>
+      </div>
+      <div class="settings-row">
+        <div class="settings-row-info">
+          <div class="settings-row-label" style="display:inline-flex;align-items:center;gap:6px;">
+            <span>辅助功能权限</span>
+            <span id="settingsNativeAxBadge" class="tag-quiet">检测中…</span>
+          </div>
+          <div class="settings-row-desc">用于自动同步 Gemini 会话列表、读取官方额度与后台静默发送。</div>
+        </div>
+        <div class="settings-row-actions">
+          <button id="btnSettingsOpenAx" class="btn xs" type="button">权限设置</button>
+        </div>
+      </div>
+    </div>
+  </div>
   <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;padding-right:4px;">
     <span>桌面通知</span>
     <span id="mcpNotifyStateBadge" class="tag-quiet">已开启 · 前台免打扰</span>
@@ -752,6 +797,18 @@ flowchart LR
       <div class="settings-row-actions">
         <label class="hig-switch" aria-label="资讯热点">
           <input id="chkNewsEnabled" type="checkbox" checked />
+          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+        </label>
+      </div>
+    </div>
+    <div class="settings-row">
+      <div class="settings-row-info">
+        <div class="settings-row-label">远程服务器</div>
+        <div class="settings-row-desc">在「更多 → 服务器」监控远程 SSH 服务器状态；不用可关，关后隐藏该标签。</div>
+      </div>
+      <div class="settings-row-actions">
+        <label class="hig-switch" aria-label="远程服务器">
+          <input id="chkHostsEnabled" type="checkbox" checked />
           <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
         </label>
       </div>
@@ -861,7 +918,7 @@ flowchart LR
           <span>应用更新</span>
           <span id="settingsUpdateDot" class="update-blue-dot" style="display:none;" title="有新版本可更新" aria-label="有新版本可更新"></span>
         </div>
-        <div class="settings-row-desc">小版本默认自动静默更新；有大版本时自动提醒，点击即可原地更新。</div>
+        <div class="settings-row-desc">热更新默认自动静默完成；发现新版安装包时自动亮灯提醒，点击即可原地更新。</div>
       </div>
       <div class="settings-row-actions">
         <button id="btnCheckAppUpdates" class="btn xs" type="button">检查更新</button>
@@ -870,7 +927,6 @@ flowchart LR
     <div id="appUpdateStatusBanner" class="update-status-banner" style="display:none;">
       <div class="update-status-head">
         <span id="appUpdateStatusText">尚未检查更新</span>
-        <button id="btnOpenUpdateDownload" class="btn xs primary" type="button" style="display:none;">前往下载 ↗</button>
       </div>
       <p id="appUpdateStatusNotes" class="update-status-notes" style="display:none;"></p>
     </div>
@@ -882,6 +938,17 @@ flowchart LR
       <div class="settings-row-actions">
         <button id="btnReopenOnboarding" class="btn xs" type="button">预览引导弹窗</button>
         <button id="btnFeedbackReport" class="btn xs" type="button">反馈/报告问题</button>
+      </div>
+    </div>
+    <div id="settingsNativeMaintRow" class="settings-row" style="display:none;">
+      <div class="settings-row-info">
+        <div class="settings-row-label">服务与快捷入口</div>
+        <div class="settings-row-desc">查看内置协作与 MCP 服务日志、在浏览器打开页面，或重启内置服务。</div>
+      </div>
+      <div class="settings-row-actions">
+        <button id="btnSettingsOpenLog" class="btn xs" type="button">查看日志</button>
+        <button id="btnSettingsOpenBrowser" class="btn xs" type="button">浏览器打开</button>
+        <button id="btnSettingsRestartSrv" class="btn xs" type="button">重启服务</button>
       </div>
     </div>
   </div>
@@ -1027,14 +1094,17 @@ flowchart LR
   </div>
 </dialog>
 
-<!-- FIRST-LAUNCH ONBOARDING WIZARD DIALOG (4 STEPS) -->
+<!-- FIRST-LAUNCH ONBOARDING WIZARD DIALOG (5 STEPS) -->
 <dialog id="onboardingDialog" aria-labelledby="onbDialogTitle">
   <div class="onb-header">
     <div>
       <h3 id="onbDialogTitle" style="margin:0;">欢迎使用 Gemini Cooperation</h3>
       <p class="onb-subtitle">5 步完成初始配置，了解权限、额度双通道、接入 AI 工具与安全规范</p>
     </div>
-    <button type="button" id="btnOnbSkipTop" class="btn xs">稍后配置</button>
+    <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+      <button type="button" id="btnOnbSkipTop" class="btn xs">稍后配置</button>
+      <button type="button" id="btnOnbCloseTop" class="btn xs" aria-label="关闭弹窗" style="display:none;">✕</button>
+    </div>
   </div>
 
   <div class="onb-stepper" role="tablist" aria-label="引导步骤">
@@ -1060,6 +1130,7 @@ flowchart LR
     </button>
   </div>
 
+  <div class="onb-body" id="onbScrollBody">
   <!-- Step 1: Welcome & Quick Overview -->
   <div class="onb-panel active" data-onb-panel="1">
     <div class="onb-card">
@@ -1188,6 +1259,7 @@ flowchart LR
       <div class="onb-card-desc">AI 第一次改文件或跑命令时要输本机 PIN 确认；「MCP」标签页能实时看到是谁调用了什么，不对劲可点「急停」。不用时在设置里关掉开关即可断开。</div>
     </div>
   </div>
+  </div>
 
   <div class="onb-footer">
     <button type="button" id="btnOnbPrev" class="btn" style="visibility:hidden;">上一步</button>
@@ -1261,17 +1333,23 @@ flowchart LR
 <dialog id="hostModalDialog" class="update-result-dialog host-modal-dialog" aria-labelledby="hostModalTitle">
   <form id="hostModalForm" method="dialog">
     <div class="update-result-head">
-      <h3 id="hostModalTitle" class="update-result-title">添加远程主机</h3>
+      <h3 id="hostModalTitle" class="update-result-title">添加远程服务器</h3>
       <button type="button" id="btnCloseHostModal" class="btn xs" aria-label="关闭弹窗">✕</button>
     </div>
     <div class="update-result-body host-modal-body">
-      <label class="host-field">
-        <span class="host-field-label">主机名称（可选）</span>
-        <input id="hostNameInput" type="text" maxlength="60" placeholder="例如：Altare US-LAX" />
-      </label>
       <div class="host-field-row">
         <label class="host-field" style="flex:1;">
-          <span class="host-field-label">主机地址</span>
+          <span class="host-field-label">服务器名称（可选）</span>
+          <input id="hostNameInput" type="text" maxlength="60" placeholder="例如：Altare US-LAX" />
+        </label>
+        <label class="host-field" style="width:120px;">
+          <span class="host-field-label">用户名</span>
+          <input id="hostUserInput" type="text" value="root" required />
+        </label>
+      </div>
+      <div class="host-field-row">
+        <label class="host-field" style="flex:1;">
+          <span class="host-field-label">服务器地址</span>
           <input id="hostAddrInput" type="text" required placeholder="us-lax01.altare.global" />
         </label>
         <label class="host-field" style="width:96px;">
@@ -1279,16 +1357,10 @@ flowchart LR
           <input id="hostPortInput" type="number" min="1" max="65535" value="22" required />
         </label>
       </div>
-      <div class="host-field-row">
-        <label class="host-field" style="width:128px;">
-          <span class="host-field-label">用户名</span>
-          <input id="hostUserInput" type="text" value="root" required />
-        </label>
-        <label class="host-field" style="flex:1;">
-          <span class="host-field-label">私钥路径（留空走 ssh-agent）</span>
-          <input id="hostKeyInput" type="text" value="~/.ssh/id_ed25519" placeholder="~/.ssh/id_ed25519" />
-        </label>
-      </div>
+      <label class="host-field">
+        <span class="host-field-label">SSH 私钥（直接粘贴，留空走 ssh-agent）</span>
+        <textarea id="hostKeyInput" rows="5" spellcheck="false" autocomplete="off" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----&#10;...&#10;-----END OPENSSH PRIVATE KEY-----"></textarea>
+      </label>
       <div id="hostTestResult" class="host-test-result" style="display:none;"></div>
     </div>
     <div class="update-result-foot">
@@ -1300,9 +1372,31 @@ flowchart LR
   </form>
 </dialog>
 
-<div id="updateRestartPill" class="update-restart-pill" role="status" aria-live="polite" aria-hidden="true">
-  <span class="update-restart-spinner" aria-hidden="true"></span>
-  <span id="updateRestartPillText">将在 3 秒后重启…</span>
+<div id="updateRestartPill" class="update-capsule" role="status" aria-live="polite" aria-hidden="true" data-stage="downloading">
+  <div class="uc-track">
+    <div class="uc-step" data-uc-step="download">
+      <span class="uc-dot" aria-hidden="true"></span>
+      <span class="uc-step-label">下载</span>
+    </div>
+    <span class="uc-sep" aria-hidden="true"></span>
+    <div class="uc-step" data-uc-step="install">
+      <span class="uc-dot" aria-hidden="true"></span>
+      <span class="uc-step-label">安装</span>
+    </div>
+    <span class="uc-sep" aria-hidden="true"></span>
+    <div class="uc-step" data-uc-step="restart">
+      <span class="uc-dot" aria-hidden="true"></span>
+      <span class="uc-step-label">重启</span>
+    </div>
+  </div>
+  <div class="uc-detail">
+    <span id="updateRestartPillText" class="uc-detail-text">准备下载…</span>
+    <span id="updateCapsuleMeta" class="uc-detail-meta" style="display:none;"></span>
+    <button type="button" id="btnUpdateCapsuleRetry" class="uc-action-btn" style="display:none;">重试</button>
+    <button type="button" id="btnUpdateCapsuleBrowser" class="uc-action-btn uc-action-btn-secondary" style="display:none;">浏览器下载</button>
+    <button type="button" id="btnUpdateCapsuleClose" class="uc-close-btn" style="display:none;" aria-label="关闭">✕</button>
+  </div>
+  <div class="uc-progress-bar" aria-hidden="true"><div id="updateCapsuleFill" class="uc-progress-fill"></div></div>
 </div>
 <div id="toast"></div>
 `;

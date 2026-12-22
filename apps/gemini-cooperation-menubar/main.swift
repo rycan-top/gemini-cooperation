@@ -19,6 +19,8 @@ let HOT_BUNDLE_PUBLIC_KEY_B64 = "nLlA2Ya78W/jCdxvcb+rS2O0OyziuZlSLLkqqHzk9wQ="
 
 final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler, UNUserNotificationCenterDelegate {
     var statusItem: NSStatusItem!
+    var statusPopover: NSPopover?
+    var statusPopoverVC: MenubarStatusPopoverViewController?
     var panel: FloatingPanel!
     var webView: DragInterceptWebView!
     var hotKeyToggleRef: EventHotKeyRef?
@@ -54,7 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     // Embedded standalone Node.js server lifecycle state
     var embeddedServerProcess: Process?
     var embeddedServerLogHandle: FileHandle?
-    var serverMode: String = "cooperation"
+    var serverMode: String = "mcp"
     var isEmbeddedServerOwned: Bool = false
     var serverStatusText: String = "正在检测本地服务..."
     var serverRestartAttempts: Int = 0
@@ -165,10 +167,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     func applicationDidFinishLaunching(_ notification: Notification) {
         showDockIcon = UserDefaults.standard.bool(forKey: "showDockIcon")
         NSApp.setActivationPolicy(showDockIcon ? .regular : .accessory)
-        if let savedMode = UserDefaults.standard.string(forKey: "cooperationServerMode"),
-           savedMode == "mcp" || savedMode == "cooperation" {
-            serverMode = savedMode
-        }
+        // Always run unified Collaboration + Mac MCP engine (:3847 + :3848);
+        // users control MCP feature visibility directly inside App Settings.
+        serverMode = "mcp"
+        UserDefaults.standard.set("mcp", forKey: "cooperationServerMode")
         if UserDefaults.standard.object(forKey: "replyNotifyEnabled") != nil {
             replyNotifyEnabled = UserDefaults.standard.bool(forKey: "replyNotifyEnabled")
         }

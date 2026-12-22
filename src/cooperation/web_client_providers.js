@@ -322,7 +322,7 @@ export const CLIENT_SCRIPT_PART = `
             html += '<div style="margin-top:8px;font-variant-numeric:tabular-nums;">余额：<b>' + esc(snap.balance.amount) + " " + esc(snap.balance.currency || "") + "</b></div>";
           }
           if (isMuse) {
-            html += '<div class="card-meta" style="margin-top:6px;">前提：需先在本机下载并安装 Muse 桌面端（Muse.app）且登录账号。Muse 仅按周限额计费（无 5 小时额度），平时打开 Muse 设置时自动无感同步，绝不弹窗。</div>';
+            html += '<div class="card-meta" style="margin-top:6px;">需安装并登录 Muse.app；仅按周计费，打开设置自动同步。</div>';
           }
           if (snap && snap.note) html += '<div class="card-meta" style="margin-top:6px;">' + esc(snap.note) + "</div>";
           if (p.adapter === "balance_api" && !acct.hasKey) {
@@ -331,7 +331,7 @@ export const CLIENT_SCRIPT_PART = `
           }
           // Calibration fold: Muse only has weekly quota (no 5h window); other subscription providers support dual-pool
           if (isMuse) {
-            html += '<details style="margin-top:10px;"><summary class="card-meta" style="cursor:pointer;">手动校准周限额（未安装或未运行 Muse.app 时备用）</summary>' +
+            html += '<details style="margin-top:10px;"><summary class="card-meta" style="cursor:pointer;">手动校准周限额</summary>' +
               '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;align-items:center;">' +
               '<input id="provCalLabel" type="text" placeholder="周期名（周限额）" value="' + esc(cal.label || "周限额") + '" style="width:96px;">' +
               '<input id="provCalPct" type="number" min="0" max="100" placeholder="已用 %" value="' + (cal.usedPercent !== undefined ? esc(String(cal.usedPercent)) : "") + '" style="width:82px;">' +

@@ -319,9 +319,10 @@ extension AppDelegate {
         if subrole == "AXDialog" { return true }
         let lower = axStringAttr(win, kAXTitleAttribute as String).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let dialogTitles: Set<String> = [
-            "设置", "偏好设置", "用量限额", "用量", "常规", "外观", "快捷键",
-            "扩展程序", "权限", "关于", "调试",
-            "settings", "preferences", "usage limits", "usage",
+            "设置", "偏好设置", "任务设置", "用量限额", "用量", "使用限额", "常规", "通用", "外观", "快捷键",
+            "扩展程序", "已关联的应用", "关联的应用", "快速查看", "权限", "账号", "帐户", "隐私", "通知", "关于", "调试",
+            "settings", "preferences", "tasks", "usage limits", "usage", "general", "appearance", "shortcuts",
+            "extensions", "connected apps", "connectors", "computer use", "quick look", "account", "privacy", "notifications", "about",
         ]
         return dialogTitles.contains(lower)
     }

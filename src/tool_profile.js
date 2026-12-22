@@ -5,12 +5,12 @@ import { homeDir } from "./platform.js";
 /**
  * MCP tool exposure groups -- scenario-based, model-switchable.
  *
- *   coding       (default, 21 tools) core coding loop: files/search/edit/shell/git/handoff/pipeline/doctor
- *   desktop      (15 tools) macOS GUI apps, clipboard, screenshot, AppleScript, browser check
- *   terminal     (13 tools) interactive terminal sessions (iTerm2/Terminal/tmux/WezTerm/Kitty) + background shells
- *   antigravity  (14 tools) Antigravity Desktop/CLI orchestration, worktrees, workspace & git handoff
- *   cooperation  (21 tools) prompts, folders, conversations, task queue & reverse research bridge
- *   all          (70 tools) full toolset across all scenarios
+ *   coding       (default, 15 tools) core coding loop: files/search/edit/shell/git/pipeline + find_tools/invoke_tool
+ *   desktop      (14 tools) macOS GUI apps, clipboard, screenshot, AppleScript, browser check
+ *   terminal     (14 tools) interactive terminal sessions (iTerm2/Terminal/tmux/WezTerm/Kitty) + background shells
+ *   antigravity  (15 tools) Antigravity Desktop/CLI orchestration, worktrees, workspace & git handoff
+ *   cooperation  (22 tools) prompts, folders, conversations, task queue & reverse research bridge
+ *   all          (71 tools) full toolset across all scenarios
  *
  * The model can narrow or widen groups autonomously via the always-visible
  * `switch_tool_profile` meta tool; unset/invalid values fall back to "coding".
@@ -27,12 +27,12 @@ export const LEGACY_TOOL_PROFILE_MAP = {
 };
 
 export const TOOL_PROFILE_OPTIONS = [
-  { value: "coding", label: "编程研发", tool_count: 21, desc: "核心读写/检索/批量编辑/补丁/Shell/Git 交接/批处理流水线（默认，省 Token）" },
-  { value: "desktop", label: "桌面与浏览器", tool_count: 15, desc: "macOS 应用/剪贴板/截图/AppleScript/页面检视/桌面任务" },
-  { value: "terminal", label: "终端与后台进程", tool_count: 13, desc: "iTerm2/Terminal/tmux/WezTerm/Kitty 会话控制与后台 Shell" },
-  { value: "antigravity", label: "Antigravity 编排", tool_count: 14, desc: "Antigravity 桌面/CLI 委派、Worktree 隔离与 Git 交接" },
-  { value: "cooperation", label: "协作、队列与调研", tool_count: 21, desc: "提示词库、会话整理、任务队列与反向调研桥" },
-  { value: "all", label: "全部工具", tool_count: 70, desc: "一次性启用全部 70 个工具（按需切换，工具定义 Token 开销较大）" },
+  { value: "coding", label: "编程研发", tool_count: 15, desc: "精简核心读写/检索/编辑/Shell/Git/流水线 + find_tools/invoke_tool 元工具（默认，极致省 Token）" },
+  { value: "desktop", label: "桌面与浏览器", tool_count: 14, desc: "macOS 应用/剪贴板/截图/AppleScript/页面检视/桌面任务" },
+  { value: "terminal", label: "终端与后台进程", tool_count: 14, desc: "iTerm2/Terminal/tmux/WezTerm/Kitty 会话控制与后台 Shell" },
+  { value: "antigravity", label: "Antigravity 编排", tool_count: 15, desc: "Antigravity 桌面/CLI 委派、Worktree 隔离与 Git 交接" },
+  { value: "cooperation", label: "协作、队列与调研", tool_count: 22, desc: "提示词库、会话整理、任务队列与反向调研桥" },
+  { value: "all", label: "全部工具", tool_count: 71, desc: "一次性启用全部 71 个工具（非必要勿切，推荐直接用 find_tools + invoke_tool 省 Token）" },
 ];
 
 export function isRecognizedToolProfile(raw) {

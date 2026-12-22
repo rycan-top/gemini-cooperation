@@ -17,26 +17,20 @@ import { homeDir } from "./platform.js";
  * The switch tool and doctor tool are in every group.
  */
 export const DEV_CODING_TOOLS = new Set([
-  "get_active_workspace",
-  "set_active_workspace",
-  "read_handoff",
-  "write_handoff",
   "get_git_review_summary",
   "project_tree",
   "file_outline",
-  "get_repo_map",
   "read_file",
   "batch_read_files",
   "search_files",
   "find_symbol_refs",
   "edit_file",
   "write_file",
-  "apply_patch",
-  "rollback_file",
   "run_shell",
   "run_pipeline",
   "diagnose_changes",
-  "mac_mcp_doctor",
+  "find_tools",
+  "invoke_tool",
   "switch_tool_profile",
 ]);
 
@@ -55,9 +49,8 @@ export const DESKTOP_TOOLS = new Set([
   "start_desktop_task",
   "get_desktop_task_status",
   "inspect_web_page",
-  "voyager_probe",
-  "voyager_probe_report",
-  "mac_mcp_doctor",
+  "find_tools",
+  "invoke_tool",
   "switch_tool_profile",
 ]);
 
@@ -74,7 +67,8 @@ export const TERMINAL_TOOLS = new Set([
   "read_shell_job",
   "list_shell_jobs",
   "stop_shell_job",
-  "mac_mcp_doctor",
+  "find_tools",
+  "invoke_tool",
   "switch_tool_profile",
 ]);
 
@@ -92,7 +86,8 @@ export const ANTIGRAVITY_TOOLS = new Set([
   "read_handoff",
   "write_handoff",
   "get_git_review_summary",
-  "mac_mcp_doctor",
+  "find_tools",
+  "invoke_tool",
   "switch_tool_profile",
 ]);
 
@@ -117,7 +112,8 @@ export const COOPERATION_TOOLS = new Set([
   "start_gemini_research",
   "get_gemini_research_status",
   "list_gemini_research_jobs",
-  "mac_mcp_doctor",
+  "find_tools",
+  "invoke_tool",
   "switch_tool_profile",
 ]);
 
