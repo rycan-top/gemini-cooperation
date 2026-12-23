@@ -4,6 +4,21 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  getResponseGuardStats,
+  onSessionBudgetWarn,
+  resetResponseGuardState,
+} from "../response_guard.js";
+import {
+  acknowledgeRuntimeSchema,
+  checkRuntimeSchemaChange,
+} from "../schema_lock.js";
+import {
+  importScannedIdeMcpServers,
+  listExternalMcpView,
+  parseAndUpsertExternalMcpInput,
+  removeExternalMcpServer,
+} from "../mcp_hub.js";
 import { buildCooperationRouteContext } from "./web_router_helpers.js";
 import {
   addQueueItem,
@@ -76,6 +91,7 @@ import { handlePinRoutes } from "./routes/pin.js";
 import { handleResearchBridgeRoutes } from "./routes/research_bridge.js";
 import { handleProvidersRoutes } from "./routes/providers.js";
 import { handleHostsRoutes } from "./routes/hosts.js";
+import { handleAgentsRoutes } from "./routes/agents.js";
 import { checkForUpdates, checkForHotUpdate, getCurrentAppVersion, getHotUpdateRuntimeInfo } from "./updater.js";
 import {
   expandTilde,
@@ -324,6 +340,10 @@ toolEvents.on("research_job_updated", (detail) => {
   broadcastSse("research_job", detail);
 });
 
+onSessionBudgetWarn((stats) => {
+  broadcastSse("session_budget_warn", stats);
+});
+
 toolEvents.on("file_snapshot", async ({ path: filePath, snapshot }) => {
   if (!filePath || !snapshot?.id) return;
   try {
@@ -466,6 +486,7 @@ export async function handleCooperationRequest(req, res, pathname, url) {
   if (await handleResearchBridgeRoutes(req, res, effectivePath, url, routeCtx)) return true;
   if (await handleProvidersRoutes(req, res, effectivePath, url, routeCtx)) return true;
   if (await handleHostsRoutes(req, res, effectivePath, url, routeCtx)) return true;
+  if (await handleAgentsRoutes(req, res, effectivePath, url, routeCtx)) return true;
 
   pathname = effectivePath;
 
@@ -584,6 +605,88 @@ export async function handleCooperationRequest(req, res, pathname, url) {
       home_dir: homeDir(),
       capabilities: platformCapabilities(),
     });
+    return true;
+  }
+
+  if (pathname === "/api/cooperation/session-budget" && req.method === "GET") {
+    sendJson(res, 200, {
+      ok: true,
+      ...getResponseGuardStats(),
+    });
+    return true;
+  }
+
+  if (pathname === "/api/cooperation/session-budget/reset" && req.method === "POST") {
+    if (!verifyMutationAuth(req, res)) return true;
+    resetResponseGuardState();
+    const stats = getResponseGuardStats();
+    broadcastSse("session_budget_reset", stats);
+    sendJson(res, 200, { ok: true, ...stats });
+    return true;
+  }
+
+  if (pathname === "/api/cooperation/schema-status" && req.method === "GET") {
+    try {
+      const status = await checkRuntimeSchemaChange();
+      sendJson(res, 200, status);
+    } catch (err) {
+      sendJson(res, 500, { ok: false, needs_resync: false, error: err?.message || String(err) });
+    }
+    return true;
+  }
+
+  if (pathname === "/api/cooperation/schema-status/ack" && req.method === "POST") {
+    if (!verifyMutationAuth(req, res)) return true;
+    try {
+      const status = await acknowledgeRuntimeSchema();
+      broadcastSse("schema_status_updated", status);
+      sendJson(res, 200, status);
+    } catch (err) {
+      sendJson(res, 500, { ok: false, error: err?.message || String(err) });
+    }
+    return true;
+  }
+
+  if (pathname === "/api/cooperation/mcp-hub" && req.method === "GET") {
+    sendJson(res, 200, listExternalMcpView());
+    return true;
+  }
+
+  if (pathname === "/api/cooperation/mcp-hub/import" && req.method === "POST") {
+    if (!verifyMutationAuth(req, res)) return true;
+    try {
+      const body = await readJsonBody(req);
+      const out = await parseAndUpsertExternalMcpInput(body || {});
+      broadcastSse("mcp_hub_updated", out);
+      sendJson(res, 200, out);
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: err?.message || String(err) });
+    }
+    return true;
+  }
+
+  if (pathname === "/api/cooperation/mcp-hub/scan-import" && req.method === "POST") {
+    if (!verifyMutationAuth(req, res)) return true;
+    try {
+      const out = await importScannedIdeMcpServers();
+      broadcastSse("mcp_hub_updated", out);
+      sendJson(res, 200, out);
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: err?.message || String(err) });
+    }
+    return true;
+  }
+
+  if (pathname.startsWith("/api/cooperation/mcp-hub/") && req.method === "DELETE") {
+    if (!verifyMutationAuth(req, res)) return true;
+    try {
+      const name = decodeURIComponent(pathname.slice("/api/cooperation/mcp-hub/".length));
+      const out = await removeExternalMcpServer(name);
+      broadcastSse("mcp_hub_updated", out);
+      sendJson(res, 200, out);
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: err?.message || String(err) });
+    }
     return true;
   }
 
@@ -800,6 +903,9 @@ export async function handleCooperationRequest(req, res, pathname, url) {
         }
       }
       if (body.news_enabled !== undefined) setSetting("news_enabled", body.news_enabled ? "1" : "0");
+      if (body.news_extra_sources_enabled !== undefined) {
+        setSetting("news_extra_sources_enabled", body.news_extra_sources_enabled ? "1" : "0");
+      }
       if (body.hosts_enabled !== undefined) setSetting("hosts_enabled", body.hosts_enabled ? "1" : "0");
       if (body.onboarding_completed !== undefined) {
         setSetting("onboarding_completed", body.onboarding_completed ? "1" : "0");

@@ -783,7 +783,7 @@ export const COOPERATION_STYLE = `  :root {
     align-items: center;
     margin-bottom: 14px;
   }
-  input[type="text"], input[type="search"], textarea, select {
+  input[type="text"], input[type="search"], input[type="url"], textarea, select {
     background: var(--panel);
     color: var(--text);
     border: 1px solid var(--border-strong);

@@ -65,6 +65,7 @@ export async function handleNewsRoutes(req, res, pathname, url, ctx = {}) {
       url?.searchParams?.get("force") === "1" ||
       url?.searchParams?.get("force") === "true";
 
+    const extraSourcesEnabled = getSetting("news_extra_sources_enabled", "0") === "1";
     const result = await getIntelFeedView({
       tab,
       onlyUnread,
@@ -72,6 +73,7 @@ export async function handleNewsRoutes(req, res, pathname, url, ctx = {}) {
       language,
       query,
       force,
+      includeExtraSources: extraSourcesEnabled || tab === "github" || tab === "forum",
       onSummarized: (sumRes) => {
         ctx.broadcastSse?.("news_updated", {
           action: "summarized",
@@ -79,7 +81,7 @@ export async function handleNewsRoutes(req, res, pathname, url, ctx = {}) {
         });
       },
     });
-    sendJson(res, 200, result);
+    sendJson(res, 200, { ...result, extra_sources_enabled: extraSourcesEnabled });
     return true;
   }
 
@@ -116,6 +118,14 @@ export async function handleNewsRoutes(req, res, pathname, url, ctx = {}) {
     return true;
   }
 
+  const visibleUnreadCount = (tabCounts, fallbackTotal) => {
+    if (getSetting("news_extra_sources_enabled", "0") === "1") return fallbackTotal;
+    if (tabCounts && typeof tabCounts === "object") {
+      return Number(tabCounts.hot?.unread || 0) + Number(tabCounts.official?.unread || 0);
+    }
+    return fallbackTotal;
+  };
+
   const stateMatch = pathname.match(/^\/api\/cooperation\/news\/items\/(\d+)\/state$/);
   if (stateMatch && req.method === "POST") {
     if (ctx.verifyMutationAuth && !ctx.verifyMutationAuth(req, res)) return true;
@@ -125,14 +135,15 @@ export async function handleNewsRoutes(req, res, pathname, url, ctx = {}) {
       sendJson(res, 400, outcome);
       return true;
     }
+    const effectiveTotalUnread = visibleUnreadCount(outcome.tab_counts, outcome.total_unread);
     ctx.broadcastSse?.("news_updated", {
       action: "state",
       id: Number(stateMatch[1]),
       state: outcome.item?.user_state,
       tab_counts: outcome.tab_counts,
-      total_unread: outcome.total_unread,
+      total_unread: effectiveTotalUnread,
     });
-    sendJson(res, 200, outcome);
+    sendJson(res, 200, { ...outcome, total_unread: effectiveTotalUnread });
     return true;
   }
 
@@ -144,15 +155,18 @@ export async function handleNewsRoutes(req, res, pathname, url, ctx = {}) {
       sendJson(res, 404, outcome);
       return true;
     }
+    const effectiveTotalUnread = outcome.tab_counts
+      ? visibleUnreadCount(outcome.tab_counts, outcome.total_unread)
+      : outcome.total_unread;
     if (outcome.tab_counts) {
       ctx.broadcastSse?.("news_updated", {
         action: "ask",
         id: Number(askMatch[1]),
         tab_counts: outcome.tab_counts,
-        total_unread: outcome.total_unread,
+        total_unread: effectiveTotalUnread,
       });
     }
-    sendJson(res, 200, outcome);
+    sendJson(res, 200, { ...outcome, total_unread: effectiveTotalUnread });
     return true;
   }
 
@@ -165,13 +179,14 @@ export async function handleNewsRoutes(req, res, pathname, url, ctx = {}) {
       sendJson(res, 400, outcome);
       return true;
     }
+    const effectiveTotalUnread = visibleUnreadCount(outcome.tab_counts, outcome.total_unread);
     ctx.broadcastSse?.("news_updated", {
       action: "mark_day_read",
       day_key: dayReadMatch[1],
       tab_counts: outcome.tab_counts,
-      total_unread: outcome.total_unread,
+      total_unread: effectiveTotalUnread,
     });
-    sendJson(res, 200, outcome);
+    sendJson(res, 200, { ...outcome, total_unread: effectiveTotalUnread });
     return true;
   }
 

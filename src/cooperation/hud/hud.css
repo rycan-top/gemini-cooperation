@@ -390,6 +390,7 @@ button.mcp-layer-chip:focus-visible {
 
 #view-mcp input[type="text"],
 #view-mcp input[type="search"],
+#view-mcp input[type="url"],
 #view-mcp select {
   background: var(--panel-solid);
   border-color: var(--border-strong);
@@ -1338,6 +1339,85 @@ button.mcp-layer-chip:focus-visible {
   opacity: 0.72;
 }
 .home-update-dismiss:hover { opacity: 1; }
+
+.long-session-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 14px;
+  background: color-mix(in srgb, #D97706 11%, var(--panel-solid));
+  border-bottom: 1px solid color-mix(in srgb, #D97706 30%, var(--border));
+  color: var(--text);
+  font-size: var(--fs-sm);
+  flex-wrap: wrap;
+}
+[data-theme="dark"] .long-session-banner {
+  background: color-mix(in srgb, #F59E0B 14%, var(--panel-solid));
+  border-bottom-color: color-mix(in srgb, #F59E0B 32%, var(--border));
+}
+.long-session-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-weight: 500;
+}
+.long-session-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #D97706;
+  flex-shrink: 0;
+}
+.long-session-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.settings-inline-num {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--bg-soft, rgba(127, 127, 127, 0.08));
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 2px 7px;
+}
+.settings-inline-num input {
+  width: 44px;
+  text-align: center;
+}
+.audit-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.audit-kpi-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 10px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--panel-solid);
+}
+.audit-kpi-lbl {
+  font-size: 11px;
+  color: var(--muted);
+}
+.audit-kpi-val {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.audit-kpi-val.is-warn {
+  color: var(--danger, #c0392b);
+}
 
 /* 3-Stage Liquid Glass Update Capsule (Song/Ink aesthetic × Apple HIG, top-center, zero backdrop) */
 .update-capsule {
@@ -4679,6 +4759,20 @@ dialog#onboardingDialog[open] {
   display: flex;
   flex-direction: column;
   gap: 3px;
+  text-align: left;
+  cursor: pointer;
+  width: 100%;
+  font: inherit;
+  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
+}
+.mcp-scenario-chip:hover {
+  border-color: var(--accent, #2563eb);
+  background: color-mix(in srgb, var(--accent, #2563eb) 5%, var(--panel-solid));
+}
+.mcp-scenario-chip.active {
+  border-color: var(--accent, #2563eb);
+  background: color-mix(in srgb, var(--accent, #2563eb) 10%, var(--panel-solid));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent, #2563eb) 35%, transparent);
 }
 
 .mcp-scenario-chip-head {

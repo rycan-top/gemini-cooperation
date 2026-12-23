@@ -612,6 +612,9 @@ export async function handleVerifyGateRoutes(req, res, pathname, url, ctx) {
         const control = setControlReplyNotify({
           enabled: body.enabled ?? body.reply_notify_enabled,
           skipFrontmost: body.skip_frontmost ?? body.reply_notify_skip_frontmost,
+          longSessionRemindEnabled: body.long_session_remind_enabled ?? body.longSessionRemindEnabled,
+          longSessionTurnThreshold: body.long_session_turn_threshold ?? body.longSessionTurnThreshold,
+          longSessionCharThreshold: body.long_session_char_threshold ?? body.longSessionCharThreshold,
         });
         ctx.broadcastSse("control_state", { control, interrupted: 0 });
         sendJson(res, 200, { ok: true, control });

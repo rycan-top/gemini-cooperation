@@ -1463,6 +1463,8 @@
       renderVerifyGate(payload);
     } else if (eventName === "external_sync") {
       document.getElementById("extSyncPill")?.classList.add("visible");
+    } else if (eventName === "session_budget_warn" || eventName === "session_budget_reset") {
+      window.__onSessionBudgetEvent?.(eventName, payload);
     }
   };
 

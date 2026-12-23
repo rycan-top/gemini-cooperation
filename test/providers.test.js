@@ -14,7 +14,8 @@ assert.deepEqual(cfg.providers.filter(p => p.enabled).map(p => p.id), ["gemini",
 assert.equal(cfg.providers.length, 8);
 
 // save/load roundtrip, disable+delete+custom
-cfg.providers.find(p => p.id === "muse").accounts[0].calibration = { usedPercent: 28, resetAt: "2026-12-23T00:00:00Z" };
+const futureResetAt = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+cfg.providers.find(p => p.id === "muse").accounts[0].calibration = { usedPercent: 28, resetAt: futureResetAt };
 cfg.providers.push({ id: "custom-x", name: "CustomX", enabled: true, order: 9, adapter: "manual", activeAccountId: "custom-x-main", accounts: [{ id: "custom-x-main", label: "主账号" }] });
 saveProvidersConfig(cfg);
 cfg = loadProvidersConfig();
@@ -45,7 +46,7 @@ assert.equal(sanitizeConfig({ providers: [{ id: "a" }, { id: "a" }, {}] }).provi
 const aliasCfg = sanitizeConfig({
   providers: [
     { id: "gemini", name: "Gemini", adapter: "oauth_quota", accounts: [{ id: "gem-main", label: "主账号" }] },
-    { id: "muse", name: "Muse", adapter: "muse_app", accounts: [{ id: "muse-free", label: "免费版", calibration: { usedPercent: 40, resetAt: "2026-12-23T00:00:00Z" } }] },
+    { id: "muse", name: "Muse", adapter: "muse_app", accounts: [{ id: "muse-free", label: "免费版", calibration: { usedPercent: 40, resetAt: futureResetAt } }] },
   ],
 });
 assert.equal(aliasCfg.providers[0].adapter, "gemini_existing");

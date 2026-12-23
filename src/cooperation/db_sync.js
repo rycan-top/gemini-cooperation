@@ -378,6 +378,8 @@ export function getAllSettings() {
     mcp_enabled: map.mcp_enabled === "1",
     // News defaults ON but lazy-loads on first 热点 tab open; explicit "0" hides the tab and stops fetching.
     news_enabled: map.news_enabled !== "0",
+    // Extra noisy feeds (GitHub Trending + Developer Forums) default OFF; user opts in when needed.
+    news_extra_sources_enabled: map.news_extra_sources_enabled === "1",
     // Remote SSH server monitor defaults ON inside 「更多」; explicit "0" hides it and stops polling.
     hosts_enabled: map.hosts_enabled !== "0",
     onboarding_completed: map.onboarding_completed === "1",

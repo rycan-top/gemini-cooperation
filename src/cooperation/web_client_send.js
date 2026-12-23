@@ -108,6 +108,71 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     renderQueueImagesBar();
   }
 
+  function compressQueueImageDataUrl(rawDataUrl, { maxEdge = 1440, jpegQuality = 0.84, minConvertBytes = 160_000 } = {}) {
+    return new Promise((resolve) => {
+      const fallback = () => {
+        const commaIdx = rawDataUrl.indexOf(",");
+        const base64 = commaIdx >= 0 ? rawDataUrl.slice(commaIdx + 1) : "";
+        const bytes = Math.round(base64.length * 0.75);
+        resolve({ dataUrl: rawDataUrl, base64, origBytes: bytes, finalBytes: bytes, width: 0, height: 0, compressed: false });
+      };
+      if (!rawDataUrl || typeof Image === "undefined" || typeof document === "undefined") return fallback();
+      const commaIdx = rawDataUrl.indexOf(",");
+      const origBase64 = commaIdx >= 0 ? rawDataUrl.slice(commaIdx + 1) : "";
+      const origBytes = Math.round(origBase64.length * 0.75);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const nw = img.naturalWidth || img.width || 0;
+          const nh = img.naturalHeight || img.height || 0;
+          if (!nw || !nh) return fallback();
+          const longest = Math.max(nw, nh);
+          const needsResize = longest > maxEdge;
+          if (!needsResize && origBytes <= minConvertBytes) {
+            return resolve({ dataUrl: rawDataUrl, base64: origBase64, origBytes, finalBytes: origBytes, width: nw, height: nh, compressed: false });
+          }
+          const scale = needsResize ? (maxEdge / longest) : 1;
+          const w = Math.max(1, Math.round(nw * scale));
+          const h = Math.max(1, Math.round(nh * scale));
+          const canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) return fallback();
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = "high";
+          ctx.drawImage(img, 0, 0, w, h);
+          let hasAlpha = false;
+          try {
+            const px = ctx.getImageData(0, 0, w, h).data;
+            for (let i = 3; i < px.length; i += 16) {
+              if (px[i] < 250) { hasAlpha = true; break; }
+            }
+          } catch {
+            hasAlpha = false;
+          }
+          let bestDataUrl = canvas.toDataURL("image/png");
+          if (!hasAlpha) {
+            const jpgUrl = canvas.toDataURL("image/jpeg", jpegQuality);
+            if (jpgUrl.length < bestDataUrl.length) bestDataUrl = jpgUrl;
+          }
+          const nextComma = bestDataUrl.indexOf(",");
+          const nextBase64 = nextComma >= 0 ? bestDataUrl.slice(nextComma + 1) : "";
+          const finalBytes = Math.round(nextBase64.length * 0.75);
+          if (!needsResize && finalBytes >= origBytes) {
+            return resolve({ dataUrl: rawDataUrl, base64: origBase64, origBytes, finalBytes: origBytes, width: nw, height: nh, compressed: false });
+          }
+          resolve({ dataUrl: bestDataUrl, base64: nextBase64, origBytes, finalBytes, width: w, height: h, compressed: finalBytes < origBytes || needsResize });
+        } catch {
+          fallback();
+        }
+      };
+      img.onerror = fallback;
+      img.src = rawDataUrl;
+    });
+  }
+  window.__compressQueueImageDataUrl = compressQueueImageDataUrl;
+
   function appendQueueImageFile(file) {
     if (!file) return;
     if (pendingImageAttachments.length >= MAX_QUEUE_IMAGES) {
@@ -115,18 +180,24 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       return;
     }
     const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = String(reader.result || "");
-      const commaIdx = dataUrl.indexOf(",");
-      const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : "";
-      if (!base64) return toast("图片读取失败");
+    reader.onload = async () => {
+      const rawDataUrl = String(reader.result || "");
+      if (!rawDataUrl) return toast("图片读取失败");
+      const out = await compressQueueImageDataUrl(rawDataUrl);
+      if (!out.base64) return toast("图片读取失败");
       if (pendingImageAttachments.length >= MAX_QUEUE_IMAGES) return;
+      const isJpeg = out.dataUrl.startsWith("data:image/jpeg");
+      const origName = file.name || ("image-" + (pendingImageAttachments.length + 1) + ".png");
+      const finalName = isJpeg ? origName.replace(/\\.png$/i, ".jpg") : origName;
       pendingImageAttachments.push({
-        name: file.name || ("image-" + (pendingImageAttachments.length + 1) + ".png"),
-        base64,
-        dataUrl,
+        name: finalName,
+        base64: out.base64,
+        dataUrl: out.dataUrl,
       });
       renderQueueImagesBar();
+      if (out.compressed && out.origBytes > out.finalBytes + 20_000) {
+        toast("已自动压缩图片 " + formatFileSize(out.origBytes) + " → " + formatFileSize(out.finalBytes) + "（省视觉 Token）");
+      }
     };
     reader.readAsDataURL(file);
   }
@@ -455,6 +526,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     return list.slice(0, 16);
   }
 
+  window.__runGeminiSelfHandoffFlow = runGeminiSelfHandoffFlow;
   async function runGeminiSelfHandoffFlow() {
     if (_selfHandoffPollTimer) {
       clearInterval(_selfHandoffPollTimer);

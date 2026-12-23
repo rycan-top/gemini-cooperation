@@ -93,6 +93,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
   }
 
   let newsFeatureEnabled = true;
+  let newsExtraSourcesEnabled = false;
 
   function applyNewsFeatureUi(enabled) {
     newsFeatureEnabled = enabled !== false;
@@ -102,9 +103,19 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     if (newsTabBtn) newsTabBtn.style.display = newsFeatureEnabled ? "" : "none";
     const chk = document.getElementById("chkNewsEnabled");
     if (chk) chk.checked = newsFeatureEnabled;
+    const extraRow = document.getElementById("rowNewsExtraSources");
+    if (extraRow) extraRow.style.display = newsFeatureEnabled ? "" : "none";
     if (!newsFeatureEnabled && document.getElementById("view-news")?.classList.contains("active")) {
       document.querySelector('.tab-btn[data-tab="quota"]')?.click();
     }
+  }
+
+  function applyNewsExtraSourcesUi(enabled) {
+    newsExtraSourcesEnabled = Boolean(enabled);
+    window.__NEWS_EXTRA_SOURCES_ENABLED__ = newsExtraSourcesEnabled;
+    window.__COOPERATION_NEWS__?.setExtraSourcesEnabled?.(newsExtraSourcesEnabled);
+    const chk = document.getElementById("chkNewsExtraSources");
+    if (chk) chk.checked = newsExtraSourcesEnabled;
   }
 
   let hostsFeatureEnabled = true;
@@ -232,6 +243,21 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     } catch (err) {
       applyNewsFeatureUi(!on);
       toast("保存资讯开关失败：" + (err?.message || err));
+    }
+  });
+
+  document.getElementById("chkNewsExtraSources")?.addEventListener("change", async (e) => {
+    const on = Boolean(e.target.checked);
+    try {
+      const res = await api("/api/cooperation/settings", {
+        method: "POST",
+        body: JSON.stringify({ news_extra_sources_enabled: on }),
+      });
+      applyNewsExtraSourcesUi(Boolean(res?.settings?.news_extra_sources_enabled));
+      toast(on ? "✓ 已开启 GitHub 与开发者论坛标签" : "✓ 已关闭 GitHub 与开发者论坛（仅看今日精华与大厂动态）");
+    } catch (err) {
+      applyNewsExtraSourcesUi(!on);
+      toast("保存扩展信源开关失败：" + (err?.message || err));
     }
   });
 
@@ -1662,6 +1688,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       ]);
       applyMcpFeatureUi(Boolean(settings.mcp_enabled));
       applyNewsFeatureUi(settings.news_enabled !== false);
+      applyNewsExtraSourcesUi(Boolean(settings.news_extra_sources_enabled));
       applyHostsFeatureUi(settings.hosts_enabled !== false);
       applyQuotaAlertSettingsUi(null);
       applyAutoUpdateSettingUi(settings.auto_check_updates !== false);
@@ -3998,19 +4025,31 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     },
     sendPayloadToGemini,
     selectNewChatTarget,
-    setQueueImageFromBase64: (b64, name = "screenshot.png") => {
+    setQueueImageFromBase64: async (b64, name = "screenshot.png") => {
       if (!b64) return;
       if (pendingImageAttachments.length >= MAX_QUEUE_IMAGES) {
         toast("单条最多附带 " + MAX_QUEUE_IMAGES + " 张图片");
         return;
       }
+      const rawDataUrl = "data:image/png;base64," + b64;
+      const out = typeof window.__compressQueueImageDataUrl === "function"
+        ? await window.__compressQueueImageDataUrl(rawDataUrl)
+        : { dataUrl: rawDataUrl, base64: b64, origBytes: 0, finalBytes: 0, compressed: false };
+      if (pendingImageAttachments.length >= MAX_QUEUE_IMAGES) return;
+      const finalName = out.dataUrl.startsWith("data:image/jpeg") ? name.replace(/\\.png$/i, ".jpg") : name;
       pendingImageAttachments.push({
-        name,
-        base64: b64,
-        dataUrl: "data:image/png;base64," + b64,
+        name: finalName,
+        base64: out.base64 || b64,
+        dataUrl: out.dataUrl || rawDataUrl,
       });
       renderQueueImagesBar();
-      toast("已附带区域截图（共 " + pendingImageAttachments.length + " 张）");
+      if (out.compressed && out.origBytes > out.finalBytes + 20_000) {
+        const kb0 = Math.round(out.origBytes / 1024);
+        const kb1 = Math.round(out.finalBytes / 1024);
+        toast("已附带区域截图（压缩 " + kb0 + "KB → " + kb1 + "KB，共 " + pendingImageAttachments.length + " 张）");
+      } else {
+        toast("已附带区域截图（共 " + pendingImageAttachments.length + " 张）");
+      }
     },
   };
 
@@ -4150,7 +4189,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         }
       } catch {}
     });
-    for (const evtName of ["tool_event", "control_state", "changes_updated", "workspace_changed", "verify_gate", "external_sync", "pin_state", "pin_approval_required", "tunnel_updated", "research_job", "news_updated"]) {
+    for (const evtName of ["tool_event", "control_state", "changes_updated", "workspace_changed", "verify_gate", "external_sync", "pin_state", "pin_approval_required", "tunnel_updated", "research_job", "news_updated", "session_budget_warn", "session_budget_reset", "schema_status_updated", "mcp_hub_updated"]) {
       es.addEventListener(evtName, (e) => {
         try {
           window.__onCooperationSseEvent?.(evtName, JSON.parse(e.data || "{}"));
@@ -4175,6 +4214,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
   loadState().then(() => {
     if (state?.settings) {
       applyNewsFeatureUi(state.settings.news_enabled !== false);
+      applyNewsExtraSourcesUi(Boolean(state.settings.news_extra_sources_enabled));
       applyHostsFeatureUi(state.settings.hosts_enabled !== false);
       applyQueueAutomationSettingsUi(state.settings);
       applyAutoUpdateSettingUi(state.settings.auto_check_updates !== false);

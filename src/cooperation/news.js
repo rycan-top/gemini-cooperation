@@ -1728,14 +1728,15 @@ async function resolveSection(key, { force = false, fetchFn = fetch } = {}) {
  * Fetch aggregated AI Hot News, Official Releases, Quota Reset Monitor, and GitHub/Forum Metrics.
  * Also syncs all fetched entries into local SQLite intel_items (deduplicated & anti-resurrection).
  */
-export async function getCooperationNews({ section = "all", force = false, fetchFn = fetch, syncDb = true } = {}) {
+export async function getCooperationNews({ section = "all", force = false, fetchFn = fetch, syncDb = true, includeMetrics = true } = {}) {
   const normalized = String(section || "all").trim().toLowerCase();
+  const defaultKeys = includeMetrics ? ["aihot", "resets", "releases", "metrics"] : ["aihot", "resets", "releases"];
   const keys =
     normalized === "all"
-      ? ["aihot", "resets", "releases", "metrics"]
+      ? defaultKeys
       : Object.prototype.hasOwnProperty.call(SECTION_FETCHERS, normalized)
         ? [normalized]
-        : ["aihot", "resets", "releases", "metrics"];
+        : defaultKeys;
 
   const entries = await Promise.all(
     keys.map(async (k) => [k, await resolveSection(k, { force, fetchFn })]),
@@ -1786,6 +1787,7 @@ export async function getIntelFeedView({
   fetchFn = fetch,
   onSummarized = null,
   autoSummarize = true,
+  includeExtraSources = true,
 } = {}) {
   const existingCount = countIntelItems();
   const raw = await getCooperationNews({
@@ -1793,6 +1795,7 @@ export async function getIntelFeedView({
     force: Boolean(force),
     fetchFn,
     syncDb: Boolean(force) || existingCount === 0 || true,
+    includeMetrics: Boolean(includeExtraSources),
   });
 
   if (autoSummarize && ["official", "github", "forum"].includes(tab)) {
@@ -1804,6 +1807,7 @@ export async function getIntelFeedView({
     });
   } else if (autoSummarize && (force || raw?.db_sync?.inserted > 0)) {
     triggerBackgroundSummarize({
+      tab: includeExtraSources ? "" : "official",
       maxItems: 30,
       fetchFn,
       onDone: onSummarized,
@@ -1817,6 +1821,10 @@ export async function getIntelFeedView({
     language,
     query,
   });
+
+  if (!includeExtraSources && feed?.tab_counts) {
+    feed.total_unread = Number(feed.tab_counts.hot?.unread || 0) + Number(feed.tab_counts.official?.unread || 0);
+  }
 
   const daily = raw?.aihot?.daily || getLatestIntelDailyBrief();
   const summarizer = await getSummarizerStatus();

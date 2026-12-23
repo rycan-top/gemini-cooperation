@@ -143,8 +143,9 @@
         method: "POST",
         body: JSON.stringify(payload),
       });
-      if (seq !== tunnelSwitchSeq) return;
-      tunnelState = res;
+      if (seq !== tunnelSwitchSeq) return false;
+      const prevLocal = tunnelState?.local_mcp || null;
+      tunnelState = res?.local_mcp ? res : { ...res, ...(prevLocal ? { local_mcp: prevLocal } : {}) };
       tunnelConfigFocus = res.active_provider || "";
       renderTunnelSelector();
       renderMcpStatusPill();
@@ -182,6 +183,22 @@
     }
   }
 
+  let tunnelUrlEditing = false;
+
+  function normalizeUserTunnelAddress(raw, mode) {
+    const s = String(raw || "").trim();
+    if (!s) return { fullUrl: "", ngrokDomain: "", customBase: "" };
+    let withProto = /^https?:\/\//i.test(s) ? s : ("https://" + s.replace(/^\/+/, ""));
+    withProto = withProto.replace(/\/+$/, "");
+    const base = withProto.replace(/\/mcp$/i, "");
+    const hostOnly = base.replace(/^https?:\/\//i, "").split("/")[0].trim();
+    return {
+      fullUrl: base + "/mcp",
+      ngrokDomain: mode === "ngrok" ? hostOnly : "",
+      customBase: base,
+    };
+  }
+
   function renderTunnelSelector() {
     const root = document.getElementById("tunnelSelectorRoot");
     if (!root) return;
@@ -197,7 +214,7 @@
       ["ngrok", "ngrok", providers.ngrok],
       ["cloudflare", "Cloudflare", providers.cloudflare],
       ["tailscale", "Tailscale", providers.tailscale],
-      ["custom", "自定义域名", providers.custom],
+      ["custom", "自定义地址", providers.custom],
       ["off", "关闭", null],
     ];
 
@@ -224,34 +241,32 @@
       ? '<button id="btnCopyTunnelUrl" class="btn xs" type="button" title="' + esc("复制 " + tunnelState.mcp_url) + '">复制</button>'
       : "";
 
-    if (panelMode === "ngrok") {
-      const val = tunnelState.ngrok_domain || "";
-      const hasSameFixedUrl = Boolean(active === "ngrok" && val && tunnelState.mcp_url);
-      mergedUrlIntoEditor = hasSameFixedUrl || (active === "ngrok" && !tunnelState.mcp_url && !tunnelState.starting);
+    if (panelMode === "ngrok" || panelMode === "custom") {
+      const savedFullUrl = panelMode === "ngrok"
+        ? (tunnelState.ngrok_domain
+            ? ("https://" + tunnelState.ngrok_domain.replace(/^https?:\/\//i, "").replace(/\/mcp$/i, "") + "/mcp")
+            : (active === "ngrok" ? (tunnelState.mcp_url || "") : ""))
+        : (tunnelState.custom_public_url ? (tunnelState.custom_public_url.replace(/\/+$/, "").replace(/\/mcp$/i, "") + "/mcp") : "");
+      const hasSaved = Boolean(savedFullUrl);
+      const isEditing = tunnelUrlEditing || !hasSaved;
+      mergedUrlIntoEditor = true;
+      const copyEditorBtn = hasSaved
+        ? '<button id="btnCopyTunnelUrl" class="btn xs" type="button" data-copy-url="' + esc(savedFullUrl) + '" title="' + esc("复制 " + savedFullUrl) + '">复制</button>'
+        : "";
+      const placeholder = panelMode === "ngrok"
+        ? "填写完整公网地址（如 https://xxx.ngrok-free.dev/mcp）"
+        : "填写完整公网地址（如 https://mcp.yourdomain.com/mcp）";
       domainEditorHtml =
         '<div class="ops-domain-row">' +
-          '<div class="ops-url-combo">' +
-            '<span class="ops-url-affix">https://</span>' +
-            '<input id="tunnelNgrokDomainInput" type="text" value="' + esc(val) + '" placeholder="固定域名（可选，如 xxx.ngrok-free.dev；留空随机）" ' + (tunnelSwitching ? "disabled" : "") + ' />' +
-            '<span class="ops-url-affix">/mcp</span>' +
-          '</div>' +
-          (hasSameFixedUrl ? startingBadge + copyInlineBtn : "") +
-          '<button id="btnApplyNgrokDomain" class="btn xs' + (active === "ngrok" ? "" : " primary") + '" type="button"' + (tunnelSwitching ? " disabled" : "") + '>' + (active === "ngrok" ? "应用" : "启动") + '</button>' +
-        '</div>';
-    } else if (panelMode === "custom") {
-      const val = tunnelState.custom_public_url || "";
-      const hasCustomUrl = Boolean(active === "custom" && tunnelState.mcp_url);
-      mergedUrlIntoEditor = hasCustomUrl || (active === "custom" && !tunnelState.mcp_url);
-      domainEditorHtml =
-        '<div class="ops-domain-row">' +
-          '<div class="ops-url-combo">' +
-            '<input id="tunnelCustomDomainInput" type="text" value="' + esc(val) + '" placeholder="自有公网域名（如 https://mcp.yourdomain.com）" ' + (tunnelSwitching ? "disabled" : "") + ' />' +
-            '<span class="ops-url-affix">/mcp</span>' +
-          '</div>' +
-          (hasCustomUrl ? copyInlineBtn : "") +
-          '<button id="btnApplyCustomDomain" class="btn xs' + (hasCustomUrl ? "" : " primary") + '" type="button"' + (tunnelSwitching ? " disabled" : "") + '>' + (hasCustomUrl ? "保存" : "保存并启用") + '</button>' +
+          '<input id="tunnelFullUrlInput" type="url" value="' + esc(savedFullUrl) + '" placeholder="' + esc(placeholder) + '" style="flex:1;min-width:180px;" ' + ((tunnelSwitching || !isEditing) ? "readonly" : "") + (tunnelSwitching ? " disabled" : "") + ' />' +
+          (hasSaved && !isEditing ? startingBadge + copyEditorBtn : "") +
+          (isEditing
+            ? '<button id="btnSaveTunnelAddress" class="btn xs primary" type="button"' + (tunnelSwitching ? " disabled" : "") + '>保存</button>'
+            : '<button id="btnEditTunnelAddress" class="btn xs" type="button"' + (tunnelSwitching ? " disabled" : "") + '>编辑</button>') +
         '</div>' +
-        '<div class="card-meta" style="margin-top:4px;">适用于自建 Nginx / Caddy / frp / Cloudflare Named Tunnel，将公网 HTTPS 反向代理到 <code>127.0.0.1:3847</code>。</div>';
+        (panelMode === "custom"
+          ? '<div class="card-meta" style="margin-top:4px;">保存后自动连接并校验（将公网 HTTPS 反向代理到 <code>127.0.0.1:3847</code>）。</div>'
+          : '<div class="card-meta" style="margin-top:4px;">填写完整地址后点「保存」将自动绑定并连接公网隧道。</div>');
     }
 
     const urlLine = mergedUrlIntoEditor
@@ -272,9 +287,9 @@
       (active === "custom" && Boolean(tunnelState.custom_public_url));
     const oauthMetaParts = [];
     if (hasFixedDomain) {
-      oauthMetaParts.push("✓ 固定域名 · 重启自恢复");
+      oauthMetaParts.push("✓ 固定地址 · 重启自恢复");
     } else if (active === "ngrok") {
-      oauthMetaParts.push("⚠ 随机域名 · 建议填固定域名");
+      oauthMetaParts.push("⚠ 未填固定地址 · 建议填写后保存");
     } else if (active === "cloudflare") {
       oauthMetaParts.push("⚠ 临时域名 · 重启会变");
     }
@@ -301,30 +316,39 @@
         if (target === "custom") {
           tunnelConfigFocus = "custom";
           if (!tunnelState.custom_public_url) {
+            tunnelUrlEditing = true;
             renderTunnelSelector();
-            document.getElementById("tunnelCustomDomainInput")?.focus();
+            document.getElementById("tunnelFullUrlInput")?.focus();
             return;
           }
+          tunnelUrlEditing = false;
           await submitTunnelSwitch(
             { provider: "custom", custom_public_url: tunnelState.custom_public_url },
-            "已切换为自定义公网域名",
+            "✓ 已切换并连接自定义公网地址",
           );
           return;
         }
         if (target === "ngrok") {
           tunnelConfigFocus = "ngrok";
+          if (!tunnelState.ngrok_domain) {
+            tunnelUrlEditing = true;
+            renderTunnelSelector();
+            document.getElementById("tunnelFullUrlInput")?.focus();
+            return;
+          }
+          tunnelUrlEditing = false;
           if (active !== "ngrok") {
             await submitTunnelSwitch(
-              { provider: "ngrok", ngrok_domain: tunnelState.ngrok_domain || "" },
-              "已切换隧道至 ngrok",
+              { provider: "ngrok", ngrok_domain: tunnelState.ngrok_domain },
+              "✓ 已切换并连接 ngrok 公网隧道",
             );
           } else {
             renderTunnelSelector();
-            document.getElementById("tunnelNgrokDomainInput")?.focus();
           }
           return;
         }
         tunnelConfigFocus = target;
+        tunnelUrlEditing = false;
         await submitTunnelSwitch(
           { provider: target },
           target === "off" ? "已关闭所有公网隧道" : ("已切换隧道至 " + target),
@@ -332,58 +356,66 @@
       };
     });
 
-    const applyNgrokBtn = document.getElementById("btnApplyNgrokDomain");
-    const ngrokInput = document.getElementById("tunnelNgrokDomainInput");
-    if (applyNgrokBtn && ngrokInput) {
-      const doApplyNgrok = () =>
-        submitTunnelSwitch(
-          { provider: "ngrok", ngrok_domain: ngrokInput.value.trim(), force_restart: true },
-          ngrokInput.value.trim() ? "已绑定 ngrok 域名并重启隧道" : "已切换为 ngrok 随机域名",
-        );
-      applyNgrokBtn.onclick = doApplyNgrok;
-      ngrokInput.oninput = () => {
-        const dirty = ngrokInput.value.trim() !== (tunnelState.ngrok_domain || "");
-        applyNgrokBtn.classList.toggle("primary", dirty || active !== "ngrok");
-      };
-      ngrokInput.onkeydown = (e) => {
-        if (e.key === "Enter") {
-          e.preventDefault();
-          doApplyNgrok();
+    const editBtn = document.getElementById("btnEditTunnelAddress");
+    const saveBtn = document.getElementById("btnSaveTunnelAddress");
+    const fullInput = document.getElementById("tunnelFullUrlInput");
+    if (editBtn && fullInput) {
+      editBtn.onclick = () => {
+        tunnelUrlEditing = true;
+        renderTunnelSelector();
+        const nextInp = document.getElementById("tunnelFullUrlInput");
+        if (nextInp) {
+          nextInp.focus();
+          nextInp.select();
         }
       };
     }
-
-    const applyCustomBtn = document.getElementById("btnApplyCustomDomain");
-    const customInput = document.getElementById("tunnelCustomDomainInput");
-    if (applyCustomBtn && customInput) {
-      const doApplyCustom = () => {
-        const val = customInput.value.trim();
-        if (!val) {
-          toast("请先输入自定义公网域名（例如 https://mcp.yourdomain.com）");
-          customInput.focus();
+    if (saveBtn && fullInput) {
+      const doSaveAndConnect = async () => {
+        const rawVal = fullInput.value.trim();
+        if (!rawVal) {
+          toast("请先填写完整的公网隧道地址");
+          fullInput.focus();
           return;
         }
-        submitTunnelSwitch(
-          { provider: "custom", custom_public_url: val },
-          "已保存并启用自定义公网域名",
-        );
+        const parsed = normalizeUserTunnelAddress(rawVal, panelMode);
+        if ((panelMode === "ngrok" && !parsed.ngrokDomain) || (panelMode === "custom" && !parsed.customBase)) {
+          toast("公网地址格式无效，请填写完整域名或 https:// 地址");
+          fullInput.focus();
+          return;
+        }
+        toast("正在保存地址并自动连接公网隧道…");
+        const prevErr = tunnelState?.last_error || "";
+        if (panelMode === "ngrok") {
+          await submitTunnelSwitch(
+            { provider: "ngrok", ngrok_domain: parsed.ngrokDomain, force_restart: true },
+            "✓ 已保存并自动连接 ngrok 隧道：" + parsed.fullUrl,
+          );
+        } else {
+          await submitTunnelSwitch(
+            { provider: "custom", custom_public_url: parsed.customBase, force_restart: true },
+            "✓ 已保存并自动连接公网地址：" + parsed.fullUrl,
+          );
+        }
+        const succeeded = !tunnelState?.last_error || tunnelState.last_error === prevErr;
+        if (succeeded && ((panelMode === "ngrok" && tunnelState?.ngrok_domain) || (panelMode === "custom" && tunnelState?.custom_public_url))) {
+          tunnelUrlEditing = false;
+          renderTunnelSelector();
+        }
       };
-      applyCustomBtn.onclick = doApplyCustom;
-      customInput.oninput = () => {
-        const dirty = customInput.value.trim() !== (tunnelState.custom_public_url || "");
-        applyCustomBtn.classList.toggle("primary", dirty || active !== "custom");
-      };
-      customInput.onkeydown = (e) => {
+      saveBtn.onclick = doSaveAndConnect;
+      fullInput.onkeydown = (e) => {
         if (e.key === "Enter") {
           e.preventDefault();
-          doApplyCustom();
+          doSaveAndConnect();
         }
       };
     }
 
     const copyBtn = document.getElementById("btnCopyTunnelUrl");
-    if (copyBtn && tunnelState.mcp_url) {
-      copyBtn.onclick = () => copyText(tunnelState.mcp_url, "已复制公网 MCP URL");
+    if (copyBtn) {
+      const targetCopy = copyBtn.dataset.copyUrl || tunnelState.mcp_url || "";
+      if (targetCopy) copyBtn.onclick = () => copyText(targetCopy, "已复制公网 MCP URL");
     }
   }
 
@@ -567,44 +599,69 @@
       }
     });
 
-    document.getElementById("btnInlineTunnelChip")?.addEventListener("click", () => {
-      const advFold = document.getElementById("mcpAdvancedConfigFold");
-      const fold = document.getElementById("mcpFoldTunnel");
-      if (advFold) advFold.open = true;
-      if (fold) fold.open = true;
-      if (m.tunnel.state === "connected") {
-        if (fold) fold.scrollIntoView({ behavior: "smooth", block: "nearest" });
-        return;
-      }
+    document.getElementById("btnInlineTunnelChip")?.addEventListener("click", async () => {
       if (m.tunnel.state === "connecting") return;
-      // Clicking the red/disconnected tunnel chip automatically executes the same "应用" action below
       const st = tunnelState || {};
       const activeProv = String(st.active_provider || "").toLowerCase();
-      const ngrokDom = String(document.getElementById("tunnelNgrokDomainInput")?.value || st.ngrok_domain || "").trim();
-      const customUrl = String(document.getElementById("tunnelCustomDomainInput")?.value || st.custom_public_url || "").trim();
-      if (activeProv === "custom" && customUrl) {
-        submitTunnelSwitch(
+      const ngrokDom = String(st.ngrok_domain || "").trim();
+      const customUrl = String(st.custom_public_url || "").trim();
+      const hasAddress = Boolean(ngrokDom || customUrl || st.mcp_url);
+
+      // 1. Already filled & connected: do NOT pop open config fold
+      if (hasAddress && m.tunnel.state === "connected") {
+        toast("✓ 公网隧道已连通：" + (m.mcpUrl || st.mcp_url || activeProv));
+        return;
+      }
+
+      const openTunnelConfigFold = (focusEdit = false) => {
+        const advFold = document.getElementById("mcpAdvancedConfigFold");
+        const fold = document.getElementById("mcpFoldTunnel");
+        if (advFold) advFold.open = true;
+        if (fold) fold.open = true;
+        if (focusEdit) {
+          tunnelUrlEditing = true;
+          if (!tunnelConfigFocus || tunnelConfigFocus === "off") {
+            tunnelConfigFocus = st.providers?.ngrok?.installed !== false ? "ngrok" : "custom";
+          }
+          renderTunnelSelector();
+          document.getElementById("tunnelFullUrlInput")?.focus();
+        }
+        if (fold) fold.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      };
+
+      // 2. Not filled yet: pop open config & focus single address input
+      if (!hasAddress) {
+        openTunnelConfigFold(true);
+        toast("请填写完整公网隧道地址并点击保存");
+        return;
+      }
+
+      // 3. Filled but disconnected/failed: try auto-reconnect; only pop open if still failed
+      toast("公网隧道未连通，正在自动重连…");
+      if ((activeProv === "custom" || (!ngrokDom && customUrl)) && customUrl) {
+        await submitTunnelSwitch(
           { provider: "custom", custom_public_url: customUrl, force_restart: true },
-          "已应用自定义公网域名",
+          "✓ 已重连自定义公网地址",
         );
-        return;
-      }
-      if ((activeProv === "ngrok" || ngrokDom) && st.providers?.ngrok?.installed !== false) {
-        submitTunnelSwitch(
+        await refreshTunnelStatus({ probe: true, force: true });
+      } else if ((activeProv === "ngrok" || ngrokDom) && st.providers?.ngrok?.installed !== false) {
+        await submitTunnelSwitch(
           { provider: "ngrok", ngrok_domain: ngrokDom, force_restart: true },
-          ngrokDom ? "已绑定 ngrok 域名并重启隧道" : "已启动 ngrok 隧道",
+          "✓ 已重连 ngrok 公网隧道",
         );
-        return;
-      }
-      if (activeProv === "cloudflare" || activeProv === "tailscale") {
-        submitTunnelSwitch(
+      } else if (activeProv === "cloudflare" || activeProv === "tailscale") {
+        await submitTunnelSwitch(
           { provider: activeProv, force_restart: true },
-          "正在重连 " + activeProv + " 隧道",
+          "✓ 已重连 " + activeProv + " 隧道",
         );
+      } else {
+        openTunnelConfigFold(true);
         return;
       }
-      if (fold) fold.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      document.getElementById("tunnelNgrokDomainInput")?.focus();
+      const after = computeMcpStatusModel();
+      if (after.tunnel.state !== "connected" && after.tunnel.state !== "connecting") {
+        openTunnelConfigFold(true);
+      }
     });
   }
 
@@ -921,12 +978,172 @@
     } catch {}
   }
 
+  let longSessionConfig = {
+    enabled: true,
+    turnThreshold: 20,
+    charThreshold: 70_000,
+  };
+  const longSessionState = {
+    sessionKey: "default",
+    sessionTitle: "当前会话",
+    turns: 0,
+    mcpChars: 0,
+    snoozeExtraTurns: {},
+    snoozeExtraChars: {},
+    mutedSessions: new Set(),
+  };
+
+  function renderLongSessionBanner() {
+    const banner = document.getElementById("longSessionBanner");
+    const textEl = document.getElementById("longSessionBannerText");
+    if (!banner || !textEl) return;
+    if (!longSessionConfig.enabled) {
+      banner.style.display = "none";
+      return;
+    }
+    const key = longSessionState.sessionKey || "default";
+    if (longSessionState.mutedSessions.has(key)) {
+      banner.style.display = "none";
+      return;
+    }
+    const turnLimit = longSessionConfig.turnThreshold + Number(longSessionState.snoozeExtraTurns[key] || 0);
+    const charLimit = longSessionConfig.charThreshold + Number(longSessionState.snoozeExtraChars[key] || 0);
+    const hitTurns = longSessionState.turns >= turnLimit;
+    const hitChars = longSessionState.mcpChars >= charLimit;
+    if (!hitTurns && !hitChars) {
+      banner.style.display = "none";
+      return;
+    }
+    const reasons = [];
+    if (hitTurns) reasons.push("已对话 " + longSessionState.turns + " 轮（阈值 " + turnLimit + "）");
+    if (hitChars) reasons.push("MCP 累计回传 ~" + Math.round(longSessionState.mcpChars / 1000) + "k 字符");
+    const titlePrefix = longSessionState.sessionTitle && longSessionState.sessionTitle !== "当前会话"
+      ? ("「" + longSessionState.sessionTitle + "」")
+      : "当前会话";
+    textEl.textContent = titlePrefix + reasons.join(" · ") + "，建议压缩交接新开会话以省 Token";
+    banner.style.display = "flex";
+  }
+
+  async function resetSessionBudgetAndCounters({ silent = false } = {}) {
+    longSessionState.turns = 0;
+    longSessionState.mcpChars = 0;
+    const key = longSessionState.sessionKey || "default";
+    delete longSessionState.snoozeExtraTurns[key];
+    delete longSessionState.snoozeExtraChars[key];
+    renderLongSessionBanner();
+    try {
+      await api("/api/cooperation/session-budget/reset", { method: "POST", body: "{}" });
+    } catch {}
+    try {
+      window.webkit?.messageHandlers?.resetLongSessionCounter?.postMessage({ session_key: key });
+    } catch {}
+    if (!silent) toast("已重置当前会话轮数与 MCP 累计统计");
+  }
+
+  window.__onLongSessionTurnUpdate = (payload) => {
+    if (!payload || typeof payload !== "object") return;
+    const nextKey = String(payload.session_key || payload.session_title || "default").trim() || "default";
+    const nextTitle = String(payload.session_title || "当前会话").trim() || "当前会话";
+    if (nextKey !== longSessionState.sessionKey) {
+      longSessionState.sessionKey = nextKey;
+      longSessionState.sessionTitle = nextTitle;
+    } else if (nextTitle) {
+      longSessionState.sessionTitle = nextTitle;
+    }
+    if (Number.isFinite(Number(payload.turns))) {
+      longSessionState.turns = Math.max(0, Math.round(Number(payload.turns)));
+    }
+    renderLongSessionBanner();
+  };
+
+  window.__onSessionBudgetEvent = (eventName, payload) => {
+    if (eventName === "session_budget_reset") {
+      longSessionState.mcpChars = 0;
+      renderLongSessionBanner();
+      return;
+    }
+    if (eventName === "session_budget_warn" && payload) {
+      const chars = Number(payload.total_chars || 0);
+      if (Number.isFinite(chars)) longSessionState.mcpChars = chars;
+      renderLongSessionBanner();
+    }
+  };
+
+  function switchToQueueNewChat() {
+    document.querySelector('.tab-btn[data-tab="queue"]')?.click();
+    if (typeof hooks?.selectNewChatTarget === "function") {
+      hooks.selectNewChatTarget({ toggle: false, focusInput: true, silent: false });
+    } else if (typeof window.__COOPERATION_HOOKS__?.selectNewChatTarget === "function") {
+      window.__COOPERATION_HOOKS__.selectNewChatTarget({ toggle: false, focusInput: true, silent: false });
+    }
+  }
+
+  document.getElementById("btnLongSessionHandoff")?.addEventListener("click", async () => {
+    const banner = document.getElementById("longSessionBanner");
+    if (banner) banner.style.display = "none";
+    await resetSessionBudgetAndCounters({ silent: true });
+    if (typeof window.__runGeminiSelfHandoffFlow === "function") {
+      await window.__runGeminiSelfHandoffFlow();
+    } else {
+      switchToQueueNewChat();
+    }
+  });
+
+  document.getElementById("btnLongSessionNewChat")?.addEventListener("click", async () => {
+    const banner = document.getElementById("longSessionBanner");
+    if (banner) banner.style.display = "none";
+    await resetSessionBudgetAndCounters({ silent: true });
+    switchToQueueNewChat();
+    toast("已切换新会话并重置计数");
+  });
+
+  document.getElementById("btnLongSessionSnooze")?.addEventListener("click", () => {
+    const key = longSessionState.sessionKey || "default";
+    longSessionState.snoozeExtraTurns[key] = Number(longSessionState.snoozeExtraTurns[key] || 0) + 5;
+    longSessionState.snoozeExtraChars[key] = Number(longSessionState.snoozeExtraChars[key] || 0) + 25_000;
+    try {
+      window.webkit?.messageHandlers?.syncLongSessionSuppression?.postMessage({
+        action: "snooze",
+        session_key: key,
+        extra_turns: longSessionState.snoozeExtraTurns[key],
+      });
+    } catch {}
+    renderLongSessionBanner();
+    toast("已延后 5 轮再提醒");
+  });
+
+  document.getElementById("btnLongSessionMute")?.addEventListener("click", () => {
+    const key = longSessionState.sessionKey || "default";
+    longSessionState.mutedSessions.add(key);
+    try {
+      window.webkit?.messageHandlers?.syncLongSessionSuppression?.postMessage({
+        action: "mute",
+        session_key: key,
+      });
+    } catch {}
+    renderLongSessionBanner();
+    toast("本会话不再弹出长会话提醒");
+  });
+
+  // Hydrate rolling MCP output char budget on boot (important in two-process :3847/:3848 mode)
+  api("/api/cooperation/session-budget").then((res) => {
+    if (res && Number.isFinite(Number(res.total_chars))) {
+      longSessionState.mcpChars = Number(res.total_chars);
+      renderLongSessionBanner();
+    }
+  }).catch(() => {});
+
   function applyMcpIdentityUi(control) {
     if (!control) return;
     const effName = String(control.effectiveServerName || control.serverName || "mac-mcp-server").trim() || "mac-mcp-server";
     window.__mcpEffectiveServerName = effName;
     const notifyOn = control.replyNotifyEnabled !== undefined ? Boolean(control.replyNotifyEnabled) : true;
     const skipFront = control.replyNotifySkipFrontmost !== undefined ? Boolean(control.replyNotifySkipFrontmost) : true;
+    const lsEnabled = control.longSessionRemindEnabled !== undefined ? Boolean(control.longSessionRemindEnabled) : true;
+    const lsTurns = Number.isFinite(Number(control.longSessionTurnThreshold)) ? Math.max(5, Math.min(200, Math.round(Number(control.longSessionTurnThreshold)))) : 20;
+    const lsChars = Number.isFinite(Number(control.longSessionCharThreshold)) ? Math.max(20_000, Math.min(500_000, Math.round(Number(control.longSessionCharThreshold)))) : 70_000;
+    longSessionConfig = { enabled: lsEnabled, turnThreshold: lsTurns, charThreshold: lsChars };
+
     const notifyBadge = document.getElementById("mcpNotifyStateBadge");
     if (notifyBadge) notifyBadge.textContent = notifyOn ? (skipFront ? "已开启 · 前台免打扰" : "已开启") : "已关闭";
     const chkOn = document.getElementById("chkReplyNotifyEnabled");
@@ -938,10 +1155,21 @@
     }
     const wrapSkip = document.getElementById("wrapReplyNotifySkipFront");
     if (wrapSkip) wrapSkip.classList.toggle("is-disabled", !notifyOn);
+
+    const chkLs = document.getElementById("chkLongSessionRemindEnabled");
+    if (chkLs) chkLs.checked = lsEnabled;
+    const inpLsTurns = document.getElementById("inpLongSessionTurns");
+    if (inpLsTurns && document.activeElement !== inpLsTurns) inpLsTurns.value = String(lsTurns);
+    const inpLsChars = document.getElementById("inpLongSessionCharsK");
+    if (inpLsChars && document.activeElement !== inpLsChars) inpLsChars.value = String(Math.round(lsChars / 1000));
+    renderLongSessionBanner();
+
     try {
       window.webkit?.messageHandlers?.setReplyNotifyConfig?.postMessage({
         enabled: notifyOn,
         skipFrontmost: skipFront,
+        longSessionRemindEnabled: lsEnabled,
+        longSessionTurnThreshold: lsTurns,
       });
     } catch {}
   }
@@ -953,8 +1181,7 @@
         body: JSON.stringify(partial),
       });
       applyMcpIdentityUi(res?.control);
-      const on = res?.control?.replyNotifyEnabled !== false;
-      toast(on ? "✓ 已更新回复完成通知设置" : "✓ 已关闭回复完成桌面通知");
+      toast("✓ 已保存通知与提醒设置");
     } catch (err) {
       toast("保存通知设置失败：" + (err?.message || err));
     }
@@ -965,6 +1192,19 @@
   });
   document.getElementById("chkReplyNotifySkipFront")?.addEventListener("change", (e) => {
     saveReplyNotifyConfig({ skip_frontmost: Boolean(e.currentTarget.checked) });
+  });
+  document.getElementById("chkLongSessionRemindEnabled")?.addEventListener("change", (e) => {
+    saveReplyNotifyConfig({ long_session_remind_enabled: Boolean(e.currentTarget.checked) });
+  });
+  document.getElementById("inpLongSessionTurns")?.addEventListener("change", (e) => {
+    const val = Math.max(5, Math.min(200, Math.round(Number(e.currentTarget.value || 20))));
+    e.currentTarget.value = String(val);
+    saveReplyNotifyConfig({ long_session_turn_threshold: val });
+  });
+  document.getElementById("inpLongSessionCharsK")?.addEventListener("change", (e) => {
+    const kVal = Math.max(20, Math.min(500, Math.round(Number(e.currentTarget.value || 70))));
+    e.currentTarget.value = String(kVal);
+    saveReplyNotifyConfig({ long_session_char_threshold: kVal * 1000 });
   });
   document.getElementById("btnTestReplyNotify")?.addEventListener("click", () => {
     if (window.webkit?.messageHandlers?.testReplyNotify) {
@@ -982,7 +1222,318 @@
     } catch {}
   }
 
+  async function refreshMcpSchemaStatus() {
+    try {
+      const banner = document.getElementById("mcpSchemaBanner");
+      const textEl = document.getElementById("mcpSchemaBannerText");
+      if (!banner || !textEl) return;
+      if (window.__MCP_ENABLED__ === false) {
+        banner.style.display = "none";
+        return;
+      }
+      const res = await api("/api/cooperation/schema-status");
+      if (res?.needs_resync && window.__MCP_ENABLED__ !== false) {
+        const changed = Array.isArray(res.changed_tools) && res.changed_tools.length
+          ? "（变更：" + res.changed_tools.slice(0, 4).join("、") + (res.changed_tools.length > 4 ? " 等" : "") + "）"
+          : "";
+        textEl.textContent = "MCP 工具定义已更新" + changed + "，请在 Gemini.app 重新同步连接器";
+        banner.style.display = "flex";
+      } else {
+        banner.style.display = "none";
+      }
+    } catch {}
+  }
+
+  document.getElementById("btnAckMcpSchema")?.addEventListener("click", async () => {
+    try {
+      await api("/api/cooperation/schema-status/ack", { method: "POST", body: "{}" });
+      const banner = document.getElementById("mcpSchemaBanner");
+      if (banner) banner.style.display = "none";
+      toast("✓ 已确认 MCP 工具定义同步状态");
+    } catch (err) {
+      toast("确认失败：" + (err?.message || err));
+    }
+  });
+  refreshMcpSchemaStatus();
+
+  // ===== 4.5 EXTERNAL MCP HUB CONFIG (HTTP / SSE / STDIO, ZERO SCHEMA BLOAT) =====
+  let mcpHubSelectedTransport = "auto";
+
+  function renderExternalMcpHubView(data) {
+    const listEl = document.getElementById("mcpHubServersList");
+    const metaEl = document.getElementById("mcpHubSummaryMeta");
+    const pathEl = document.getElementById("mcpHubConfigPathMeta");
+    if (!listEl) return;
+    if (pathEl && data?.config_path) pathEl.textContent = data.config_path;
+    const servers = Array.isArray(data?.servers) ? data.servers : [];
+    const discovered = Array.isArray(data?.discovered) ? data.discovered : [];
+    if (metaEl) {
+      metaEl.textContent = servers.length
+        ? ("已配置 " + servers.length + " 个外部服务 · 零 Schema 开销")
+        : ("未配置 · 可扫描本机 " + discovered.length + " 个 IDE/Codex 服务");
+    }
+    if (!servers.length) {
+      listEl.innerHTML = '<div class="card-meta">尚未配置外部 MCP。可直接填下方 HTTP/SSE 链接、粘贴 JSON，或点「扫描导入 Codex/IDE」。</div>';
+      return;
+    }
+    listEl.innerHTML = servers
+      .map((s) => (
+        '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 9px;border:1px solid var(--border);border-radius:var(--r-md);background:var(--panel-solid);">' +
+          '<div style="min-width:0;flex:1;">' +
+            '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+              '<strong style="font-size:12px;">' + esc(s.name) + '</strong>' +
+              '<span class="tag-quiet">' + esc(s.transport || "auto") + '</span>' +
+              (s.has_auth_headers ? '<span class="tag-quiet">含鉴权头</span>' : '') +
+              (s.connected ? '<span class="tag-quiet" style="color:var(--ok);">已连接</span>' : '') +
+            '</div>' +
+            '<div class="card-meta" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(s.url || s.command || "") + '</div>' +
+          '</div>' +
+          '<button type="button" class="btn xs ghost" data-hub-delete="' + esc(s.name) + '" title="从 mcp-hub.json 移除">移除</button>' +
+        '</div>'
+      ))
+      .join("");
+    listEl.querySelectorAll("button[data-hub-delete]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const name = String(btn.dataset.hubDelete || "");
+        if (!name) return;
+        try {
+          const res = await api("/api/cooperation/mcp-hub/" + encodeURIComponent(name), { method: "DELETE" });
+          renderExternalMcpHubView(res);
+          toast("✓ 已移除外部 MCP「" + name + "」");
+        } catch (err) {
+          toast("移除失败：" + (err?.message || err));
+        }
+      });
+    });
+  }
+
+  async function refreshExternalMcpHub() {
+    try {
+      const res = await api("/api/cooperation/mcp-hub");
+      renderExternalMcpHubView(res);
+    } catch {}
+  }
+
+  document.getElementById("mcpFoldExternalHub")?.addEventListener("toggle", (e) => {
+    if (e.currentTarget.open) refreshExternalMcpHub();
+  });
+  // ===== 本机多智能体派单面板（按安装事实动态展示 + 前2置顶/其余折叠 + 可选自定义 CLI）=====
+  let localAgentsExpanded = false;
+  let localAgentsCustomOpen = false;
+  function localAgentRow(a) {
+    const channelLabel = { cli: "命令行", cdp: "桌面直达", queue: "合作队列", none: "仅检测" }[a.channel] || a.channel;
+    const dispatchable = a.dispatchable !== undefined ? Boolean(a.dispatchable) : (a.channel === "cli" || a.channel === "cdp");
+    const meta = [];
+    if (a.model) meta.push((a.model_provider ? a.model_provider + "/" : "") + a.model);
+    if (a.quota?.plan) meta.push(a.quota.plan);
+    for (const w of a.quota?.windows || []) meta.push(w.label + " 已用 " + w.usedPercent + "%");
+    if (a.channel === "none" && a.channel_note) meta.push(a.channel_note);
+    else if (a.channel === "queue" && a.channel_note) meta.push(a.channel_note);
+    else meta.push(a.binary || a.bundle || "");
+    const rightCtrl = dispatchable
+      ? '<div style="display:flex;align-items:center;gap:6px;white-space:nowrap;">' +
+          (a.source === "custom" ? '<button type="button" class="btn xs ghost" data-agent-remove="' + esc(a.id) + '">移除</button>' : '') +
+          '<label class="card-meta" style="display:flex;align-items:center;gap:4px;white-space:nowrap;">' +
+            '<input type="checkbox" data-agent-toggle="' + esc(a.id) + '"' + (a.enabled ? " checked" : "") + ' />可派活' +
+          '</label>' +
+        '</div>'
+      : '<span class="tag-quiet" style="white-space:nowrap;">' + esc(a.channel === "queue" ? "走合作队列" : "仅检测") + '</span>';
+    return (
+      '<div style="display:flex;align-items:center;gap:8px;padding:7px 9px;border:1px solid var(--border);border-radius:var(--r-md);">' +
+        '<div style="min-width:0;flex:1;">' +
+          '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+            '<strong style="font-size:12px;">' + esc(a.label) + '</strong>' +
+            '<span class="tag-quiet">' + esc(channelLabel) + '</span>' +
+            (a.source === "nvm_fallback" ? '<span class="tag-quiet">旧 nvm 环境</span>' : '') +
+            (a.source === "custom" ? '<span class="tag-quiet">自定义</span>' : '') +
+          '</div>' +
+          '<div class="card-meta" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(meta.filter(Boolean).join(" · ")) + '</div>' +
+        '</div>' +
+        rightCtrl +
+      '</div>'
+    );
+  }
+  function renderLocalAgentsView(data) {
+    const root = document.getElementById("localAgentsRoot");
+    const metaEl = document.getElementById("localAgentsSummaryMeta");
+    if (!root || !data) return;
+    const agents = Array.isArray(data.agents) ? data.agents : [];
+    const byId = Object.fromEntries(agents.map((a) => [a.id, a]));
+    const display = data.display || { pinned: [], folded: [] };
+    const installedCount = agents.length;
+    const enabledCount = agents.filter((a) => (a.dispatchable ?? (a.channel === "cli" || a.channel === "cdp")) && a.enabled).length;
+    if (metaEl) metaEl.textContent = "已装 " + installedCount + " 个 · 可派活 " + enabledCount + " 个";
+    const section = (title, ids) => ids.length
+      ? '<div class="card-meta" style="margin:8px 0 4px;">' + esc(title) + '</div>' +
+        '<div style="display:flex;flex-direction:column;gap:6px;">' + ids.map((id) => byId[id] ? localAgentRow(byId[id]) : "").join("") + '</div>'
+      : "";
+    let html = "";
+    if (!installedCount) {
+      html = '<div class="card-meta">本机暂未检测到已安装的 AI 命令行或桌面客户端。</div>';
+    } else {
+      html = '<div style="display:flex;flex-direction:column;gap:6px;">'
+        + (display.pinned || []).map((id) => byId[id] ? localAgentRow(byId[id]) : "").join("") + '</div>';
+      if ((display.folded || []).length) {
+        html += localAgentsExpanded
+          ? section("其余已安装", display.folded)
+            + '<button type="button" class="btn xs ghost" id="btnLocalAgentsFold" style="margin-top:6px;">收起</button>'
+          : '<button type="button" class="btn xs ghost" id="btnLocalAgentsFold" style="margin-top:6px;">显示其余 ' + display.folded.length + ' 个 ▾</button>';
+      }
+    }
+    html += '<div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--border);">' +
+      '<button type="button" class="btn xs ghost" id="btnLocalAgentsCustomToggle">' + (localAgentsCustomOpen ? '收起自定义 CLI' : '+ 添加自定义 CLI') + '</button>' +
+      (localAgentsCustomOpen
+        ? '<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px;">' +
+            '<input id="customAgentId" type="text" placeholder="标识 ID，如 my-cli" />' +
+            '<input id="customAgentLabel" type="text" placeholder="显示名（可选）" />' +
+            '<input id="customAgentBin" type="text" style="grid-column:1/-1;" placeholder="可执行文件绝对路径，如 /usr/local/bin/my-cli" />' +
+            '<input id="customAgentArgs" type="text" style="grid-column:1/-1;" placeholder="参数模板（默认 {prompt}，例如 -p {prompt}）" />' +
+            '<div style="grid-column:1/-1;display:flex;justify-content:flex-end;">' +
+              '<button type="button" class="btn xs primary" id="btnLocalAgentsCustomSave">保存并加入列表</button>' +
+            '</div>' +
+          '</div>'
+        : '') +
+      '</div>';
+    root.innerHTML = html;
+    root.querySelector("#btnLocalAgentsFold")?.addEventListener("click", () => {
+      localAgentsExpanded = !localAgentsExpanded;
+      renderLocalAgentsView(data);
+    });
+    root.querySelector("#btnLocalAgentsCustomToggle")?.addEventListener("click", () => {
+      localAgentsCustomOpen = !localAgentsCustomOpen;
+      renderLocalAgentsView(data);
+    });
+    root.querySelector("#btnLocalAgentsCustomSave")?.addEventListener("click", async () => {
+      const id = root.querySelector("#customAgentId")?.value?.trim() || "";
+      const label = root.querySelector("#customAgentLabel")?.value?.trim() || "";
+      const binary = root.querySelector("#customAgentBin")?.value?.trim() || "";
+      const args_template = root.querySelector("#customAgentArgs")?.value?.trim() || "";
+      try {
+        const res = await api("/api/cooperation/agents/custom", {
+          method: "POST",
+          body: JSON.stringify({ id, label, binary, args_template }),
+        });
+        localAgentsCustomOpen = false;
+        renderLocalAgentsView(res);
+        toast("✓ 已登记自定义 CLI：" + id);
+      } catch (err) {
+        toast("保存失败：" + (err?.message || err));
+      }
+    });
+    root.querySelectorAll("button[data-agent-remove]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.dataset.agentRemove;
+        try {
+          const res = await api("/api/cooperation/agents/custom?id=" + encodeURIComponent(id), { method: "DELETE" });
+          renderLocalAgentsView(res);
+          toast("已移除自定义 CLI：" + id);
+        } catch (err) {
+          toast("移除失败：" + (err?.message || err));
+        }
+      });
+    });
+    root.querySelectorAll("input[data-agent-toggle]").forEach((input) => {
+      input.addEventListener("change", async () => {
+        try {
+          const res = await api("/api/cooperation/agents/toggle", {
+            method: "POST",
+            body: JSON.stringify({ id: input.dataset.agentToggle, enabled: input.checked }),
+          });
+          renderLocalAgentsView(res);
+          toast(input.checked ? "✓ 已开启，可被派活" : "已关闭，不再派活给它");
+        } catch (err) {
+          input.checked = !input.checked;
+          toast("开关切换失败：" + (err?.message || err));
+        }
+      });
+    });
+  }
+  async function refreshLocalAgents(force) {
+    try {
+      const res = await api("/api/cooperation/agents" + (force ? "?refresh=1" : ""));
+      renderLocalAgentsView(res);
+    } catch (err) {
+      const root = document.getElementById("localAgentsRoot");
+      if (root) root.innerHTML = '<div class="card-meta">检测失败：' + esc(err?.message || err) + '</div>';
+    }
+  }
+  document.getElementById("mcpFoldLocalAgents")?.addEventListener("toggle", (e) => {
+    if (e.currentTarget.open) refreshLocalAgents(false);
+  });
+  document.getElementById("btnLocalAgentsRefresh")?.addEventListener("click", () => refreshLocalAgents(true));
+
+  document.getElementById("btnMcpHubRefresh")?.addEventListener("click", refreshExternalMcpHub);
+  document.getElementById("btnMcpHubScanImport")?.addEventListener("click", async () => {
+    try {
+      const res = await api("/api/cooperation/mcp-hub/scan-import", { method: "POST", body: "{}" });
+      renderExternalMcpHubView(res);
+      const count = Array.isArray(res?.imported) ? res.imported.length : 0;
+      toast(count > 0 ? ("✓ 已自动导入 " + count + " 个本机 IDE/Codex MCP：" + res.imported.join("、")) : "本机发现的 MCP 均已在配置中或未发现新配置");
+    } catch (err) {
+      toast("扫描导入失败：" + (err?.message || err));
+    }
+  });
+  document.querySelectorAll("button[data-hub-input-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mode = btn.dataset.hubInputMode === "json" ? "json" : "http";
+      document.querySelectorAll("button[data-hub-input-mode]").forEach((b) => b.classList.toggle("active", b === btn));
+      const httpForm = document.getElementById("mcpHubHttpForm");
+      const jsonForm = document.getElementById("mcpHubJsonForm");
+      if (httpForm) httpForm.style.display = mode === "http" ? "flex" : "none";
+      if (jsonForm) jsonForm.style.display = mode === "json" ? "flex" : "none";
+    });
+  });
+  document.querySelectorAll("button[data-hub-transport]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      mcpHubSelectedTransport = String(btn.dataset.hubTransport || "auto");
+      document.querySelectorAll("button[data-hub-transport]").forEach((b) => b.classList.toggle("active", b === btn));
+    });
+  });
+  document.getElementById("btnMcpHubSaveHttp")?.addEventListener("click", async () => {
+    const nameEl = document.getElementById("inpMcpHubName");
+    const urlEl = document.getElementById("inpMcpHubUrl");
+    const authEl = document.getElementById("inpMcpHubAuth");
+    const urlVal = String(urlEl?.value || "").trim();
+    if (!urlVal) return toast("请先填入 http(s):// MCP 链接");
+    try {
+      const res = await api("/api/cooperation/mcp-hub/import", {
+        method: "POST",
+        body: JSON.stringify({
+          name: String(nameEl?.value || "").trim(),
+          url: urlVal,
+          transport: mcpHubSelectedTransport,
+          auth_header: String(authEl?.value || "").trim(),
+        }),
+      });
+      renderExternalMcpHubView(res);
+      if (nameEl) nameEl.value = "";
+      if (urlEl) urlEl.value = "";
+      if (authEl) authEl.value = "";
+      toast("✓ 已同步写入 mcp-hub.json：" + (res?.added || []).join("、"));
+    } catch (err) {
+      toast("保存失败：" + (err?.message || err));
+    }
+  });
+  document.getElementById("btnMcpHubSaveJson")?.addEventListener("click", async () => {
+    const txtEl = document.getElementById("txtMcpHubRawJson");
+    const raw = String(txtEl?.value || "").trim();
+    if (!raw) return toast("请先粘贴 JSON 配置或 http(s):// 链接");
+    try {
+      const res = await api("/api/cooperation/mcp-hub/import", {
+        method: "POST",
+        body: JSON.stringify({ raw_json: raw }),
+      });
+      renderExternalMcpHubView(res);
+      if (txtEl) txtEl.value = "";
+      toast("✓ 已解析并自动补全写入：" + (res?.added || []).join("、"));
+    } catch (err) {
+      toast("导入失败：" + (err?.message || err));
+    }
+  });
+
   // ===== 5. MCP TOOL CATALOG (CATEGORIZED ALL REGISTERED TOOLS) =====
+  let catalogScenarioFilter = "all";
+
   function renderToolCatalog() {
     const root = document.getElementById("mcpToolCatalogRoot");
     const countEl = document.getElementById("mcpCatalogCountMeta");
@@ -995,36 +1546,63 @@
     }
 
     const total = Number(toolCatalogState.total || 0);
-    const roCount = Number(toolCatalogState.read_only_count || 0);
-    const rwCount = Number(toolCatalogState.write_count || 0);
     const categories = Array.isArray(toolCatalogState.categories) ? toolCatalogState.categories : [];
     const profiles = Array.isArray(toolCatalogState.profiles) ? toolCatalogState.profiles : [];
+    const activeProfileMeta = profiles.find((p) => p.value === catalogScenarioFilter) || null;
     if (summaryEl) {
-      summaryEl.textContent = "共 " + total + " 个工具 · " + (profiles.length || 6) + " 个场景分组（模型按需选）";
-    }
-    if (countEl) {
-      countEl.textContent = categories.length + " 个分类";
+      summaryEl.textContent = catalogScenarioFilter === "all"
+        ? ("共 " + total + " 个工具 · 远程冻结 15 核心门面 · 点击卡片仅看对应工具")
+        : ("当前筛选：" + (activeProfileMeta?.label || catalogScenarioFilter) + "（点「全部工具」或再次点击恢复全量）");
     }
     if (groupsRoot && profiles.length) {
       groupsRoot.innerHTML = profiles
-        .map((p) => (
-          '<div class="mcp-scenario-chip">' +
-            '<div class="mcp-scenario-chip-head">' +
-              '<span class="mcp-scenario-chip-name">' + esc(p.label) + '</span>' +
-              '<code class="mcp-scenario-chip-id">' + esc(p.value) + '</code>' +
-              '<span class="mcp-cat-count">' + Number(p.tool_count || 0) + '</span>' +
-            '</div>' +
-            '<div class="mcp-scenario-chip-desc">' + esc(p.desc || "") + '</div>' +
-          '</div>'
-        ))
+        .map((p) => {
+          const isActive = catalogScenarioFilter === p.value;
+          return (
+            '<button type="button" class="mcp-scenario-chip' + (isActive ? ' active' : '') + '" data-scenario-group="' + esc(p.value) + '" aria-pressed="' + (isActive ? 'true' : 'false') + '">' +
+              '<div class="mcp-scenario-chip-head">' +
+                '<span class="mcp-scenario-chip-name">' + esc(p.label) + '</span>' +
+                '<code class="mcp-scenario-chip-id">' + esc(p.value) + '</code>' +
+                '<span class="mcp-cat-count">' + Number(p.tool_count || 0) + '</span>' +
+              '</div>' +
+              '<div class="mcp-scenario-chip-desc">' + esc(p.desc || "") + '</div>' +
+            '</button>'
+          );
+        })
         .join("");
+      groupsRoot.querySelectorAll("button[data-scenario-group]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const val = String(btn.dataset.scenarioGroup || "all");
+          catalogScenarioFilter = (val !== "all" && catalogScenarioFilter === val) ? "all" : val;
+          renderToolCatalog();
+        });
+      });
     }
 
     const q = catalogSearchQuery.trim().toLowerCase();
+    // Compute read-only / write counts for the currently selected scenario chip
+    let scenarioTotal = 0;
+    let roCount = 0;
+    let rwCount = 0;
+    for (const cat of categories) {
+      for (const t of cat.tools || []) {
+        if (catalogScenarioFilter !== "all") {
+          const tGroups = Array.isArray(t.groups) ? t.groups : [];
+          if (!tGroups.includes(catalogScenarioFilter)) continue;
+        }
+        scenarioTotal += 1;
+        if (t.read_only) roCount += 1;
+        else rwCount += 1;
+      }
+    }
     const filteredCategories = categories
       .map((cat) => {
         const catMatches = q && String(cat.label || "").toLowerCase().includes(q);
         const tools = (cat.tools || []).filter((t) => {
+          if (catalogScenarioFilter !== "all") {
+            const tGroups = Array.isArray(t.groups) ? t.groups : [];
+            if (!tGroups.includes(catalogScenarioFilter)) return false;
+          }
           if (catalogModeFilter === "ro" && !t.read_only) return false;
           if (catalogModeFilter === "rw" && t.read_only) return false;
           if (!q || catMatches) return true;
@@ -1036,6 +1614,10 @@
         return { ...cat, tools };
       })
       .filter((cat) => cat.tools.length > 0);
+    if (countEl) {
+      const shownToolCount = filteredCategories.reduce((sum, c) => sum + c.tools.length, 0);
+      countEl.textContent = filteredCategories.length + " 个分类 · " + shownToolCount + " 个工具";
+    }
 
     const groupsHtml = filteredCategories.length
       ? filteredCategories
@@ -1063,7 +1645,7 @@
       '<div class="mcp-catalog-bar">' +
         '<input id="mcpCatalogSearchInput" class="mcp-catalog-search" type="search" value="' + esc(catalogSearchQuery) + '" placeholder="搜索分类或工具名称（点击工具名可复制）…" />' +
         '<div class="style-seg" role="group" aria-label="按读写权限筛选">' +
-          '<button type="button" class="style-seg-btn' + (catalogModeFilter === "all" ? " active" : "") + '" data-cat-mode="all">全部 (' + total + ')</button>' +
+          '<button type="button" class="style-seg-btn' + (catalogModeFilter === "all" ? " active" : "") + '" data-cat-mode="all">全部 (' + scenarioTotal + ')</button>' +
           '<button type="button" class="style-seg-btn' + (catalogModeFilter === "ro" ? " active" : "") + '" data-cat-mode="ro">只读 (' + roCount + ')</button>' +
           '<button type="button" class="style-seg-btn' + (catalogModeFilter === "rw" ? " active" : "") + '" data-cat-mode="rw">写/执行 (' + rwCount + ')</button>' +
         '</div>' +
@@ -1155,7 +1737,26 @@
         contentEl.innerHTML = '<div class="empty">暂无匹配的审计记录</div>';
         return;
       }
+      const errCount = mcpRows.filter((e) => !e.ok).length;
+      const errRate = mcpRows.length ? ((errCount / mcpRows.length) * 100).toFixed(1) : "0.0";
+      const durs = mcpRows
+        .map((e) => Number(e.durationMs))
+        .filter((n) => Number.isFinite(n) && n >= 0)
+        .sort((a, b) => a - b);
+      const p95Ms = durs.length ? durs[Math.min(durs.length - 1, Math.max(0, Math.ceil(durs.length * 0.95) - 1))] : 0;
+      const totalChars = mcpRows.reduce((sum, e) => sum + (typeof e.response_chars === "number" ? e.response_chars : 0), 0);
+      const estTokens = Math.round(totalChars / 3.8);
+      const charsFmt = totalChars >= 1000 ? ((totalChars / 1000).toFixed(1) + "k 字") : (totalChars + " 字");
+      const tokFmt = estTokens >= 1000 ? ("~" + (estTokens / 1000).toFixed(1) + "k tok") : ("~" + estTokens + " tok");
+      const kpiHtml =
+        '<div class="audit-kpi-strip">' +
+          '<div class="audit-kpi-cell"><span class="audit-kpi-lbl">调用次数</span><strong class="audit-kpi-val">' + mcpRows.length + '</strong></div>' +
+          '<div class="audit-kpi-cell"><span class="audit-kpi-lbl">错误率</span><strong class="audit-kpi-val' + (errCount > 0 ? ' is-warn' : '') + '">' + errRate + '% (' + errCount + ')</strong></div>' +
+          '<div class="audit-kpi-cell"><span class="audit-kpi-lbl">P95 耗时</span><strong class="audit-kpi-val">' + p95Ms + ' ms</strong></div>' +
+          '<div class="audit-kpi-cell"><span class="audit-kpi-lbl">累计回传 / 估算</span><strong class="audit-kpi-val">' + esc(charsFmt + " · " + tokFmt) + '</strong></div>' +
+        '</div>';
       contentEl.innerHTML =
+        kpiHtml +
         '<table class="audit-table"><thead><tr><th>时间</th><th>调用方</th><th>工具</th><th>状态</th><th>返回体积</th><th>耗时</th><th>参数摘要</th></tr></thead><tbody>' +
         mcpRows.map((e) => {
           const rc = typeof e.response_chars === "number" ? e.response_chars : null;
@@ -1304,8 +1905,14 @@
       refreshPinStatus().then(updateMcpTabBadge);
     } else if (evtName === "tunnel_updated") {
       const prevStarting = Boolean(tunnelState?.starting);
-      tunnelState = payload;
-      renderTunnelSelector();
+      const prevLocal = tunnelState?.local_mcp || null;
+      tunnelState = payload?.local_mcp ? payload : { ...payload, ...(prevLocal ? { local_mcp: prevLocal } : {}) };
+      // Preserve active user typing in the tunnel URL editor across background watchdog SSE pushes
+      const activeEl = document.activeElement;
+      const isTypingTunnel = tunnelUrlEditing && activeEl && activeEl.id === "tunnelFullUrlInput";
+      if (!isTypingTunnel) {
+        renderTunnelSelector();
+      }
       renderMcpStatusPill();
       if (payload?.last_error) {
         toast("隧道启动失败：" + payload.last_error);
@@ -1314,6 +1921,14 @@
         setTimeout(() => {
           refreshTunnelStatus({ probe: true, force: true });
         }, 350);
+      }
+    } else if (evtName === "schema_status_updated") {
+      refreshMcpSchemaStatus();
+    } else if (evtName === "mcp_hub_updated") {
+      if (payload && Array.isArray(payload.servers)) {
+        renderExternalMcpHubView(payload);
+      } else {
+        refreshExternalMcpHub();
       }
     } else if (evtName === "research_job") {
       refreshResearchJobs();

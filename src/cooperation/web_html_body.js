@@ -55,6 +55,27 @@ export function renderCooperationBody() {
     <button id="btnDismissHomeUpdate" class="btn xs ghost home-update-dismiss" type="button" title="本次暂不提醒" aria-label="关闭更新提醒">×</button>
   </div>
 </div>
+<div id="longSessionBanner" class="long-session-banner" style="display:none;" role="status">
+  <div class="long-session-left">
+    <span class="long-session-dot" aria-hidden="true"></span>
+    <span id="longSessionBannerText">当前会话较长，建议切换新会话以节省 Token</span>
+  </div>
+  <div class="long-session-actions">
+    <button id="btnLongSessionHandoff" class="btn xs primary" type="button" title="让当前 Gemini 浓缩总结后自动切到新会话续接">压缩交接并新开</button>
+    <button id="btnLongSessionNewChat" class="btn xs" type="button" title="直接切换到空白新会话">直接新开</button>
+    <button id="btnLongSessionSnooze" class="btn xs ghost" type="button" title="当前会话延后 5 轮再提醒">再聊 5 轮</button>
+    <button id="btnLongSessionMute" class="btn xs ghost home-update-dismiss" type="button" title="本会话不再提醒" aria-label="本会话不再提醒">×</button>
+  </div>
+</div>
+<div id="mcpSchemaBanner" class="home-update-banner" style="display:none;" role="status">
+  <div class="home-update-left">
+    <span class="update-blue-dot" aria-hidden="true"></span>
+    <span id="mcpSchemaBannerText">MCP 工具定义已更新，请在 Gemini.app 重新同步</span>
+  </div>
+  <div class="home-update-actions">
+    <button id="btnAckMcpSchema" class="btn xs primary" type="button">我已重连</button>
+  </div>
+</div>
 <div id="pinApprovalBanner" class="pin-approval-banner" style="display:none;" role="alert"></div>
 </div>
 
@@ -345,11 +366,66 @@ flowchart LR
             <summary class="settings-advanced-summary"><span class="mcp-row-title">工具与能力</span><span id="toolProfileSummaryMeta" class="card-meta mcp-row-meta">模型按需选组 · 工具加载中</span><span id="mcpCatalogCountMeta" class="card-meta mcp-row-meta"></span></summary>
             <div class="settings-advanced-body" style="padding:8px 14px 12px;">
               <div class="mcp-groups-overview">
-                <div class="card-meta" style="margin-bottom:8px;">默认仅暴露精简核心组以省 Token；模型可通过 <code>find_tools</code> + <code>invoke_tool</code> 跨组按需调用全部工具（不破坏缓存），也可按需切换分组；下方展示全部已注册工具。</div>
+                <div class="card-meta" style="margin-bottom:8px;">远程模式默认冻结 15 核心门面工具以省 Token 并锁死授权；其余工具与外部 MCP 均通过 <code>do_all_process</code> / <code>invoke_tool</code> 按需调用。点击下方分组卡片可仅展示对应工具。</div>
                 <div id="mcpScenarioGroupsRoot" class="mcp-scenario-groups"></div>
               </div>
               <div class="mcp-subsection-title">全部工具目录</div>
               <div id="mcpToolCatalogRoot"><div class="card-meta">正在读取已注册 MCP 工具分类…</div></div>
+            </div>
+          </details>
+          <details class="settings-advanced-details mcp-fold" id="mcpFoldExternalHub">
+            <summary class="settings-advanced-summary"><span class="mcp-row-title">外部 MCP 代理</span><span id="mcpHubSummaryMeta" class="card-meta mcp-row-meta">HTTP / SSE / Stdio · 零 Schema 膨胀</span></summary>
+            <div class="settings-advanced-body" style="padding:10px 14px 12px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+                <span class="card-meta">配置自动同步补全到 <code id="mcpHubConfigPathMeta">~/.gemini-cooperation/mcp-hub.json</code>（热生效、免重连 Gemini）</span>
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <button id="btnMcpHubScanImport" class="btn xs" type="button" title="从本机 Codex / Antigravity / Claude / Cursor 自动扫描并补全导入">扫描导入 Codex/IDE</button>
+                  <button id="btnMcpHubRefresh" class="btn xs" type="button">刷新</button>
+                </div>
+              </div>
+              <div id="mcpHubServersList" style="display:flex;flex-direction:column;gap:6px;margin-bottom:10px;">
+                <div class="card-meta">展开后自动读取已配置的外部 MCP…</div>
+              </div>
+              <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px;">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                  <span style="font-size:12px;font-weight:600;">新增 / 同步外部 MCP</span>
+                  <div class="style-seg" role="group" aria-label="外部 MCP 录入模式">
+                    <button type="button" class="style-seg-btn active" data-hub-input-mode="http" style="padding:3px 9px;font-size:11.5px;">HTTP / SSE 链接</button>
+                    <button type="button" class="style-seg-btn" data-hub-input-mode="json" style="padding:3px 9px;font-size:11.5px;">粘贴 JSON 自动补全</button>
+                  </div>
+                </div>
+                <div id="mcpHubHttpForm" style="display:flex;flex-direction:column;gap:6px;">
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                    <input id="inpMcpHubName" type="text" placeholder="服务名（可留空自动生成，如 jd-code）" style="flex:1;min-width:140px;" />
+                    <div class="style-seg" role="group" aria-label="传输协议">
+                      <button type="button" class="style-seg-btn active" data-hub-transport="auto" style="padding:3px 8px;font-size:11.5px;">自动</button>
+                      <button type="button" class="style-seg-btn" data-hub-transport="streamable_http" style="padding:3px 8px;font-size:11.5px;">Streamable</button>
+                      <button type="button" class="style-seg-btn" data-hub-transport="sse" style="padding:3px 8px;font-size:11.5px;">SSE</button>
+                    </div>
+                  </div>
+                  <input id="inpMcpHubUrl" type="url" placeholder="粘贴 HTTP / SSE 地址，例如 http://channel-agent.jd.com/mcp/code" />
+                  <div style="display:flex;gap:6px;align-items:center;">
+                    <input id="inpMcpHubAuth" type="text" placeholder="可选 Authorization（支持 Bearer xxx 或 \${ENV_VAR}）" style="flex:1;" />
+                    <button id="btnMcpHubSaveHttp" class="btn xs primary" type="button">保存并同步</button>
+                  </div>
+                </div>
+                <div id="mcpHubJsonForm" style="display:none;flex-direction:column;gap:6px;">
+                  <textarea id="txtMcpHubRawJson" rows="4" placeholder='直接粘贴 mcpServers JSON、单服务 JSON 或 http(s):// 链接，自动规范化并补全写入 mcp-hub.json' style="width:100%;font-family:var(--mono);font-size:11.5px;padding:7px 9px;border-radius:var(--r-md);border:1px solid var(--border-strong);background:var(--panel-solid);color:var(--text);resize:vertical;"></textarea>
+                  <div style="display:flex;justify-content:flex-end;">
+                    <button id="btnMcpHubSaveJson" class="btn xs primary" type="button">解析并自动补全写入</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </details>
+          <details class="settings-advanced-details mcp-fold" id="mcpFoldLocalAgents">
+            <summary class="settings-advanced-summary"><span class="mcp-row-title">本机多智能体派单</span><span id="localAgentsSummaryMeta" class="card-meta mcp-row-meta">展开后检测</span></summary>
+            <div class="settings-advanced-body" style="padding:10px 14px 12px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+                <span class="card-meta">只展示这台 Mac 上实际检测到的其他 AI，未安装的不占版面。可派活的开关打开后才能派单，派单前仍会先经你确认。</span>
+                <button id="btnLocalAgentsRefresh" class="btn xs" type="button">重新检测</button>
+              </div>
+              <div id="localAgentsRoot"><div class="card-meta">正在检测本机已安装的智能体…</div></div>
             </div>
           </details>
           <details class="settings-advanced-details mcp-fold" id="mcpFoldTunnel">
@@ -767,6 +843,28 @@ flowchart LR
     </div>
     <div class="settings-row">
       <div class="settings-row-info">
+        <div class="settings-row-label">长会话切换提醒（省 Token 防膨胀）</div>
+        <div class="settings-row-desc">单会话达到设定轮数或 MCP 累计回传达到阈值时轻提示，支持一键压缩交接并新开会话。</div>
+      </div>
+      <div class="settings-row-actions" style="gap:8px;flex-wrap:wrap;justify-content:flex-end;">
+        <label class="settings-inline-num" title="触发提醒的对话轮数（默认 20）">
+          <span>轮数</span>
+          <input id="inpLongSessionTurns" class="quota-alert-pct-input" type="number" min="5" max="200" step="1" value="20" aria-label="长会话提醒轮数阈值" />
+          <span>轮</span>
+        </label>
+        <label class="settings-inline-num" title="单会话 MCP 累计回传字符阈值（默认 70k）">
+          <span>MCP</span>
+          <input id="inpLongSessionCharsK" class="quota-alert-pct-input" type="number" min="20" max="500" step="10" value="70" aria-label="长会话 MCP 字符阈值（千字符）" />
+          <span>k</span>
+        </label>
+        <label class="hig-switch" aria-label="长会话切换提醒">
+          <input id="chkLongSessionRemindEnabled" type="checkbox" checked />
+          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+        </label>
+      </div>
+    </div>
+    <div class="settings-row">
+      <div class="settings-row-info">
         <div class="settings-row-label">通知通路检测</div>
         <div class="settings-row-desc">默认走原生 App 图标通知，不再使用脚本编辑器图标；低额度告警请在下方「用量告警」统一配置。</div>
       </div>
@@ -794,11 +892,23 @@ flowchart LR
     <div class="settings-row">
       <div class="settings-row-info">
         <div class="settings-row-label">资讯热点</div>
-        <div class="settings-row-desc">在「热点」标签看资讯；不用可关，关后隐藏该标签、不再抓取。</div>
+        <div class="settings-row-desc">在「热点」标签看今日 AI 精华与大厂动态；不用可关，关后隐藏该标签、不再抓取。</div>
       </div>
       <div class="settings-row-actions">
         <label class="hig-switch" aria-label="资讯热点">
           <input id="chkNewsEnabled" type="checkbox" checked />
+          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+        </label>
+      </div>
+    </div>
+    <div class="settings-row" id="rowNewsExtraSources">
+      <div class="settings-row-info">
+        <div class="settings-row-label">GitHub 与开发者论坛</div>
+        <div class="settings-row-desc">默认关闭以减少噪音；开启后在「热点」中显示 GitHub 仓库与开发者论坛标签。</div>
+      </div>
+      <div class="settings-row-actions">
+        <label class="hig-switch" aria-label="GitHub 与开发者论坛">
+          <input id="chkNewsExtraSources" type="checkbox" />
           <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
         </label>
       </div>

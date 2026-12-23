@@ -13,11 +13,15 @@
   let onlyUnread = false;
   let searchQuery = "";
   let loadingNews = false;
+  let newsFetchSeq = 0;
   let showSourceDrawer = false;
   let undoState = null;        // { id, prevState, title, timer }
   let searchDebounce = null;
   let askingItemId = null;
   let summarizingNow = false;
+  let extraSourcesEnabled = Boolean(window.__NEWS_EXTRA_SOURCES_ENABLED__);
+  const expandedDayMore = {};  // dayKey -> true when user expanded beyond Top 8
+  const DAY_TOP_LIMIT = 8;
 
   const NEWS_DAY_FOLDS_KEY = "cooperation_news_day_folds_v1";
   let newsDayFolds = {};
@@ -62,33 +66,34 @@
     renderNewsHub();
   }
 
-  const TABS = [
-    { key: "hot", label: "AI 热点" },
-    { key: "official", label: "官网" },
+  const CORE_TABS = [
+    { key: "hot", label: "今日精华" },
+    { key: "official", label: "大厂动态" },
+  ];
+  const EXTRA_TABS = [
     { key: "github", label: "GitHub" },
     { key: "forum", label: "论坛" },
-    { key: "kept", label: "已保留" },
   ];
+  function getVisibleTabs() {
+    return [
+      ...CORE_TABS,
+      ...(extraSourcesEnabled ? EXTRA_TABS : []),
+      { key: "kept", label: "已保留" },
+    ];
+  }
 
   const SUB_FILTERS = {
     hot: [
-      ["all", "全部热点"],
+      ["all", "全部精华"],
       ["aihot_hot", "多源热榜"],
       ["aihot_item", "精选快讯"],
     ],
     official: [
-      ["all", "全部官网"],
+      ["all", "全部大厂"],
       ["antigravity,gemini_app,gemini_api,google_blog", "Google / Gemini"],
-      ["openai", "OpenAI / GPT"],
-      ["anthropic", "Anthropic / Claude"],
-      ["deepseek", "DeepSeek"],
-      ["qwen", "Qwen 通义"],
-      ["cn_models", "国产大模型", "Kimi / 智谱 GLM / MiniMax / 豆包 Seed / 腾讯混元 / 百度文心 / 美团 LongCat / 阶跃星辰 / 面壁 MiniCPM / 书生 InternLM / 小米 MiMo"],
-      ["xai", "xAI / Grok"],
-      ["meta", "Meta / Llama"],
-      ["mistral", "Mistral"],
-      ["global_labs", "Cohere / FLUX / AI2", "Cohere / AllenAI (OLMo) / Black Forest Labs (FLUX) / IBM Granite / LiquidAI / NousResearch"],
-      ["hf_blog,ecosystem", "苹果 / AWS / 算力生态", "Apple ML / AWS / NVIDIA / Microsoft / Groq / Perplexity / Hugging Face / Ollama / Cursor / Windsurf"],
+      ["openai", "OpenAI"],
+      ["anthropic", "Anthropic"],
+      ["deepseek,qwen,cn_models", "国产模型", "DeepSeek / Qwen / Kimi / GLM / MiniMax / 豆包 / 混元等"],
     ],
     github: [
       ["all", "全部开源"],
@@ -386,9 +391,15 @@
       .join("");
     return (
       '<div class="news-health-drawer">' +
+        '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0 8px;margin-bottom:8px;border-bottom:1px solid var(--border);">' +
+          '<span class="card-meta">扩展信源：默认只看「今日精华」和「大厂动态」；按需开启 GitHub 与开发者论坛</span>' +
+          '<label class="card-meta" style="display:flex;align-items:center;gap:5px;white-space:nowrap;">' +
+            '<input type="checkbox" id="chkDrawerExtraSources"' + (extraSourcesEnabled ? " checked" : "") + " />显示 GitHub 与论坛" +
+          "</label>" +
+        "</div>" +
         renderFlashSummarizerPanel(summarizer) +
         '<div class="news-drawer-head">' +
-          "<span>信源实时状态（AIHOT 混合底盘 + 官网/GitHub/论坛直连）</span>" +
+          "<span>信源实时状态</span>" +
           '<button type="button" id="btnCloseSourceDrawer" class="btn xs">收起</button>' +
         "</div>" +
         '<div class="news-source-grid">' + rows + "</div>" +
@@ -422,13 +433,13 @@
       .join("");
 
     return (
-      '<details class="news-daily-card">' +
+      '<details class="news-daily-card" open>' +
         '<summary class="news-daily-head">' +
           '<div class="news-daily-lead">' +
-            '<span class="news-badge accent">AI 日报 · ' + esc(daily.date || "今日") + "</span>" +
-            '<strong class="news-daily-title">' + esc(daily.lead_title || "展开查看今日 AI 行业日报") + "</strong>" +
+            '<span class="news-badge accent">今日 AI 日报 · ' + esc(daily.date || "今日") + "</span>" +
+            '<strong class="news-daily-title">' + esc(daily.lead_title || "今日 AI 行业精华速览") + "</strong>" +
           "</div>" +
-          '<span class="card-meta">展开 ▾</span>' +
+          '<span class="card-meta">收起/展开</span>' +
         "</summary>" +
         '<div class="news-daily-body">' +
           (daily.lead_paragraph ? '<p class="news-daily-para">' + esc(daily.lead_paragraph) + "</p>" : "") +
@@ -499,34 +510,48 @@
     if (m.source_count > 1) {
       chips.push('<span class="news-metric-chip">' + m.source_count + " 信源</span>");
     }
-    if (m.signal_count > 0) {
-      chips.push('<span class="news-metric-chip">' + m.signal_count + " 信号</span>");
-    }
-    if (m.stars > 0) {
+    if (item.sub_group === "github_repo" && m.stars > 0) {
       chips.push('<span class="news-metric-chip accent">★ ' + esc(fmtNum(m.stars)) + "</span>");
     }
-    if (m.forks > 0) {
-      chips.push('<span class="news-metric-chip">Fork ' + esc(fmtNum(m.forks)) + "</span>");
-    }
-    if (m.upvotes > 0) {
+    if (item.sub_group === "hf_paper" && m.upvotes > 0) {
       chips.push('<span class="news-metric-chip ok">▲ ' + esc(m.upvotes) + "</span>");
     }
-    if (m.likes > 0) {
-      chips.push('<span class="news-metric-chip ok">♥ ' + esc(fmtNum(m.likes)) + "</span>");
-    }
-    if (m.pipeline_tag) {
-      chips.push('<span class="tag-quiet">' + esc(m.pipeline_tag) + "</span>");
-    }
-    if (m.points > 0) {
+    if (item.tab_group === "forum" && m.points > 0) {
       chips.push('<span class="news-metric-chip warn">' + esc(m.points) + " pts</span>");
     }
-    if (m.comments > 0) {
-      chips.push('<span class="news-metric-chip">' + esc(m.comments) + " 评论</span>");
-    }
-    if (m.category) {
-      chips.push('<span class="tag-quiet">' + esc(m.category) + "</span>");
-    }
     return chips.join("");
+  }
+
+  function cleanDisplaySummary(item, displayTitle) {
+    const raw = String(item.one_liner || item.summary || "").trim();
+    if (!raw) return "";
+    if (/^(作者\s*@|Show HN by\s*@|by\s+@)/i.test(raw)) return "";
+    if (raw.toLowerCase() === String(displayTitle || "").trim().toLowerCase()) return "";
+    return raw;
+  }
+
+  function buildDailyDigestPrompt() {
+    const firstDay = (feedData?.days || [])[0];
+    const items = (firstDay?.items || []).slice(0, 12);
+    const daily = feedData?.daily;
+    const lines = [
+      "请根据以下今日 AI 热点与大厂动态，为我提炼一份「3 分钟精华简报」，直接输出：",
+      "1. 今日必看 3 件事（每条 2 句话说清发生了什么 + 为什么值得关注）",
+      "2. 值得留意的模型/工具更新",
+      "3. 对开发者的实际影响与行动建议",
+      "",
+    ];
+    if (daily?.lead_title) {
+      lines.push("【今日日报导语】" + daily.lead_title);
+      if (daily.lead_paragraph) lines.push(daily.lead_paragraph);
+      lines.push("");
+    }
+    items.forEach((it, i) => {
+      const t = (it.sub_group !== "github_repo" && it.title_zh) ? it.title_zh : it.title;
+      const s = cleanDisplaySummary(it, t);
+      lines.push((i + 1) + ". [" + (it.source_label || "AI") + "] " + t + (s ? " — " + s.slice(0, 160) : ""));
+    });
+    return lines.join("\n").trim();
   }
 
   function renderIntelCard(item) {
@@ -538,16 +563,14 @@
     const isGithubRepo = item.sub_group === "github_repo";
     const viaTitle = item.origin_channel === "aihot" ? "出处：" + item.source_label + "（经由 AIHOT 聚合）" : "出处：" + item.source_label;
 
-    const hasZhSummary = Boolean(item.one_liner);
     const displayTitle = (!isGithubRepo && item.title_zh) ? item.title_zh : item.title;
     const titleTooltip = (!isGithubRepo && item.title_zh && item.title_zh !== item.title) ? ("原标题：" + item.title) : "";
 
+    const cleanSummary = cleanDisplaySummary(item, displayTitle);
     let bodySummaryHtml = "";
-    if (hasZhSummary) {
-      const origTip = item.summary ? ("原文：" + item.summary) : "";
-      bodySummaryHtml = '<p class="news-summary"' + (origTip ? ' title="' + esc(origTip) + '"' : "") + ">" + esc(item.one_liner) + "</p>";
-    } else if (item.summary) {
-      bodySummaryHtml = '<p class="news-summary">' + esc(item.summary) + "</p>";
+    if (cleanSummary) {
+      const origTip = item.one_liner && item.summary && item.one_liner !== item.summary ? ("原文：" + item.summary) : "";
+      bodySummaryHtml = '<p class="news-summary"' + (origTip ? ' title="' + esc(origTip) + '"' : "") + ">" + esc(cleanSummary) + "</p>";
     }
 
     let secondaryLinkHtml = "";
@@ -589,7 +612,6 @@
           '<div class="news-meta-left">' +
             '<span class="news-source-pill ' + kindClass + '" title="' + esc(viaTitle) + '">' +
               esc(item.source_label || "AI 资讯") +
-              (item.origin_channel === "aihot" ? '<em class="news-via">via AIHOT</em>' : "") +
             "</span>" +
             tabTagForKept +
             buildMetricsChips(item) +
@@ -667,6 +689,19 @@
         const markReadBtn = day.unread_count > 0 && activeTab !== "kept"
           ? '<button type="button" class="btn xs news-day-read-btn" data-mark-day="' + esc(day.day_key) + '">本天已读</button>'
           : "";
+        const capEnabled = !searchQuery.trim() && (activeTab === "hot" || activeTab === "official");
+        const isMoreOpen = Boolean(expandedDayMore[day.day_key]);
+        const visibleItems = capEnabled && !isMoreOpen && day.items.length > DAY_TOP_LIMIT
+          ? day.items.slice(0, DAY_TOP_LIMIT)
+          : day.items;
+        const hiddenCount = day.items.length - visibleItems.length;
+        const moreBtnHtml = capEnabled && day.items.length > DAY_TOP_LIMIT
+          ? '<div style="display:flex;justify-content:center;padding:8px 0 4px;">' +
+              '<button type="button" class="btn xs ghost" data-day-more="' + esc(day.day_key) + '">' +
+                (isMoreOpen ? "收起多余条目" : ("展开其余 " + hiddenCount + " 条 ▾")) +
+              "</button>" +
+            "</div>"
+          : "";
         return (
           '<section class="news-day-group' + (collapsed ? " is-collapsed" : "") + '" data-day-key="' + esc(day.day_key) + '">' +
             '<div class="news-day-header" role="button" tabindex="0" aria-expanded="' + String(!collapsed) + '" data-toggle-day="' + esc(day.day_key) + '" data-day-idx="' + idx + '" title="' + (collapsed ? "点击展开当天资讯" : "点击折叠当天资讯") + '">' +
@@ -680,7 +715,7 @@
             "</div>" +
             (collapsed
               ? ""
-              : '<div class="news-list">' + day.items.map(renderIntelCard).join("") + "</div>") +
+              : '<div class="news-list">' + visibleItems.map(renderIntelCard).join("") + "</div>" + moreBtnHtml) +
           "</section>"
         );
       })
@@ -707,7 +742,7 @@
       ? new Date(fetchedTime).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
       : "";
 
-    const tabsHtml = TABS.map((t) => {
+    const tabsHtml = getVisibleTabs().map((t) => {
       const info = tabCounts[t.key] || { unread: 0, total: 0 };
       const num = t.key === "kept" ? info.total : info.unread;
       const isUnreadAmber = t.key !== "kept" && num > 0;
@@ -739,15 +774,21 @@
       ? '<button id="btnToggleAllNewsDays" type="button" class="btn xs" title="一键折叠或展开全部日期分组">' + (anyDayOpen ? "全部折叠" : "全部展开") + "</button>"
       : "";
 
+    const canDigest = (activeTab === "hot" || activeTab === "official") && ((feedData?.days?.[0]?.items?.length || 0) > 0 || Boolean(feedData?.daily?.lead_title));
+    const digestBtnHtml = canDigest
+      ? '<button id="btnNewsDigestBrief" class="btn xs" type="button" title="按需把今日核心要点填入队列，让 Gemini 生成 3 分钟精华简报（不自动消耗额度）">✨ 提炼简报</button>'
+      : "";
+
     const toolbarHtml =
       '<div class="news-top-bar">' +
         '<div class="news-seg-tabs" role="tablist" aria-label="每日资讯分类">' +
           tabsHtml +
         "</div>" +
         '<div class="news-top-right">' +
+          digestBtnHtml +
           flashTopPill +
           buildSourceHealthBadge(feedData?.source_status) +
-          (fetchedStr ? '<span class="card-meta">更新于 ' + esc(fetchedStr) + "</span>" : "") +
+          (fetchedStr ? '<span class="card-meta">' + esc(fetchedStr) + "</span>" : "") +
           '<button id="btnNewsForceRefresh" class="btn xs primary" type="button"' + (loadingNews ? " disabled" : "") + ">" + (loadingNews ? "刷新中…" : "刷新") + "</button>" +
         "</div>" +
       "</div>" +
@@ -833,6 +874,51 @@
         renderNewsHub();
       };
     }
+
+    const drawerExtraChk = document.getElementById("chkDrawerExtraSources");
+    if (drawerExtraChk) {
+      drawerExtraChk.onchange = async () => {
+        const on = Boolean(drawerExtraChk.checked);
+        extraSourcesEnabled = on;
+        const settingsChk = document.getElementById("chkNewsExtraSources");
+        if (settingsChk) settingsChk.checked = on;
+        if (!on && (activeTab === "github" || activeTab === "forum")) {
+          activeTab = "hot";
+          subFilter = "all";
+        }
+        try {
+          await api("/api/cooperation/settings", {
+            method: "POST",
+            body: JSON.stringify({ news_extra_sources_enabled: on }),
+          });
+          window.__NEWS_EXTRA_SOURCES_ENABLED__ = on;
+          toast(on ? "✓ 已开启 GitHub 与开发者论坛标签" : "✓ 已隐藏 GitHub 与开发者论坛");
+          await fetchFeed({ force: on, silent: true });
+        } catch (err) {
+          extraSourcesEnabled = !on;
+          window.__NEWS_EXTRA_SOURCES_ENABLED__ = !on;
+          if (settingsChk) settingsChk.checked = !on;
+          renderNewsHub();
+          toast("保存失败：" + (err?.message || err));
+        }
+      };
+    }
+
+    const digestBtn = document.getElementById("btnNewsDigestBrief");
+    if (digestBtn) {
+      digestBtn.onclick = () => {
+        fillQueueInput(buildDailyDigestPrompt(), "已打包今日精华填入队列（↵ 发送给 Gemini 生成 3 分钟简报）");
+      };
+    }
+
+    root.querySelectorAll("[data-day-more]").forEach((btn) => {
+      btn.onclick = () => {
+        const dk = btn.dataset.dayMore || "";
+        if (!dk) return;
+        expandedDayMore[dk] = !expandedDayMore[dk];
+        renderNewsHub();
+      };
+    });
 
     const quickRunBtn = document.getElementById("btnQuickRunFlash");
     if (quickRunBtn) {
@@ -994,11 +1080,13 @@
   async function fetchFeed({ force = false, silent = false } = {}) {
     if (!newsEnabled) return;
     if (loadingNews && force) return;
+    const mySeq = ++newsFetchSeq;
+    const requestedTab = activeTab;
     loadingNews = true;
     if (!silent) renderNewsHub();
     try {
       const params = new URLSearchParams();
-      params.set("tab", activeTab);
+      params.set("tab", requestedTab);
       if (onlyUnread) params.set("onlyUnread", "1");
       if (subFilter && subFilter !== "all") params.set("subGroup", subFilter);
       if (langFilter && langFilter !== "all") params.set("language", langFilter);
@@ -1006,6 +1094,18 @@
       if (force) params.set("force", "1");
 
       const data = await api("/api/cooperation/news/feed?" + params.toString());
+      if (mySeq !== newsFetchSeq) return; // drop stale out-of-order response
+      if (typeof data?.extra_sources_enabled === "boolean") {
+        extraSourcesEnabled = data.extra_sources_enabled;
+        window.__NEWS_EXTRA_SOURCES_ENABLED__ = extraSourcesEnabled;
+        if (!extraSourcesEnabled && (requestedTab === "github" || requestedTab === "forum")) {
+          activeTab = "hot";
+          subFilter = "all";
+          loadingNews = false;
+          await fetchFeed({ force: false, silent: true });
+          return;
+        }
+      }
       feedData = data;
       if (data?.resets) {
         resetsData = data.resets;
@@ -1013,12 +1113,15 @@
       } else {
         updateTopTabDot();
       }
-      if (force) toast("已刷新 AI 热点、官网、GitHub 与论坛资讯");
+      if (force) toast(extraSourcesEnabled ? "已刷新今日精华、大厂动态、GitHub 与论坛" : "已刷新今日精华与大厂动态");
     } catch (err) {
+      if (mySeq !== newsFetchSeq) return;
       if (!silent) toast("刷新资讯失败：" + (err?.message || "网络异常"));
     } finally {
-      loadingNews = false;
-      renderNewsHub();
+      if (mySeq === newsFetchSeq) {
+        loadingNews = false;
+        renderNewsHub();
+      }
     }
   }
 
@@ -1095,6 +1198,16 @@
     setNewsEnabled: (enabled) => {
       newsEnabled = Boolean(enabled);
       if (!newsEnabled) newsActivated = false;
+    },
+    setExtraSourcesEnabled: (enabled) => {
+      extraSourcesEnabled = Boolean(enabled);
+      if (!extraSourcesEnabled && (activeTab === "github" || activeTab === "forum")) {
+        activeTab = "hot";
+        subFilter = "all";
+      }
+      if (newsActivated) {
+        fetchFeed({ force: false, silent: true });
+      }
     },
   };
   // No boot-time fetch: first 热点 tab open activates news loading.
