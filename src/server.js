@@ -99,6 +99,7 @@ export function createMacMcpServer(profileOverride, { onProfileChange, freezeToo
         "2. Batch & chain via do_all_process: bundle multi-step search->read->edit->diagnose->run_shell->write_handoff in ONE do_all_process call (supports step ids, {{steps.<idOrIdx>.text|json.field}} interpolation, allow_cross_group=true, and return_output='on_error'|'summary').",
         "3. Cross-group tools: use find_tools + invoke_tool (or call directly inside do_all_process) to reach ALL 72+ internal tools with zero Prompt Cache invalidation and zero re-auth.",
         "4. Heavy cross-repo / >10-file refactors: delegate to local Antigravity (start_desktop_task after user confirmation) instead of burning cloud MCP round-trips.",
+        "5. Read & round-trip discipline (cut token cost 50%+): bundle multiple search_files/file_outline/batch_read_files steps into ONE do_all_process call instead of serial read turns; always pass start_line/end_line for >250-line files, and pass a specific query/group to find_tools.",
       ].join("\n"),
       capabilities: {
         tools: {},
@@ -329,6 +330,21 @@ export function createMacMcpServer(profileOverride, { onProfileChange, freezeToo
       const reg = server?._registeredTools || {};
       const q = String(query || "").trim().toLowerCase();
       const groupSet = group && group !== "all" ? PROFILE_TOOL_SETS[group] : null;
+      // Token guard: broad unfiltered discovery (no query + no specific group)
+      // returns a compact grouped name index (~1.4k chars vs 15k chars full dump).
+      if (!q && !groupSet) {
+        const byGroup = {};
+        for (const [gName, set] of Object.entries(PROFILE_TOOL_SETS)) {
+          if (gName === "all") continue;
+          byGroup[gName] = [...set].filter((n) => Boolean(reg[n])).sort();
+        }
+        return textResult(JSON.stringify({
+          total: Object.keys(reg).length,
+          active_profile: currentProfile,
+          hint: "Pass query='<keyword>' or group='<group>' to inspect descriptions and parameter schemas.",
+          by_group: byGroup,
+        }));
+      }
       const matches = [];
       for (const [name, info] of Object.entries(reg)) {
         if (groupSet && !groupSet.has(name)) continue;
@@ -337,17 +353,28 @@ export function createMacMcpServer(profileOverride, { onProfileChange, freezeToo
         if (q && !name.toLowerCase().includes(q) && !desc.toLowerCase().includes(q) && !groups.some((g) => g.includes(q))) {
           continue;
         }
+        matches.push({ name, info, desc, groups });
+      }
+      const compactMode = matches.length > 20;
+      const limit = compactMode ? 25 : matches.length;
+      const out = matches.slice(0, limit).map(({ name, info, desc, groups }) => {
+        const maxDesc = compactMode ? 80 : 140;
         const entry = {
           name,
           groups,
           read_only: Boolean(info?.annotations?.readOnlyHint),
           enabled: info?.enabled !== false,
-          desc: desc.length > 140 ? `${desc.slice(0, 140)}…` : desc,
+          desc: desc.length > maxDesc ? `${desc.slice(0, maxDesc)}…` : desc,
         };
-        if (include_params) entry.params = extractToolParams(info?.inputSchema);
-        matches.push(entry);
-      }
-      return textResult(JSON.stringify({ total: matches.length, active_profile: currentProfile, matches }));
+        if (include_params && !compactMode) entry.params = extractToolParams(info?.inputSchema);
+        return entry;
+      });
+      return textResult(JSON.stringify({
+        total: matches.length,
+        active_profile: currentProfile,
+        ...(compactMode ? { truncated: matches.length > limit, hint: "Narrow query to include full parameter schemas." } : {}),
+        matches: out,
+      }));
     },
   );
 

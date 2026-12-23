@@ -513,10 +513,25 @@ export function registerFileTools(server) {
           );
         }
 
+        const hasExplicitRange = Boolean(start_line || end_line || tail_lines);
+        // Token guard: unranged full read on a large (>300 lines) code/doc file returns
+        // header + symbol outline so the model gets exact line numbers in ~1.5k chars
+        // instead of burning 8k chars on truncated top-of-file boilerplate.
+        if (!hasExplicitRange && !filter && lines.length > 300) {
+          const symbols = extractOutlineSymbols(content, fullPath, 60);
+          if (symbols.length >= 3) {
+            const headSlice = lines.slice(0, 30).map((line, i) => `${i + 1}: ${line}`).join("\n");
+            return textResult(
+              `File: ${fullPath} (${lines.length} lines — large unranged read auto-summarized to save tokens)\n\n` +
+              `--- Top 30 lines ---\n${headSlice}\n\n` +
+              `--- Outline (${symbols.length} symbols) ---\n${symbols.join("\n")}\n\n` +
+              `[Pass start_line/end_line, tail_lines, or filter to read exact code sections.]`,
+            );
+          }
+        }
         const slice = lines.slice(start - 1, end);
         const numbered = slice.map((line, i) => `${start + i}: ${line}`).join("\n");
         const header = `File: ${fullPath} (lines ${start}-${end} of ${lines.length})\n\n`;
-        const hasExplicitRange = Boolean(start_line || end_line || tail_lines);
         const cap = hasExplicitRange ? RANGE_READ_FILE_MAX_CHARS : DEFAULT_READ_FILE_MAX_CHARS;
         const fullOut = header + numbered;
         if (fullOut.length <= cap) return textResult(fullOut);
@@ -1054,10 +1069,15 @@ export function registerFileTools(server) {
     async ({ files, max_total_chars }) => {
       const effectiveMaxTotal = Math.min(max_total_chars ?? DEFAULT_BATCH_READ_MAX_CHARS, MAX_BATCH_READ_MAX_CHARS);
       const rawEntries = [];
+      const seenRanges = new Set();
       for (const item of files) {
         try {
           const fullPath = resolvePath(item.path);
           assertPathAllowed(fullPath);
+
+          const rangeKey = `${fullPath}:${item.start_line || ""}:${item.end_line || ""}`;
+          if (seenRanges.has(rangeKey)) continue;
+          seenRanges.add(rangeKey);
 
           if (!item.start_line && !item.end_line && isNoisyAssetPath(fullPath)) {
             rawEntries.push({
@@ -1069,6 +1089,24 @@ export function registerFileTools(server) {
 
           const content = await fs.readFile(fullPath, "utf8");
           const lines = content.split("\n");
+          const hasRange = Boolean(item.start_line || item.end_line);
+          // Token guard: large (>260 lines) unranged files in a batch return header +
+          // outline instead of eating the whole 10k char budget and starving sibling files.
+          if (!hasRange && lines.length > 260) {
+            const symbols = extractOutlineSymbols(content, fullPath, 45);
+            if (symbols.length >= 3) {
+              const head = lines.slice(0, 20).map((line, i) => `${i + 1}: ${line}`).join("\n");
+              rawEntries.push({
+                body:
+                  `=== File: ${fullPath} (${lines.length} lines — outline-first to save tokens) ===\n` +
+                  `${head}\n--- Outline (${symbols.length} symbols) ---\n${symbols.join("\n")}\n` +
+                  `[Pass start_line/end_line to read target sections.]`,
+                ranged: false,
+              });
+              continue;
+            }
+          }
+
           const start = item.start_line ? Math.max(1, item.start_line) : 1;
           const end = item.end_line ? Math.min(lines.length, item.end_line) : lines.length;
 
@@ -1084,7 +1122,7 @@ export function registerFileTools(server) {
           const numbered = slice.map((line, i) => `${start + i}: ${line}`).join("\n");
           rawEntries.push({
             body: `=== File: ${fullPath} (lines ${start}-${end} of ${lines.length}) ===\n${numbered}`,
-            ranged: Boolean(item.start_line || item.end_line),
+            ranged: hasRange,
           });
         } catch (err) {
           rawEntries.push({
