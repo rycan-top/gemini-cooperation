@@ -561,29 +561,52 @@ export function parseAgyUsageJsonPayload(payload) {
   };
 }
 
-function locateAgyBinary() {
-  const explicit = String(process.env.MAC_MCP_AGY_BIN || process.env.AGY_BIN || "").trim();
+export function locateAgyBinary({ platform = process.platform, env = process.env, home = homeDir() } = {}) {
+  const explicit = String(env?.MAC_MCP_AGY_BIN || env?.AGY_BIN || "").trim();
   if (explicit) {
     return fs.existsSync(explicit) ? explicit : null;
   }
-  const home = homeDir();
-  const candidates = [
-    path.join(home, ".local", "bin", "agy"),
-    path.join(home, ".gemini", "antigravity-cli", "bin", "agy"),
-    "/opt/homebrew/bin/agy",
-    "/usr/local/bin/agy",
-  ];
-  for (const p of candidates) {
-    if (fs.existsSync(p)) return p;
+  const isWin = platform === "win32";
+  const binNames = isWin ? ["agy.exe", "agy.cmd", "agy"] : ["agy"];
+  const dirs = isWin
+    ? [
+        path.join(home, ".local", "bin"),
+        path.join(home, ".gemini", "antigravity-cli", "bin"),
+        env?.APPDATA ? path.join(env.APPDATA, "npm") : path.join(home, "AppData", "Roaming", "npm"),
+        env?.LOCALAPPDATA ? path.join(env.LOCALAPPDATA, "Programs", "Antigravity", "bin") : path.join(home, "AppData", "Local", "Programs", "Antigravity", "bin"),
+        env?.LOCALAPPDATA ? path.join(env.LOCALAPPDATA, "Microsoft", "WinGet", "Links") : path.join(home, "AppData", "Local", "Microsoft", "WinGet", "Links"),
+        ...String(env?.PATH || env?.Path || "").split(";").filter(Boolean),
+      ]
+    : [
+        path.join(home, ".local", "bin"),
+        path.join(home, ".gemini", "antigravity-cli", "bin"),
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        ...String(env?.PATH || "").split(":").filter(Boolean),
+      ];
+  for (const dir of [...new Set(dirs)]) {
+    for (const name of binNames) {
+      const p = path.join(dir, name);
+      try {
+        if (fs.existsSync(p)) return p;
+      } catch {}
+    }
   }
   return null;
+}
+
+async function execAgyCli(bin, args, opts) {
+  const isWinShim = process.platform === "win32" && /\.(cmd|bat)$/i.test(bin);
+  const cmd = isWinShim ? (process.env.ComSpec || "cmd.exe") : bin;
+  const argv = isWinShim ? ["/d", "/s", "/c", bin, ...args] : args;
+  return execFileAsync(cmd, argv, opts);
 }
 
 async function fetchQuotaFromOfficialAgyCli(timeoutMs = 8000) {
   const bin = locateAgyBinary();
   if (!bin) return null;
   try {
-    const { stdout } = await execFileAsync(bin, ["-p", "/usage", "--output-format", "json"], {
+    const { stdout } = await execAgyCli(bin, ["-p", "/usage", "--output-format", "json"], {
       timeout: timeoutMs,
       maxBuffer: 2 * 1024 * 1024,
       env: { ...process.env, NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost" },

@@ -1,7 +1,7 @@
 {
   "name": "gemini-cooperation",
   "version": "1.5.15",
-  "description": "Local macOS Gemini Cooperation (Song & Ink-Wash UI, Quota Monitor, 44-Source AI News, Prompt/Session/Queue Manager) with optional Mac MCP Server",
+  "description": "Cross-platform (macOS & Windows) Gemini Cooperation (Song & Ink-Wash UI, Quota Monitor, 44-Source AI News, Prompt/Session/Queue Manager) with optional local MCP Server",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -18,9 +18,11 @@
   },
   "scripts": {
     "setup": "bash scripts/setup.sh",
+    "setup:windows": "powershell -ExecutionPolicy Bypass -File scripts/install-windows.ps1",
     "start": "node src/index.js",
     "start:cooperation": "node src/index.js --cooperation-only --port 3848",
     "start:windows": "powershell -ExecutionPolicy Bypass -File start-windows.ps1",
+    "start:windows:mcp": "powershell -ExecutionPolicy Bypass -File start-windows.ps1 -Mode oauth",
     "start:http": "node src/index.js --http --local-port 3848",
     "start:oauth": "node src/index.js --oauth --port 3847 --local-port 3848",
     "build:app": "bash apps/gemini-cooperation-menubar/build.sh",

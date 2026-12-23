@@ -79,7 +79,8 @@ export const AGENT_DICTIONARY = [
   },
   {
     id: "antigravity-desktop", label: "Antigravity 桌面版", kind: "desktop", channel: "cdp",
-    bundleNames: ["Antigravity.app"], providerId: "gemini", timeoutMs: 600_000,
+    bundleNames: ["Antigravity.app"], winExePaths: ["Antigravity/Antigravity.exe", "antigravity/Antigravity.exe"],
+    providerId: "gemini", timeoutMs: 600_000,
   },
   {
     id: "gemini-app", label: "Gemini 桌面版", kind: "desktop", channel: "queue",
@@ -88,17 +89,20 @@ export const AGENT_DICTIONARY = [
   },
   {
     id: "claude-desktop", label: "Claude 桌面版", kind: "desktop", channel: "none",
-    bundleNames: ["Claude.app"], providerId: "anthropic", timeoutMs: 300_000,
+    bundleNames: ["Claude.app"], winExePaths: ["AnthropicClaude/claude.exe", "Claude/Claude.exe"],
+    providerId: "anthropic", timeoutMs: 300_000,
     channelNote: "无公开派单通道，仅检测安装",
   },
   {
     id: "cursor", label: "Cursor", kind: "desktop", channel: "none",
-    bundleNames: ["Cursor.app"], providerId: null, timeoutMs: 300_000,
+    bundleNames: ["Cursor.app"], winExePaths: ["cursor/Cursor.exe", "Cursor/Cursor.exe"],
+    providerId: null, timeoutMs: 300_000,
     channelNote: "无公开派单通道，仅检测安装",
   },
   {
     id: "vscode", label: "VS Code", kind: "desktop", channel: "none",
-    bundleNames: ["Visual Studio Code.app"], providerId: null, timeoutMs: 300_000,
+    bundleNames: ["Visual Studio Code.app"], winExePaths: ["Microsoft VS Code/Code.exe"],
+    providerId: null, timeoutMs: 300_000,
     channelNote: "无统一结果回收通道，仅检测安装",
   },
 ];
@@ -123,12 +127,22 @@ export function platformBinNames(preset, platform = process.platform) {
   return names.filter((n) => !/\.(cmd|exe|bat)$/i.test(n));
 }
 
-function primaryDirs(home, { envPath = process.env.PATH, systemDirs = ["/opt/homebrew/bin", "/usr/local/bin"] } = {}) {
+function primaryDirs(home, { envPath = process.env.PATH, systemDirs = null, platform = process.platform, env = process.env } = {}) {
+  const isWin = platform === "win32";
+  const delim = isWin ? ";" : ":";
+  const effSystemDirs = systemDirs !== null
+    ? systemDirs
+    : (isWin
+        ? [
+            env?.APPDATA ? path.join(env.APPDATA, "npm") : path.join(home, "AppData", "Roaming", "npm"),
+            env?.LOCALAPPDATA ? path.join(env.LOCALAPPDATA, "Microsoft", "WinGet", "Links") : path.join(home, "AppData", "Local", "Microsoft", "WinGet", "Links"),
+          ]
+        : ["/opt/homebrew/bin", "/usr/local/bin"]);
   const dirs = [
     path.join(home, ".local", "bin"),
     path.join(home, ".npm-global", "bin"),
-    ...systemDirs,
-    ...String(envPath || "").split(path.delimiter).filter(Boolean),
+    ...effSystemDirs,
+    ...String(envPath || "").split(delim).filter(Boolean),
   ];
   return [...new Set(dirs)];
 }
@@ -149,15 +163,16 @@ function nvmFallbackDirs(home, excludeSet) {
 }
 
 function findBinaryWithSource(preset, home, platform, scanOpts) {
-  const primary = primaryDirs(home, scanOpts);
+  const primary = primaryDirs(home, { ...scanOpts, platform });
   const primarySet = new Set(primary);
-  const fallback = nvmFallbackDirs(home, primarySet);
+  const fallback = platform === "win32" ? [] : nvmFallbackDirs(home, primarySet);
   const names = platformBinNames(preset, platform);
+  const accessMode = platform === "win32" ? fs.constants.F_OK : fs.constants.X_OK;
 
   for (const name of names) {
     if (path.isAbsolute(name)) {
       try {
-        fs.accessSync(name, fs.constants.X_OK);
+        fs.accessSync(name, accessMode);
         return { binary: name, source: "path" };
       } catch {
         continue;
@@ -166,7 +181,7 @@ function findBinaryWithSource(preset, home, platform, scanOpts) {
     for (const dir of primary) {
       const full = path.join(dir, name);
       try {
-        fs.accessSync(full, fs.constants.X_OK);
+        fs.accessSync(full, accessMode);
         return { binary: full, source: "path" };
       } catch {}
     }
@@ -176,7 +191,7 @@ function findBinaryWithSource(preset, home, platform, scanOpts) {
     for (const dir of fallback) {
       const full = path.join(dir, name);
       try {
-        fs.accessSync(full, fs.constants.X_OK);
+        fs.accessSync(full, accessMode);
         return { binary: full, source: "nvm_fallback" };
       } catch {}
     }
@@ -184,9 +199,26 @@ function findBinaryWithSource(preset, home, platform, scanOpts) {
   return null;
 }
 
-function findBundle(preset, home, appRoots = ["/Applications", path.join(home, "Applications")]) {
+function findBundle(preset, home, appRoots = null, platform = process.platform) {
+  if (platform === "win32") {
+    const roots = appRoots || [
+      path.join(home, "AppData", "Local", "Programs"),
+      path.join(home, "AppData", "Local"),
+      process.env.ProgramFiles || "C:\\Program Files",
+    ];
+    for (const rel of preset.winExePaths || []) {
+      for (const root of roots) {
+        const full = path.join(root, ...rel.split("/"));
+        try {
+          if (fs.statSync(full).isFile()) return full;
+        } catch {}
+      }
+    }
+    return null;
+  }
+  const roots = appRoots || ["/Applications", path.join(home, "Applications")];
   for (const name of preset.bundleNames || []) {
-    for (const root of appRoots) {
+    for (const root of roots) {
       const full = path.join(root, name);
       try {
         if (fs.statSync(full).isDirectory()) return full;
@@ -525,12 +557,12 @@ function isEnabled(entry, source, cfg) {
 const DETECT_TTL_MS = 5 * 60 * 1000;
 let detectCache = null; // { at, agents }
 
-export async function detectAgents({ force = false, home = homeDir(), platform = process.platform, envPath = process.env.PATH, systemDirs = ["/opt/homebrew/bin", "/usr/local/bin"], appRoots = null } = {}) {
+export async function detectAgents({ force = false, home = homeDir(), platform = process.platform, envPath = process.env.PATH, systemDirs = null, appRoots = null } = {}) {
   if (!force && detectCache && Date.now() - detectCache.at < DETECT_TTL_MS) {
     return detectCache.agents;
   }
   const scanOpts = { envPath, systemDirs };
-  const effectiveAppRoots = appRoots || ["/Applications", path.join(home, "Applications")];
+  const effectiveAppRoots = appRoots || (platform === "win32" ? null : ["/Applications", path.join(home, "Applications")]);
   const cfg = loadAgentsConfig();
   const quotaByProvider = await loadQuotaByProvider();
   const discovered = [];
@@ -546,7 +578,7 @@ export async function detectAgents({ force = false, home = homeDir(), platform =
         source = hit.source;
       }
     } else {
-      bundle = findBundle(preset, home, effectiveAppRoots);
+      bundle = findBundle(preset, home, effectiveAppRoots, platform);
       if (bundle) source = "app_bundle";
     }
     if (!binary && !bundle) return; // fact-only: never emit uninstalled entries
@@ -575,11 +607,12 @@ export async function detectAgents({ force = false, home = homeDir(), platform =
 
   // Append user-registered custom CLIs that still exist on disk
   const custom = cfg?.customAgents && typeof cfg.customAgents === "object" ? cfg.customAgents : {};
+  const customAccessMode = platform === "win32" ? fs.constants.F_OK : fs.constants.X_OK;
   let customIdx = 0;
   for (const [id, raw] of Object.entries(custom)) {
     if (!raw || !raw.binary || DICT_BY_ID.has(id)) continue;
     try {
-      fs.accessSync(raw.binary, fs.constants.X_OK);
+      fs.accessSync(raw.binary, customAccessMode);
     } catch {
       continue;
     }

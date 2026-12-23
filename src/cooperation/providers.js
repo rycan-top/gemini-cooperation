@@ -273,26 +273,36 @@ function pathExists(p) {
   try { return Boolean(p) && fs.existsSync(p); } catch { return false; }
 }
 
-function findCliBinaryInPath(binName) {
-  const pathDirs = String(process.env.PATH || "").split(path.delimiter).filter(Boolean);
-  const home = homeDir();
-  const extraDirs = [
-    path.join(home, ".local", "bin"),
-    "/opt/homebrew/bin",
-    "/usr/local/bin",
-  ];
-  // Also check nvm bin dirs if present
-  try {
-    const nvmRoot = path.join(home, ".nvm", "versions", "node");
-    if (fs.existsSync(nvmRoot)) {
-      for (const ver of fs.readdirSync(nvmRoot)) {
-        extraDirs.push(path.join(nvmRoot, ver, "bin"));
+function findCliBinaryInPath(binName, { platform = process.platform, env = process.env, home = homeDir() } = {}) {
+  const delim = platform === "win32" ? ";" : ":";
+  const pathDirs = String(env?.PATH || env?.Path || "").split(delim).filter(Boolean);
+  const extraDirs = platform === "win32"
+    ? [
+        path.join(home, ".local", "bin"),
+        env?.APPDATA ? path.join(env.APPDATA, "npm") : path.join(home, "AppData", "Roaming", "npm"),
+        env?.LOCALAPPDATA ? path.join(env.LOCALAPPDATA, "Microsoft", "WinGet", "Links") : path.join(home, "AppData", "Local", "Microsoft", "WinGet", "Links"),
+      ]
+    : [
+        path.join(home, ".local", "bin"),
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+      ];
+  if (platform !== "win32") {
+    try {
+      const nvmRoot = path.join(home, ".nvm", "versions", "node");
+      if (fs.existsSync(nvmRoot)) {
+        for (const ver of fs.readdirSync(nvmRoot)) {
+          extraDirs.push(path.join(nvmRoot, ver, "bin"));
+        }
       }
-    }
-  } catch {}
+    } catch {}
+  }
+  const names = platform === "win32" ? [`${binName}.cmd`, `${binName}.exe`, binName] : [binName];
   for (const dir of [...pathDirs, ...extraDirs]) {
-    const cand = path.join(dir, binName);
-    if (pathExists(cand)) return cand;
+    for (const n of names) {
+      const cand = path.join(dir, n);
+      if (pathExists(cand)) return cand;
+    }
   }
   return "";
 }
@@ -308,12 +318,18 @@ function detectDeepSeekViaClaudeSettings(home) {
   }
 }
 
-export function scanInstalledProviders({ homeOverride = "", appsDirOverride = "", skipEnv = false } = {}) {
-  const isHermetic = !homeOverride && !appsDirOverride && Boolean(process.env.GC_PROVIDERS_DIR);
-  const home = homeOverride || homeDir();
-  const appsDir = appsDirOverride || "/Applications";
-  const env = skipEnv || isHermetic ? {} : process.env;
+export function scanInstalledProviders({ homeOverride = "", appsDirOverride = "", skipEnv = false, platformOverride = "", envOverride = null } = {}) {
+  const platform = platformOverride || process.platform;
+  const isWin = platform === "win32";
+  const isHermetic = !homeOverride && !appsDirOverride && !platformOverride && Boolean(process.env.GC_PROVIDERS_DIR);
+  const home = homeOverride || homeDir({ platform, env: envOverride || process.env });
+  const env = envOverride || (skipEnv || isHermetic ? {} : process.env);
+  const localAppData = String(env.LOCALAPPDATA || path.join(home, "AppData", "Local"));
+  const appData = String(env.APPDATA || path.join(home, "AppData", "Roaming"));
+  const appsDir = appsDirOverride || (isWin ? path.join(localAppData, "Programs") : "/Applications");
   const appPath = (name) => path.join(appsDir, name);
+  const winAppPath = (...segs) => path.join(appsDir, ...segs);
+  const cliHit = (bin) => Boolean(findCliBinaryInPath(bin, { platform, env, home }));
   const cfg = loadProvidersConfig();
   const keyMap = new Map();
   for (const p of cfg.providers) {
@@ -339,9 +355,10 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
       checks: isHermetic ? [] : [
         ["~/.codex/auth.json", pathExists(path.join(home, ".codex", "auth.json"))],
         ["~/.codex", pathExists(path.join(home, ".codex"))],
-        ["ChatGPT.app", pathExists(appPath("ChatGPT.app"))],
-        ["Codex.app", pathExists(appPath("Codex.app"))],
-        ["codex CLI", Boolean(findCliBinaryInPath("codex"))],
+        ...(isWin
+          ? [["ChatGPT / Codex", pathExists(winAppPath("ChatGPT", "ChatGPT.exe")) || pathExists(path.join(appData, "ChatGPT"))]]
+          : [["ChatGPT.app", pathExists(appPath("ChatGPT.app"))], ["Codex.app", pathExists(appPath("Codex.app"))]]),
+        ["codex CLI", cliHit("codex")],
         ["OPENAI_API_KEY", Boolean(env.OPENAI_API_KEY)],
         ["已配 Key", Boolean(keyMap.get("openai"))],
       ],
@@ -355,8 +372,10 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
       checks: isHermetic ? [] : [
         ["~/.claude/settings.json", pathExists(path.join(home, ".claude", "settings.json"))],
         ["~/.claude", pathExists(path.join(home, ".claude"))],
-        ["Claude.app", pathExists(appPath("Claude.app"))],
-        ["claude CLI", Boolean(findCliBinaryInPath("claude"))],
+        ...(isWin
+          ? [["Claude Desktop", pathExists(path.join(localAppData, "AnthropicClaude", "claude.exe")) || pathExists(path.join(appData, "Claude"))]]
+          : [["Claude.app", pathExists(appPath("Claude.app"))]]),
+        ["claude CLI", cliHit("claude")],
         ["ANTHROPIC_API_KEY", Boolean(env.ANTHROPIC_API_KEY)],
       ],
     },
@@ -365,11 +384,13 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
       name: "Muse",
       adapter: "muse_app",
       baseUrl: "",
-      quotaMode: "Muse.app 无感同步",
-      checks: isHermetic ? [] : [
-        ["Muse.app", pathExists(appPath("Muse.app"))],
-        ["Application Support/Muse", pathExists(path.join(home, "Library", "Application Support", "Muse"))],
-      ],
+      quotaMode: isWin ? "手动校准" : "Muse.app 无感同步",
+      checks: isHermetic ? [] : (isWin
+        ? [["Muse", pathExists(winAppPath("Muse", "Muse.exe")) || pathExists(path.join(appData, "Muse"))]]
+        : [
+            ["Muse.app", pathExists(appPath("Muse.app"))],
+            ["Application Support/Muse", pathExists(path.join(home, "Library", "Application Support", "Muse"))],
+          ]),
     },
     {
       id: "deepseek",
@@ -378,7 +399,7 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
       baseUrl: "https://api.deepseek.com",
       quotaMode: "官方余额 API",
       checks: isHermetic ? [] : [
-        ["DeepSeek Harness.app", pathExists(appPath("DeepSeek Harness.app"))],
+        ...(isWin ? [] : [["DeepSeek Harness.app", pathExists(appPath("DeepSeek Harness.app"))]]),
         ["已配 Key", Boolean(keyMap.get("deepseek"))],
         ["~/.claude 代理指向 DeepSeek", detectDeepSeekViaClaudeSettings(home)],
         ["~/.deepseek", pathExists(path.join(home, ".deepseek"))],
@@ -392,9 +413,9 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
       baseUrl: "https://api.moonshot.cn",
       quotaMode: "官方余额 API",
       checks: isHermetic ? [] : [
-        ["Kimi.app", pathExists(appPath("Kimi.app"))],
+        ...(isWin ? [] : [["Kimi.app", pathExists(appPath("Kimi.app"))]]),
         ["~/.kimi", pathExists(path.join(home, ".kimi")) || pathExists(path.join(home, ".config", "kimi"))],
-        ["kimi CLI", Boolean(findCliBinaryInPath("kimi"))],
+        ["kimi CLI", cliHit("kimi")],
         ["MOONSHOT_API_KEY", Boolean(env.MOONSHOT_API_KEY || env.KIMI_API_KEY)],
         ["已配 Key", Boolean(keyMap.get("moonshot"))],
       ],
@@ -431,9 +452,16 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
       quotaMode: "本机检测 + 订阅校准",
       extra: true,
       checks: isHermetic ? [] : [
-        ["Cursor.app", pathExists(appPath("Cursor.app"))],
+        ...(isWin
+          ? [
+              ["Cursor.exe", pathExists(winAppPath("cursor", "Cursor.exe")) || pathExists(winAppPath("Cursor", "Cursor.exe"))],
+              ["AppData/Cursor", pathExists(path.join(appData, "Cursor"))],
+            ]
+          : [
+              ["Cursor.app", pathExists(appPath("Cursor.app"))],
+              ["Application Support/Cursor", pathExists(path.join(home, "Library", "Application Support", "Cursor"))],
+            ]),
         ["~/.cursor", pathExists(path.join(home, ".cursor"))],
-        ["Application Support/Cursor", pathExists(path.join(home, "Library", "Application Support", "Cursor"))],
       ],
     },
     {
@@ -444,7 +472,9 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
       quotaMode: "本机检测 + 订阅校准",
       extra: true,
       checks: isHermetic ? [] : [
-        ["Windsurf.app", pathExists(appPath("Windsurf.app"))],
+        ...(isWin
+          ? [["Windsurf.exe", pathExists(winAppPath("Windsurf", "Windsurf.exe")) || pathExists(path.join(appData, "Windsurf"))]]
+          : [["Windsurf.app", pathExists(appPath("Windsurf.app"))]]),
         ["~/.codeium/windsurf", pathExists(path.join(home, ".codeium", "windsurf"))],
       ],
     },
@@ -456,7 +486,9 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
       quotaMode: "本机检测 + 订阅校准",
       extra: true,
       checks: isHermetic ? [] : [
-        ["Trae.app", pathExists(appPath("Trae.app"))],
+        ...(isWin
+          ? [["Trae.exe", pathExists(winAppPath("Trae", "Trae.exe")) || pathExists(path.join(appData, "Trae"))]]
+          : [["Trae.app", pathExists(appPath("Trae.app"))]]),
         ["~/.trae", pathExists(path.join(home, ".trae"))],
       ],
     },
@@ -468,7 +500,9 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
       quotaMode: "本机检测 + 订阅校准",
       extra: true,
       checks: isHermetic ? [] : [
-        ["Kiro.app", pathExists(appPath("Kiro.app"))],
+        ...(isWin
+          ? [["Kiro.exe", pathExists(winAppPath("Kiro", "Kiro.exe")) || pathExists(path.join(appData, "Kiro"))]]
+          : [["Kiro.app", pathExists(appPath("Kiro.app"))]]),
         ["~/.kiro", pathExists(path.join(home, ".kiro"))],
       ],
     },
@@ -481,7 +515,7 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
       extra: true,
       checks: isHermetic ? [] : [
         ["~/.opencode", pathExists(path.join(home, ".opencode")) || pathExists(path.join(home, ".config", "opencode"))],
-        ["opencode CLI", Boolean(findCliBinaryInPath("opencode"))],
+        ["opencode CLI", cliHit("opencode")],
       ],
     },
   ];

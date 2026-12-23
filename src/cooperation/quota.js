@@ -6,7 +6,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { getSetting, setSetting } from "./db.js";
 import { readGeminiAppUsageStats } from "./gemini_store.js";
-import { probeAntigravityNativeTelemetry } from "./agy_probe.js";
+import { locateAgyBinary, probeAntigravityNativeTelemetry } from "./agy_probe.js";
 import { getWebBridgeStatus } from "../research_bridge.js";
 import { normalizeQuotaAlertConfig } from "./quota_alerts.js";
 import {
@@ -500,19 +500,7 @@ export async function syncGcpCreditsLive({ fetchImpl = fetch } = {}) {
 }
 
 function resolveAgyBin() {
-  const explicit = String(process.env.MAC_MCP_AGY_BIN || "").trim();
-  if (explicit && fs.existsSync(explicit)) return explicit;
-  const home = homeDir();
-  const candidates = [
-    path.join(home, ".local", "bin", process.platform === "win32" ? "agy.exe" : "agy"),
-    ...(process.platform === "win32"
-      ? [path.join(home, "AppData", "Local", "agy", "agy.exe")]
-      : ["/opt/homebrew/bin/agy", "/usr/local/bin/agy"]),
-  ];
-  for (const p of candidates) {
-    if (fs.existsSync(p)) return p;
-  }
-  return null;
+  return locateAgyBinary();
 }
 
 export function getWakeupStates() {
@@ -556,16 +544,20 @@ async function runWakeupProbe({ poolKey, isClaudePool, modelId, poolLabel }) {
     try {
       // Note: agy model IDs like `gemini-4-hydrogen-low` already encode reasoning effort;
       // passing `--effort none` alongside a `-low` model ID conflicts and fails in agy CLI.
+      const agyArgs = [
+        "--model",
+        modelId,
+        "--disable-slash-commands",
+        "--print-timeout",
+        "25s",
+        "--print=ok",
+      ];
+      const isWinShim = process.platform === "win32" && /\.(cmd|bat)$/i.test(agyBin);
+      const execCmd = isWinShim ? (process.env.ComSpec || "cmd.exe") : agyBin;
+      const execArgv = isWinShim ? ["/d", "/s", "/c", agyBin, ...agyArgs] : agyArgs;
       await execFileAsync(
-        agyBin,
-        [
-          "--model",
-          modelId,
-          "--disable-slash-commands",
-          "--print-timeout",
-          "25s",
-          "--print=ok",
-        ],
+        execCmd,
+        execArgv,
         {
           cwd: os.tmpdir(),
           timeout: 30_000,

@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { expandTilde, homeDir } from "../platform.js";
 
@@ -156,9 +156,44 @@ export function parseScutilProxyOutput(stdout) {
 
 let cachedScutilProxy = { ts: 0, value: null };
 
-export async function detectSystemSshProxy(targetHost, { execFileFn = execFileAsync } = {}) {
-  if (process.platform !== "darwin") return null;
+function findWindowsConnectProxyHelper(env = process.env) {
+  const pf = String(env?.ProgramFiles || "C:\\Program Files").trim();
+  const candidates = [
+    path.win32.join(pf, "Git", "mingw64", "bin", "connect.exe"),
+    path.win32.join(pf, "Git", "usr", "bin", "connect.exe"),
+  ];
+  for (const c of candidates) {
+    try {
+      if (fs.existsSync(c)) return c;
+    } catch {}
+  }
+  return "";
+}
+
+function parseEnvProxyUrl(env = process.env) {
+  const raw = String(env?.ALL_PROXY || env?.all_proxy || env?.HTTPS_PROXY || env?.https_proxy || env?.HTTP_PROXY || env?.http_proxy || "").trim();
+  if (!raw) return null;
+  try {
+    const u = new URL(/^https?:|^socks/i.test(raw) ? raw : `http://${raw}`);
+    const port = Number(u.port || (u.protocol.startsWith("socks") ? 1080 : 80));
+    if (!u.hostname || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+    const type = u.protocol.toLowerCase().startsWith("socks") ? "socks5" : "http";
+    return { type, host: u.hostname, port };
+  } catch {
+    return null;
+  }
+}
+
+export async function detectSystemSshProxy(targetHost, { execFileFn = execFileAsync, platform = process.platform, env = process.env } = {}) {
   if (isLocalOrPrivateHost(targetHost)) return null;
+  if (platform === "win32") {
+    // Only return a Windows proxy if Git's connect.exe helper is present so ssh ProxyCommand works reliably.
+    const helper = findWindowsConnectProxyHelper(env);
+    if (!helper) return null;
+    const fromEnv = parseEnvProxyUrl(env);
+    return fromEnv ? { ...fromEnv, winHelper: helper } : null;
+  }
+  if (platform !== "darwin") return null;
   const now = Date.now();
   let parsed = cachedScutilProxy.value;
   if (now - cachedScutilProxy.ts > 5_000) {
@@ -177,11 +212,16 @@ export async function detectSystemSshProxy(targetHost, { execFileFn = execFileAs
   return { type: parsed.type, host: parsed.host, port: parsed.port };
 }
 
-function buildSshProxyCommand(proxy) {
+function buildSshProxyCommand(proxy, platform = process.platform) {
   if (!proxy || !proxy.host || !proxy.port) return "";
   const safeHost = String(proxy.host).trim();
   const safePort = Number(proxy.port);
   if (!HOST_RE.test(safeHost) || !Number.isInteger(safePort) || safePort < 1 || safePort > 65535) return "";
+  if (platform === "win32") {
+    if (!proxy.winHelper) return "";
+    const flag = proxy.type === "http" ? "-H" : "-S";
+    return `"${proxy.winHelper}" ${flag} ${safeHost}:${safePort} %h %p`;
+  }
   const protoFlag = proxy.type === "http" ? "connect" : "5";
   return `/usr/bin/nc -X ${protoFlag} -x ${safeHost}:${safePort} %h %p`;
 }
@@ -463,7 +503,7 @@ function formatSshError(err, hostCfg) {
   return raw.split(/\r?\n/).find(Boolean)?.slice(0, 180) || "SSH 连接失败";
 }
 
-export async function probeHost(rawHost, { execFileFn = execFileAsync, updateCache = true, freshAuth = false, detectProxyFn = null } = {}) {
+export async function probeHost(rawHost, { execFileFn = execFileAsync, updateCache = true, freshAuth = false, detectProxyFn = null, platform = process.platform } = {}) {
   const hostCfg = validateHostInput(rawHost);
   const checkedAt = new Date().toISOString();
   const ctlDir = getSshControlDir();
@@ -490,17 +530,18 @@ export async function probeHost(rawHost, { execFileFn = execFileAsync, updateCac
     }
   }
 
-  // Auto-detect macOS system proxy (SOCKS5 / HTTP) for public hosts so SSH works
-  // even when TUN mode is off. Skip live scutil lookup when caller passes a custom
-  // mocked execFileFn without an explicit detectProxyFn.
+  // Auto-detect system proxy for public hosts so SSH works even when TUN mode is off.
+  // Skip live lookup when caller passes a custom mocked execFileFn without detectProxyFn.
   let systemProxy = null;
   if (typeof detectProxyFn === "function") {
     systemProxy = await detectProxyFn(hostCfg.host);
   } else if (execFileFn === execFileAsync) {
-    systemProxy = await detectSystemSshProxy(hostCfg.host);
+    systemProxy = await detectSystemSshProxy(hostCfg.host, { platform });
   }
-  const proxyCmd = buildSshProxyCommand(systemProxy);
+  const proxyCmd = buildSshProxyCommand(systemProxy, platform);
 
+  // Windows OpenSSH does not support POSIX Unix-socket ControlMaster multiplexing.
+  const disableControlMaster = freshAuth || platform === "win32";
   const buildArgs = (useProxyCmd) => {
     const args = [
       "-p", String(hostCfg.port),
@@ -512,7 +553,7 @@ export async function probeHost(rawHost, { execFileFn = execFileAsync, updateCac
     if (useProxyCmd) {
       args.push("-o", `ProxyCommand=${useProxyCmd}`);
     }
-    if (freshAuth) {
+    if (disableControlMaster) {
       args.push("-o", "ControlMaster=no", "-o", "ControlPath=none");
     } else {
       args.push(
@@ -618,20 +659,20 @@ export async function probeAllHosts({ concurrency = 4, execFileFn = execFileAsyn
   return results;
 }
 
-export function buildSshCliCommand(rawHost, { proxy = null } = {}) {
+export function buildSshCliCommand(rawHost, { proxy = null, platform = process.platform } = {}) {
   const h = validateHostInput(rawHost);
   const parts = ["ssh"];
-  const proxyCmd = buildSshProxyCommand(proxy);
+  const proxyCmd = buildSshProxyCommand(proxy, platform);
   if (proxyCmd) {
-    parts.push("-o", `'ProxyCommand=${proxyCmd}'`);
+    parts.push("-o", platform === "win32" ? `"ProxyCommand=${proxyCmd.replace(/"/g, '\\"')}"` : `'ProxyCommand=${proxyCmd}'`);
   }
   if (h.privateKey) {
     const keyFile = syncHostKeyFile(h);
-    const safeKey = keyFile.replace(/'/g, "'\\''");
-    parts.push("-i", `'${safeKey}'`);
+    const safeKey = platform === "win32" ? `"${keyFile.replace(/"/g, '\\"')}"` : `'${keyFile.replace(/'/g, "'\\''")}'`;
+    parts.push("-i", safeKey);
   } else if (h.keyPath) {
-    const safeKey = h.keyPath.replace(/'/g, "'\\''");
-    parts.push("-i", `'${safeKey}'`);
+    const safeKey = platform === "win32" ? `"${h.keyPath.replace(/"/g, '\\"')}"` : `'${h.keyPath.replace(/'/g, "'\\''")}'`;
+    parts.push("-i", safeKey);
   }
   if (h.port !== 22) {
     parts.push("-p", String(h.port));
@@ -644,8 +685,39 @@ export async function openHostInTerminal(rawHost) {
   const h = validateHostInput(rawHost);
   const proxy = await detectSystemSshProxy(h.host);
   const cmd = buildSshCliCommand(h, { proxy });
+  if (process.platform === "win32") {
+    const sshArgs = [];
+    const proxyCmd = buildSshProxyCommand(proxy, "win32");
+    if (proxyCmd) sshArgs.push("-o", `ProxyCommand=${proxyCmd}`);
+    if (h.privateKey) sshArgs.push("-i", syncHostKeyFile(h));
+    else if (h.keyPath) sshArgs.push("-i", expandTilde(h.keyPath));
+    if (h.port !== 22) sshArgs.push("-p", String(h.port));
+    sshArgs.push(`${h.user}@${h.host}`);
+    // Prefer Windows Terminal (wt.exe); fall back to cmd.exe new window running ssh.
+    try {
+      const child = spawn("wt.exe", ["new-tab", "--", "ssh.exe", ...sshArgs], {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: false,
+      });
+      await new Promise((resolve, reject) => {
+        child.once("error", reject);
+        child.once("spawn", resolve);
+      });
+      child.unref();
+      return { ok: true, command: cmd };
+    } catch {
+      const child = spawn("cmd.exe", ["/c", "start", "", "ssh.exe", ...sshArgs], {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: false,
+      });
+      child.unref();
+      return { ok: true, command: cmd };
+    }
+  }
   if (process.platform !== "darwin") {
-    return { ok: false, command: cmd, error: "当前仅支持在 macOS 自动唤起终端，请手动执行命令" };
+    return { ok: false, command: cmd, error: "当前仅支持在 macOS / Windows 自动唤起终端，请手动执行命令" };
   }
   const escaped = cmd.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
   const script = `
