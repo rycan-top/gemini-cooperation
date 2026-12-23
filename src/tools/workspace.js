@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
@@ -396,6 +397,88 @@ export function registerWorkspaceTools(server) {
         );
       } catch (err) {
         return textResult(`Error reading git review summary: ${err.message}`, true);
+      }
+    },
+  );
+
+  server.tool(
+    "project_bootstrap",
+    "One-shot workspace orientation: returns active workspace, git branch/status/recent commits, top-level entries, package.json scripts, and 60/40 head-tail summaries of HANDOFF.md & PLAN.md in a SINGLE call. Call this first instead of chaining 4-5 discovery calls.",
+    {
+      workspace_dir: z.string().optional().describe("Optional workspace path (defaults to active workspace)"),
+      include_plan: z.boolean().optional().default(true).describe("Include PLAN.md summary if present"),
+      max_doc_chars: z.number().int().min(400).max(8000).optional().default(1800).describe("Max chars per doc summary"),
+    },
+    READ_ONLY_ANNOTATIONS,
+    async ({ workspace_dir, include_plan = true, max_doc_chars = 1800 }) => {
+      try {
+        const ws = getEffectiveWorkspaceDir(workspace_dir);
+        const gitBin = resolveGit();
+        const runGit = async (args) => {
+          try {
+            const { stdout } = await execFileAsync(gitBin, args, { cwd: ws, timeout: 5000, maxBuffer: 512 * 1024 });
+            return String(stdout || "").trimEnd();
+          } catch {
+            return "";
+          }
+        };
+        const sliceHeadTail = (raw, limit) => {
+          const text = String(raw || "").trim();
+          if (!text || text.length <= limit) return text;
+          const headLen = Math.floor(limit * 0.6);
+          const tailLen = Math.max(80, limit - headLen - 40);
+          return `${text.slice(0, headLen).trimEnd()}\n... [omitted ${text.length - headLen - tailLen} chars] ...\n${text.slice(-tailLen).trimStart()}`;
+        };
+
+        const [branch, statusShort, recentCommits, entries, pkgRaw, handoffRaw, planRaw] = await Promise.all([
+          runGit(["rev-parse", "--abbrev-ref", "HEAD"]),
+          runGit(["status", "--short"]),
+          runGit(["log", "-n5", "--oneline"]),
+          fsp.readdir(ws, { withFileTypes: true }).catch(() => []),
+          fsp.readFile(path.join(ws, "package.json"), "utf8").catch(() => ""),
+          fsp.readFile(path.join(ws, "HANDOFF.md"), "utf8").catch(() => ""),
+          include_plan ? fsp.readFile(path.join(ws, "PLAN.md"), "utf8").catch(() => "") : Promise.resolve(""),
+        ]);
+
+        const topEntries = entries
+          .filter((e) => !e.name.startsWith(".") || e.name === ".env.example")
+          .filter((e) => !["node_modules", "dist", "build", ".git"].includes(e.name))
+          .slice(0, 40)
+          .map((e) => (e.isDirectory() ? `${e.name}/` : e.name));
+
+        let pkgSummary = null;
+        if (pkgRaw) {
+          try {
+            const pkg = JSON.parse(pkgRaw);
+            pkgSummary = {
+              name: pkg.name || "",
+              version: pkg.version || "",
+              scripts: pkg.scripts ? Object.keys(pkg.scripts).slice(0, 20) : [],
+            };
+          } catch {
+            pkgSummary = null;
+          }
+        }
+
+        const payload = {
+          ok: true,
+          workspace: ws,
+          branch: branch || "(not a git repo)",
+          git_status_short: statusShort ? statusShort.split("\n").slice(0, 30) : [],
+          recent_commits: recentCommits ? recentCommits.split("\n") : [],
+          top_level_entries: topEntries,
+          package: pkgSummary,
+          handoff_summary: handoffRaw ? sliceHeadTail(handoffRaw, max_doc_chars) : "",
+          plan_summary: planRaw ? sliceHeadTail(planRaw, max_doc_chars) : "",
+        };
+        payload.context_version = crypto
+          .createHash("sha256")
+          .update(JSON.stringify({ w: payload.workspace, b: payload.branch, s: payload.git_status_short, h: payload.handoff_summary }))
+          .digest("hex")
+          .slice(0, 12);
+        return textResult(JSON.stringify(payload));
+      } catch (err) {
+        return textResult(JSON.stringify({ ok: false, error: err.message }), true);
       }
     },
   );

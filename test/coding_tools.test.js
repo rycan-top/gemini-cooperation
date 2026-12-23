@@ -232,35 +232,39 @@ try {
   assert.ok(!rbRes.isError, rbRes.content[0].text);
   assert.ok(fs.readFileSync(path.join(repoDir, "src", "greet.js"), "utf8").includes("Hi "));
 
-  // 5b. run_pipeline: chain search -> edit -> read in one round-trip, reject disabled & recursive tools
+  // 5b. do_all_process: chain search -> edit -> read + step interpolation in one round-trip, reject disabled (when allow_cross_group=false) & recursive tools
   const pipeOk = await client.callTool({
-    name: "run_pipeline",
+    name: "do_all_process",
     arguments: {
       steps: [
-        { tool: "search_files", args: { directory: repoDir, content_query: "Hi " } },
+        { id: "boot", tool: "project_bootstrap", args: { workspace_dir: repoDir } },
+        { id: "s1", tool: "search_files", args: { directory: "{{steps.boot.json.workspace}}", content_query: "Hi " } },
         {
+          id: "e1",
           tool: "edit_file",
           args: {
             path: path.join(repoDir, "src", "greet.js"),
             old_text: "Hi ",
             new_text: "Hey ",
           },
+          return_output: "summary",
         },
-        { tool: "read_file", args: { path: path.join(repoDir, "src", "greet.js") } },
+        { id: "r1", tool: "read_file", args: { path: path.join(repoDir, "src", "greet.js") } },
       ],
     },
   });
   assert.ok(!pipeOk.isError, pipeOk.content[0].text);
   const pipeJson = JSON.parse(pipeOk.content[0].text);
   assert.equal(pipeJson.ok, true);
-  assert.equal(pipeJson.executed_steps, 3);
+  assert.equal(pipeJson.executed_steps, 4);
   assert.equal(pipeJson.failed_steps, 0);
-  assert.ok(pipeJson.results[2].output.includes("Hey "));
+  assert.ok(pipeJson.results[3].output.includes("Hey "));
 
-  // Reject disabled tool in current coding group + stop_on_error
+  // Reject disabled tool when allow_cross_group=false + stop_on_error
   const pipeDisabled = await client.callTool({
-    name: "run_pipeline",
+    name: "do_all_process",
     arguments: {
+      allow_cross_group: false,
       steps: [
         { tool: "take_screenshot", args: {} },
         { tool: "mac_mcp_doctor", args: {} },
@@ -272,11 +276,11 @@ try {
   assert.equal(pipeDisJson.executed_steps, 1);
   assert.equal(pipeDisJson.stopped_early, true);
 
-  // Reject recursive run_pipeline
+  // Reject recursive do_all_process
   const pipeRecur = await client.callTool({
-    name: "run_pipeline",
+    name: "do_all_process",
     arguments: {
-      steps: [{ tool: "run_pipeline", args: { steps: [{ tool: "mac_mcp_doctor" }] } }],
+      steps: [{ tool: "do_all_process", args: { steps: [{ tool: "mac_mcp_doctor" }] } }],
     },
   });
   assert.equal(pipeRecur.isError, true);

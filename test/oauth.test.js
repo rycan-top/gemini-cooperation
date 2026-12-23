@@ -187,7 +187,13 @@ try {
   });
   assert.equal(mcpRes.status, 200);
   const mcpBody = await mcpRes.text();
-  assert.ok(mcpBody.includes("list_running_apps") && mcpBody.includes("write_file"));
+  // Remote OAuth mode freezes tools/list to the 15-tool core facade (no switch_tool_profile drift)
+  assert.ok(
+    mcpBody.includes("do_all_process") && mcpBody.includes("project_bootstrap") && mcpBody.includes("write_file") && mcpBody.includes("invoke_tool"),
+    "frozen OAuth tools/list must include core facade tools",
+  );
+  assert.ok(!mcpBody.includes("switch_tool_profile"), "frozen OAuth tools/list must omit switch_tool_profile");
+  assert.ok(!mcpBody.includes("list_running_apps"), "frozen OAuth tools/list must keep non-core tools internal");
 
   // 9. Refresh token works
   const refreshRes = await fetch(`${base}/oauth/token`, {

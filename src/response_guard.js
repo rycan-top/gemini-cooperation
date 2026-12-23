@@ -5,9 +5,32 @@
  *   runaway JSON payloads (>jsonMaxChars) inside a valid JSON envelope so
  *   JSON.parse callers never break.
  * - Logs a WARN to stderr on oversized single responses (>15k chars).
- * - Tracks a 30-minute rolling output window and appends a concise soft hint
- *   to non-JSON outputs when cumulative volume exceeds 80k chars.
+ * - Tracks a 30-minute rolling output window (shared across :3847 and :3848 via
+ *   session-budget.json) and respects the user's configured longSessionCharThreshold.
  */
+
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { redactSecrets } from "./audit.js";
+import { getControlState } from "./control.js";
+import { getDistilledLogsDir } from "./harness.js";
+import { homeDir } from "./platform.js";
+
+function spillOversizedOutput(toolName, fullText) {
+  try {
+    const dir = getDistilledLogsDir();
+    fs.mkdirSync(dir, { recursive: true });
+    const safeTool = String(toolName || "tool").replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 32);
+    const suffix = `${Date.now()}_${process.pid}_${crypto.randomBytes(2).toString("hex")}`;
+    const file = path.join(dir, `guard_${safeTool}_${suffix}.log`);
+    fs.writeFileSync(file, fullText, { encoding: "utf8", mode: 0o600 });
+    try { fs.chmodSync(file, 0o600); } catch {}
+    return file;
+  } catch {
+    return null;
+  }
+}
 
 export const GLOBAL_GUARD_LIMITS = {
   warnThresholdChars: 15_000,
@@ -66,8 +89,90 @@ export const TOOL_OUTPUT_BUDGETS = {
 };
 
 const recentOutputs = [];
+const budgetWarnListeners = new Set();
+let lastBudgetWarnChars = 0;
+const BUDGET_WARN_STEP_CHARS = 25_000;
+const REAL_WALLCLOCK_EPOCH = 1_600_000_000_000;
+
+function getEffectiveWarnChars() {
+  try {
+    const raw = Number(getControlState()?.longSessionCharThreshold);
+    if (Number.isFinite(raw) && raw >= 20_000 && raw <= 500_000) return Math.round(raw);
+  } catch {}
+  return GLOBAL_GUARD_LIMITS.windowWarnChars;
+}
+
+function getSessionBudgetPath() {
+  return (
+    process.env.MAC_MCP_BUDGET_STATE_PATH?.trim() ||
+    path.join(homeDir(), ".gemini-cooperation", "session-budget.json")
+  );
+}
+
+function readDiskBudgetEntries(now) {
+  if (now < REAL_WALLCLOCK_EPOCH && !process.env.MAC_MCP_BUDGET_STATE_PATH) return null;
+  try {
+    const raw = JSON.parse(fs.readFileSync(getSessionBudgetPath(), "utf8"));
+    const cutoff = now - GLOBAL_GUARD_LIMITS.windowMs;
+    const entries = Array.isArray(raw?.entries)
+      ? raw.entries.filter((e) => e && Number(e.ts) >= cutoff && Number(e.chars) > 0)
+      : [];
+    return { entries, resetAt: Number(raw?.reset_at || 0) };
+  } catch {
+    return null;
+  }
+}
+
+function writeDiskBudgetEntries(entries, now, { resetAt = 0 } = {}) {
+  if (now < REAL_WALLCLOCK_EPOCH && !process.env.MAC_MCP_BUDGET_STATE_PATH) return;
+  try {
+    const file = getSessionBudgetPath();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const payload = { entries: entries.slice(-200), reset_at: resetAt || 0, updated_at: now };
+    const tmp = `${file}.tmp.${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify(payload), { encoding: "utf8", mode: 0o600 });
+    try { fs.chmodSync(tmp, 0o600); } catch {}
+    fs.renameSync(tmp, file);
+  } catch {
+    // non-fatal
+  }
+}
+
+export function onSessionBudgetWarn(listener) {
+  if (typeof listener !== "function") return () => {};
+  budgetWarnListeners.add(listener);
+  return () => budgetWarnListeners.delete(listener);
+}
+
+function notifyBudgetWarnIfNeeded(totalChars, warnThreshold, entryCount, now) {
+  if (totalChars < warnThreshold) {
+    lastBudgetWarnChars = 0;
+    return;
+  }
+  if (lastBudgetWarnChars > 0 && totalChars - lastBudgetWarnChars < BUDGET_WARN_STEP_CHARS) return;
+  lastBudgetWarnChars = totalChars;
+  const payload = {
+    window_ms: GLOBAL_GUARD_LIMITS.windowMs,
+    entries: entryCount,
+    total_chars: totalChars,
+    warn_threshold_chars: warnThreshold,
+    at: now,
+  };
+  for (const fn of budgetWarnListeners) {
+    try {
+      fn(payload);
+    } catch {
+      // never fail tool response because of a telemetry listener
+    }
+  }
+}
 
 function recordAndCheckWindow(chars, now = Date.now()) {
+  const disk = readDiskBudgetEntries(now);
+  if (disk) {
+    recentOutputs.length = 0;
+    for (const e of disk.entries) recentOutputs.push(e);
+  }
   if (chars > 0) {
     recentOutputs.push({ ts: now, chars });
   }
@@ -75,40 +180,58 @@ function recordAndCheckWindow(chars, now = Date.now()) {
   while (recentOutputs.length > 0 && recentOutputs[0].ts < cutoff) {
     recentOutputs.shift();
   }
-  let totalChars = 0;
-  for (const item of recentOutputs) totalChars += item.chars;
-  return {
-    totalChars,
-    shouldWarnSession: totalChars >= GLOBAL_GUARD_LIMITS.windowWarnChars,
-  };
-}
-
-export function resetResponseGuardState() {
-  recentOutputs.length = 0;
-}
-
-export function getResponseGuardStats(now = Date.now()) {
-  const cutoff = now - GLOBAL_GUARD_LIMITS.windowMs;
-  while (recentOutputs.length > 0 && recentOutputs[0].ts < cutoff) {
-    recentOutputs.shift();
+  if (chars > 0) {
+    writeDiskBudgetEntries(recentOutputs, now, { resetAt: disk?.resetAt || 0 });
   }
   let totalChars = 0;
   for (const item of recentOutputs) totalChars += item.chars;
+  const warnThreshold = getEffectiveWarnChars();
+  const shouldWarnSession = totalChars >= warnThreshold;
+  notifyBudgetWarnIfNeeded(totalChars, warnThreshold, recentOutputs.length, now);
   return {
-    window_ms: GLOBAL_GUARD_LIMITS.windowMs,
-    entries: recentOutputs.length,
-    total_chars: totalChars,
-    warn_threshold_chars: GLOBAL_GUARD_LIMITS.windowWarnChars,
+    totalChars,
+    shouldWarnSession,
   };
 }
 
-function isLikelyJsonPayload(text) {
+export function resetResponseGuardState(now = Date.now()) {
+  recentOutputs.length = 0;
+  lastBudgetWarnChars = 0;
+  writeDiskBudgetEntries([], now, { resetAt: now });
+}
+
+export function getResponseGuardStats(now = Date.now()) {
+  const disk = readDiskBudgetEntries(now);
+  const list = disk ? disk.entries : recentOutputs;
+  const cutoff = now - GLOBAL_GUARD_LIMITS.windowMs;
+  if (!disk) {
+    while (recentOutputs.length > 0 && recentOutputs[0].ts < cutoff) {
+      recentOutputs.shift();
+    }
+  }
+  let totalChars = 0;
+  for (const item of list) totalChars += item.chars;
+  const warnThreshold = getEffectiveWarnChars();
+  return {
+    window_ms: GLOBAL_GUARD_LIMITS.windowMs,
+    entries: list.length,
+    total_chars: totalChars,
+    warn_threshold_chars: warnThreshold,
+  };
+}
+
+function tryParseJsonPayload(text) {
   const trimmed = text.trimStart();
-  return trimmed.startsWith("{") || trimmed.startsWith("[");
+  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
 }
 
 export function guardPlainText(rawText, toolName, { now = Date.now() } = {}) {
-  const text = String(rawText ?? "");
+  const text = redactSecrets(String(rawText ?? ""));
   const budget = TOOL_OUTPUT_BUDGETS[toolName] || DEFAULT_TOOL_BUDGET;
   const originalLen = text.length;
 
@@ -118,24 +241,23 @@ export function guardPlainText(rawText, toolName, { now = Date.now() } = {}) {
 
   // Preserve valid JSON structure: auto-compact pretty-printed JSON to save
   // tokens, and wrap runaway payloads (>jsonMaxChars) in a valid JSON envelope.
-  if (isLikelyJsonPayload(text)) {
+  // Invalid JSON starting with '[' or '{' (e.g. "[INFO] ...") falls through to plain-text budgets.
+  const parsedJson = tryParseJsonPayload(text);
+  if (parsedJson !== null) {
     let jsonOut = text;
     if (text.includes("\n")) {
-      try {
-        const compact = JSON.stringify(JSON.parse(text));
-        if (compact.length < text.length) jsonOut = compact;
-      } catch {
-        // Not valid JSON (e.g. code snippet starting with "{"): fall through below?
-        // Keep conservative behavior for JSON-like text unless oversized.
-      }
+      const compact = JSON.stringify(parsedJson);
+      if (compact.length < text.length) jsonOut = compact;
     }
     if (jsonOut.length > GLOBAL_GUARD_LIMITS.jsonMaxChars) {
-      const headLen = Math.floor(GLOBAL_GUARD_LIMITS.jsonMaxChars * 0.35);
-      const tailLen = Math.floor(GLOBAL_GUARD_LIMITS.jsonMaxChars * 0.25);
+      const headLen = Math.floor(GLOBAL_GUARD_LIMITS.jsonMaxChars * 0.3);
+      const tailLen = Math.floor(GLOBAL_GUARD_LIMITS.jsonMaxChars * 0.2);
+      const spillPath = spillOversizedOutput(toolName, jsonOut);
       jsonOut = JSON.stringify({
         _truncated: true,
         tool: toolName,
         original_chars: originalLen,
+        ...(spillPath ? { full_output_path: spillPath } : {}),
         head: jsonOut.slice(0, headLen),
         tail: jsonOut.slice(-tailLen),
         hint: budget.hint,
@@ -148,6 +270,7 @@ export function guardPlainText(rawText, toolName, { now = Date.now() } = {}) {
   let out = text;
   if (out.length > budget.maxChars) {
     const omitted = out.length - budget.maxChars;
+    const spillPath = spillOversizedOutput(toolName, out);
     if (budget.mode === "head-tail") {
       const headLen = Math.floor(budget.maxChars * 0.25);
       const tailLen = budget.maxChars - headLen;
@@ -155,7 +278,8 @@ export function guardPlainText(rawText, toolName, { now = Date.now() } = {}) {
     } else {
       out = `${out.slice(0, budget.maxChars)}\n\n... [truncated ${omitted} chars]`;
     }
-    out += `\n[MCP-Guard] ${budget.hint}`;
+    const spillHint = spillPath ? ` Full output saved: ${spillPath} (inspect via read_file start_line/end_line/filter).` : "";
+    out += `\n[MCP-Guard] ${budget.hint}${spillHint}`;
   }
 
   const { totalChars, shouldWarnSession } = recordAndCheckWindow(out.length, now);
@@ -168,7 +292,7 @@ export function guardPlainText(rawText, toolName, { now = Date.now() } = {}) {
 export function guardToolResult(toolName, result, opts) {
   if (!result || !Array.isArray(result.content)) return result;
   let changed = false;
-  const nextContent = result.content.map((item) => {
+  const guardedItems = result.content.map((item) => {
     if (item?.type === "text" && typeof item.text === "string") {
       const guarded = guardPlainText(item.text, toolName, opts);
       if (guarded !== item.text) {
@@ -178,5 +302,18 @@ export function guardToolResult(toolName, result, opts) {
     }
     return item;
   });
-  return changed ? { ...result, content: nextContent } : result;
+  // Collapse consecutive text blocks into a single text block so cloud MCP clients
+  // that only surface the final text block never drop earlier text.
+  const merged = [];
+  for (const item of guardedItems) {
+    const prev = merged[merged.length - 1];
+    if (item?.type === "text" && prev?.type === "text") {
+      prev.text = `${prev.text}\n\n${item.text}`;
+      changed = true;
+    } else {
+      merged.push(item);
+    }
+  }
+  if (!changed) return result;
+  return { ...result, content: merged };
 }

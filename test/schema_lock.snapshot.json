@@ -1,0 +1,21 @@
+{
+  "tool_count": 15,
+  "overall_sha256": "86bfa14ecbca4127b38faa5ac0c583c045d77e669aab7c46f3c96a41f91c7aeb",
+  "per_tool": {
+    "batch_read_files": "867420f5f7a2ba07",
+    "diagnose_changes": "b6a097681344d996",
+    "do_all_process": "ffc7eae7deb5e66c",
+    "edit_file": "f2b20c100ce1ea8d",
+    "file_outline": "e174888ae20c73ee",
+    "find_symbol_refs": "64907d778a1fb24c",
+    "find_tools": "cf9b321f0086b2b5",
+    "get_git_review_summary": "d1c4f7a049e52916",
+    "invoke_tool": "4494000ed8087945",
+    "project_bootstrap": "ab860c235bc542e4",
+    "project_tree": "f5d0f77d727afd6f",
+    "read_file": "362d08757e1ef980",
+    "run_shell": "369d41848fd21367",
+    "search_files": "69f6874e7befb09b",
+    "write_file": "01f7d1c3852429aa"
+  }
+}

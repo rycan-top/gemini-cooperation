@@ -27,12 +27,12 @@ export const LEGACY_TOOL_PROFILE_MAP = {
 };
 
 export const TOOL_PROFILE_OPTIONS = [
-  { value: "coding", label: "编程研发", tool_count: 15, desc: "精简核心读写/检索/编辑/Shell/Git/流水线 + find_tools/invoke_tool 元工具（默认，极致省 Token）" },
-  { value: "desktop", label: "桌面与浏览器", tool_count: 14, desc: "macOS 应用/剪贴板/截图/AppleScript/页面检视/桌面任务" },
-  { value: "terminal", label: "终端与后台进程", tool_count: 14, desc: "iTerm2/Terminal/tmux/WezTerm/Kitty 会话控制与后台 Shell" },
-  { value: "antigravity", label: "Antigravity 编排", tool_count: 15, desc: "Antigravity 桌面/CLI 委派、Worktree 隔离与 Git 交接" },
-  { value: "cooperation", label: "协作、队列与调研", tool_count: 22, desc: "提示词库、会话整理、任务队列与反向调研桥" },
-  { value: "all", label: "全部工具", tool_count: 71, desc: "一次性启用全部 71 个工具（非必要勿切，推荐直接用 find_tools + invoke_tool 省 Token）" },
+  { value: "coding", label: "编程研发", tool_count: 16, desc: "默认冻结 15 核心门面工具（含 project_bootstrap + do_all_process + find_tools/invoke_tool），极致省 Token 且永不漂移" },
+  { value: "desktop", label: "桌面与浏览器", tool_count: 14, desc: "macOS 应用/剪贴板/截图/AppleScript/页面检视/桌面任务（内部按需路由）" },
+  { value: "terminal", label: "终端与后台进程", tool_count: 14, desc: "iTerm2/Terminal/tmux/WezTerm/Kitty 会话控制与后台 Shell（内部按需路由）" },
+  { value: "antigravity", label: "Antigravity 编排", tool_count: 15, desc: "Antigravity 桌面/CLI 委派、Worktree 隔离与 Git 交接（内部按需路由）" },
+  { value: "cooperation", label: "协作、队列与调研", tool_count: 22, desc: "提示词库、会话整理、任务队列与反向调研桥（内部按需路由）" },
+  { value: "all", label: "全部工具", tool_count: 74, desc: "全部已注册内部工具总览（远程模式通过 do_all_process / invoke_tool 零开销按需调用）" },
 ];
 
 export function isRecognizedToolProfile(raw) {

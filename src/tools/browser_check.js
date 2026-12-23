@@ -300,15 +300,8 @@ export async function runInspectWebPage({
   screenshot_path = "",
   max_text_chars = 2500,
 }) {
-  let parsedUrl;
-  try {
-    parsedUrl = new URL(url);
-  } catch {
-    throw new Error(`Invalid URL: ${url}`);
-  }
-  if (!["http:", "https:"].includes(parsedUrl.protocol)) {
-    throw new Error("Only http:// and https:// URLs are supported.");
-  }
+  assertSafeInspectUrl(url);
+  const parsedUrl = new URL(String(url || "").trim());
 
   let resolvedShot = "";
   if (screenshot_path && screenshot_path.trim()) {
@@ -488,6 +481,34 @@ export async function runInspectWebPage({
   }
 }
 
+function assertSafeInspectUrl(rawUrl) {
+  const s = String(rawUrl || "").trim();
+  let parsed;
+  try {
+    parsed = new URL(s);
+  } catch {
+    throw new Error(`Invalid URL: ${s}`);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(`Blocked URL scheme "${parsed.protocol}" (only http/https allowed; file:// and others are blocked).`);
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  // Block cloud metadata endpoints & IPv4/IPv6 link-local SSRF targets while allowing localhost/127.0.0.1 dev previews
+  if (
+    host === "169.254.169.254" ||
+    host === "metadata.google.internal" ||
+    host === "metadata.goog" ||
+    host.startsWith("169.254.") ||
+    host === "100.100.100.200" ||
+    host.startsWith("::ffff:a9fe:") ||
+    host.startsWith("::ffff:169.254.") ||
+    host.startsWith("fe80:") ||
+    host === "fd00:ec2::254"
+  ) {
+    throw new Error(`Blocked SSRF/metadata host: ${host}`);
+  }
+}
+
 export function registerBrowserCheckTools(server) {
   server.tool(
     "inspect_web_page",
@@ -509,8 +530,9 @@ export function registerBrowserCheckTools(server) {
     },
     async (args) => {
       try {
+        assertSafeInspectUrl(args?.url);
         const result = await runInspectWebPage(args);
-        return textResult(JSON.stringify(result, null, 2));
+        return textResult(JSON.stringify(result));
       } catch (err) {
         return textResult(`Error inspecting web page: ${err.message}`, true);
       }

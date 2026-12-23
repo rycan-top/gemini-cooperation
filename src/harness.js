@@ -17,6 +17,7 @@ import { homeDir } from "./platform.js";
  * The switch tool and doctor tool are in every group.
  */
 export const DEV_CODING_TOOLS = new Set([
+  "project_bootstrap",
   "get_git_review_summary",
   "project_tree",
   "file_outline",
@@ -27,12 +28,17 @@ export const DEV_CODING_TOOLS = new Set([
   "edit_file",
   "write_file",
   "run_shell",
-  "run_pipeline",
+  "do_all_process",
   "diagnose_changes",
   "find_tools",
   "invoke_tool",
   "switch_tool_profile",
 ]);
+
+/** Remote OAuth frozen core facade (15 tools; excludes switch_tool_profile to preserve Prompt Cache & Gemini auth snapshot). */
+export const FROZEN_CODING_TOOLS = new Set(
+  [...DEV_CODING_TOOLS].filter((name) => name !== "switch_tool_profile"),
+);
 
 export const CODING_TOOLS = DEV_CODING_TOOLS;
 
@@ -189,7 +195,8 @@ export function extractArgPaths(args) {
   for (const key of ["files", "edits"]) {
     if (Array.isArray(args[key])) {
       for (const item of args[key]) {
-        if (item && typeof item.path === "string" && item.path) out.push(item.path);
+        if (typeof item === "string" && item) out.push(item);
+        else if (item && typeof item.path === "string" && item.path) out.push(item.path);
       }
     }
   }
@@ -357,7 +364,7 @@ export function matchEdit(content, oldText, newText, { replaceAll = false, fuzzy
 
   // Tier 3: fuzzy sliding window (≥3 lines), high threshold + unique winner.
   if (width < 3) {
-    return { ok: false, reason: "target text not found" };
+    return { ok: false, reason: `target text not found${findClosestLineHint(sourceLines, oldLines)}` };
   }
   const target = trimmedOld.join("\n");
   let best = { score: -1, index: -1 };
@@ -389,8 +396,38 @@ export function matchEdit(content, oldText, newText, { replaceAll = false, fuzzy
   }
   return {
     ok: false,
-    reason: `target text not found (best fuzzy score ${best.score.toFixed(3)} < ${fuzzyThreshold} or not unique)`,
+    reason: best.index >= 0
+      ? `target text not found (closest block near line ${best.index + 1}, similarity ${best.score.toFixed(2)} < ${fuzzyThreshold} or not unique)`
+      : `target text not found${findClosestLineHint(sourceLines, oldLines)}`,
   };
+}
+
+function findClosestLineHint(sourceLines, oldLines) {
+  const firstNonEmpty = oldLines.find((l) => l.trim().length >= 3) || oldLines[0] || "";
+  const tokens = String(firstNonEmpty)
+    .toLowerCase()
+    .split(/[^a-z0-9_]+/)
+    .filter((t) => t.length >= 2);
+  if (tokens.length === 0) return "";
+  let bestScore = 0;
+  let bestIdx = -1;
+  for (let i = 0; i < sourceLines.length; i += 1) {
+    const low = sourceLines[i].toLowerCase();
+    let hits = 0;
+    for (const tok of tokens) {
+      if (low.includes(tok)) hits += 1;
+    }
+    const score = hits / tokens.length;
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+  if (bestIdx >= 0 && bestScore >= 0.4) {
+    const preview = sourceLines[bestIdx].trim().slice(0, 90);
+    return ` (closest line ~${bestIdx + 1}: "${preview}")`;
+  }
+  return "";
 }
 
 // ------------------------------------------------------------ log distillation
@@ -434,6 +471,17 @@ function capLogLine(line) {
  * errorLineCount }. Under threshold: distilled=false and text is the
  * original, byte for byte.
  */
+const ANSI_CSI_OSC_RE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
+
+export function stripAnsiAndProgress(text) {
+  const cleaned = String(text ?? "").replace(ANSI_CSI_OSC_RE, "").replace(/\r\n/g, "\n");
+  // Collapse carriage-return progress bar updates within each line (keep final frame)
+  return cleaned
+    .split("\n")
+    .map((line) => (line.includes("\r") ? line.slice(line.lastIndexOf("\r") + 1) : line))
+    .join("\n");
+}
+
 export function distillLogText(text, {
   lineThreshold = LOG_DISTILL_LINE_THRESHOLD,
   charThreshold = LOG_DISTILL_CHAR_THRESHOLD,
@@ -441,9 +489,10 @@ export function distillLogText(text, {
   tailLines = LOG_DISTILL_TAIL_LINES,
   errorContext = LOG_DISTILL_ERROR_CONTEXT,
   maxErrorLines = LOG_DISTILL_MAX_ERROR_LINES,
+  compactSuccess = false,
 } = {}) {
-  const raw = String(text ?? "");
-  const lines = raw.replace(/\r\n/g, "\n").split("\n");
+  const raw = stripAnsiAndProgress(text);
+  const lines = raw.split("\n");
   // A trailing newline does not create an extra logical line.
   const logicalLines = lines.length > 1 && lines[lines.length - 1] === ""
     ? lines.slice(0, -1)
@@ -454,6 +503,27 @@ export function distillLogText(text, {
   logicalLines.forEach((line, i) => {
     if (isErrorLogLine(line)) errorIndices.push(i);
   });
+  if (compactSuccess && errorIndices.length === 0 && (totalLines > 24 || totalChars > 1800)) {
+    if (totalLines <= 14) {
+      return {
+        distilled: true,
+        text: logicalLines.map(capLogLine).join("\n"),
+        totalLines,
+        totalChars,
+        errorLineCount: 0,
+      };
+    }
+    const head = logicalLines.slice(0, 4).map(capLogLine);
+    const tail = logicalLines.slice(-10).map(capLogLine);
+    const omitted = Math.max(0, totalLines - head.length - tail.length);
+    return {
+      distilled: true,
+      text: [...head, `... [ok; omitted ${omitted} lines] ...`, ...tail].join("\n"),
+      totalLines,
+      totalChars,
+      errorLineCount: 0,
+    };
+  }
   if (totalLines <= lineThreshold && totalChars <= charThreshold) {
     return { distilled: false, text: raw, totalLines, totalChars, errorLineCount: errorIndices.length };
   }

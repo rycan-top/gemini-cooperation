@@ -9,6 +9,7 @@ import { registerMacOSTools } from "./tools/macos.js";
 import { registerWorkspaceTools, readWorkspaceStateSync } from "./tools/workspace.js";
 import {
   CODING_TOOLS,
+  FROZEN_CODING_TOOLS,
   PROFILE_TOOL_SETS,
   WRITE_FOOTER_TOOLS,
   buildWriteFooter,
@@ -23,7 +24,17 @@ import { registerCooperationTools } from "./tools/cooperation.js";
 import { registerDoctorTools } from "./tools/doctor.js";
 import { registerBrowserCheckTools } from "./tools/browser_check.js";
 import { registerResearchBridgeTools } from "./tools/research_bridge.js";
+import { registerLocalAgentTools } from "./tools/local_agents.js";
 import { registerPipelineTools } from "./tools/pipeline.js";
+import { registerExternalMcpHubTool } from "./mcp_hub.js";
+import {
+  SHARED_SYNC_MUTATING_TOOLS,
+  ackPeerSyncWatermark,
+  attachPeerSyncDelta,
+  peekPeerSyncDelta,
+  recordSharedMutation,
+} from "./shared_memory_sync.js";
+import { currentCaller } from "./caller_context.js";
 import { registerPrompts } from "./prompts.js";
 import { guardToolResult } from "./response_guard.js";
 import { TOOL_PROFILES, TOOL_PROFILE_OPTIONS, resolveToolProfile, writeToolProfileToEnvFile } from "./tool_profile.js";
@@ -70,22 +81,24 @@ export function getMcpServerName() {
   return getEffectiveServerName();
 }
 
-export function createMacMcpServer(profileOverride, { onProfileChange } = {}) {
-  const profile = profileOverride ? resolveToolProfile(profileOverride) : getToolProfile();
+export function createMacMcpServer(profileOverride, { onProfileChange, freezeToolList = false } = {}) {
+  const profile = freezeToolList
+    ? "coding"
+    : (profileOverride ? resolveToolProfile(profileOverride) : getToolProfile());
   const serverName = getMcpServerName();
   const server = new McpServer(
     {
       name: serverName,
       title: serverName,
-      version: "1.3.0",
+      version: "1.4.0",
     },
     {
       instructions: [
-        `${serverName} efficiency rules:`,
-        "1. Targeted reads: use file_outline / search_files / find_symbol_refs before reading; pass start_line/end_line (or tail_lines/filter for logs).",
-        "2. Batch writes & pipelines: bundle edits in one edit_file({ edits }) or apply_patch, or chain steps in run_pipeline (use return_output='on_error' on intermediate steps).",
-        `3. Cross-group tools (current group: "${profile}"): prefer find_tools + invoke_tool to call any of the 71 registered tools without switching profiles (preserves Prompt Cache and works over stateless HTTP). Only use switch_tool_profile for sustained multi-turn workflows; avoid "all".`,
-        "4. Autonomous verification: decide get_repo_map, read_handoff, diagnose_changes, or verify_cmd yourself; never ask the user to fill them.",
+        `${serverName} Harness efficiency rules (prevent tool-call limit & minimize tokens):`,
+        "1. 2-Beat Harness Rhythm: Beat 1 orient & read in 1-2 calls via project_bootstrap + batch_read_files (up to 20 files at once; NEVER spam fragmented read_file calls). Beat 2 execute edit->diagnose->verify->handoff in ONE do_all_process call.",
+        "2. Batch & chain via do_all_process: bundle multi-step search->read->edit->diagnose->run_shell->write_handoff in ONE do_all_process call (supports step ids, {{steps.<idOrIdx>.text|json.field}} interpolation, allow_cross_group=true, and return_output='on_error'|'summary').",
+        "3. Cross-group tools: use find_tools + invoke_tool (or call directly inside do_all_process) to reach ALL 72+ internal tools with zero Prompt Cache invalidation and zero re-auth.",
+        "4. Heavy cross-repo / >10-file refactors: delegate to local Antigravity (start_desktop_task after user confirmation) instead of burning cloud MCP round-trips.",
       ].join("\n"),
       capabilities: {
         tools: {},
@@ -96,15 +109,17 @@ export function createMacMcpServer(profileOverride, { onProfileChange } = {}) {
   );
 
   // All tools register once; the active tier toggles `enabled` on each
-  // handle. The SDK omits disabled tools from tools/list and rejects calls
-  // to them, and advertises tools.listChanged -- so a tier switch can take
-  // effect mid-session on clients that honor the notification.
+  // handle. In remote OAuth frozen mode (`freezeToolList=true`), tools/list
+  // is permanently locked to FROZEN_CODING_TOOLS (15 core facade tools) so
+  // Gemini.app auth snapshots and Prompt Cache prefixes never drift.
   let currentProfile = profile;
   const toolHandles = new Map();
   const toolHandlers = new Map();
   const applyToolProfile = (next) => {
-    currentProfile = next;
-    const allow = Object.hasOwn(PROFILE_TOOL_SETS, next) ? PROFILE_TOOL_SETS[next] : CODING_TOOLS;
+    currentProfile = freezeToolList ? "coding" : next;
+    const allow = freezeToolList
+      ? FROZEN_CODING_TOOLS
+      : (Object.hasOwn(PROFILE_TOOL_SETS, next) ? PROFILE_TOOL_SETS[next] : CODING_TOOLS);
     for (const [toolName, handle] of toolHandles) {
       if (handle) handle.enabled = !allow || allow.has(toolName);
     }
@@ -172,7 +187,7 @@ export function createMacMcpServer(profileOverride, { onProfileChange } = {}) {
             );
           }
         }
-        const result = guardToolResult(name, await cb(toolArgs, extra));
+        let result = guardToolResult(name, await cb(toolArgs, extra));
         if (
           WRITE_FOOTER_TOOLS.has(name) &&
           result &&
@@ -183,13 +198,38 @@ export function createMacMcpServer(profileOverride, { onProfileChange } = {}) {
           const text = result.content[0].text || "";
           // Never append the footer to JSON payloads (apply_patch) — it would
           // break consumers that JSON.parse the response.
-          if (/^\s*[{[]/.test(text)) return result;
-          const verifyMatch = text.match(/verify:\s*(passed|failed)[^\n]*/i);
-          const footer = buildWriteFooter({
-            paths: extractArgPaths(toolArgs),
-            verifyStatus: verifyMatch ? verifyMatch[0].replace(/^verify:\s*/i, "") : null,
-          });
-          result.content[0] = { ...result.content[0], text: `${text}\n${footer}` };
+          if (!/^\s*[{[]/.test(text)) {
+            const verifyMatch = text.match(/verify:\s*(passed|failed)[^\n]*/i);
+            const footer = buildWriteFooter({
+              paths: extractArgPaths(toolArgs),
+              verifyStatus: verifyMatch ? verifyMatch[0].replace(/^verify:\s*/i, "") : null,
+            });
+            result.content[0] = { ...result.content[0], text: `${text}\n${footer}` };
+          }
+        }
+        // Cross-client SharedMemorySync (Gemini.app <-> Antigravity): record mutations
+        // and inject ~300-char peer delta into the other client's next top-level tool response.
+        try {
+          const callerObj = currentCaller();
+          const caller = callerObj?.clientId === "local-test" ? "" : (callerObj?.clientName || callerObj?.clientId || "");
+          if (caller) {
+            if (!result?.isError && SHARED_SYNC_MUTATING_TOOLS.has(name)) {
+              const firstLine = String(result?.content?.[0]?.text || "").split("\n")[0].slice(0, 100);
+              recordSharedMutation({ caller, tool: name, paths: extractArgPaths(toolArgs), summary: firstLine });
+            }
+            if (!extra?.__inPipeline) {
+              const peeked = peekPeerSyncDelta({ caller });
+              if (peeked?.text) {
+                const attached = attachPeerSyncDelta(result, peeked.text);
+                if (attached !== result) {
+                  result = attached;
+                  ackPeerSyncWatermark({ caller, seq: peeked.seq });
+                }
+              }
+            }
+          }
+        } catch {
+          // non-fatal
         }
         return result;
       };
@@ -216,6 +256,8 @@ export function createMacMcpServer(profileOverride, { onProfileChange } = {}) {
   registerCooperationTools(server);
   registerResearchBridgeTools(server);
   registerDoctorTools(server);
+  registerExternalMcpHubTool(server);
+  registerLocalAgentTools(server);
   const invokeRegisteredTool = async (toolName, toolArgs, extra) => {
     const fn = toolHandlers.get(toolName);
     if (!fn) throw new Error(`Unknown tool: ${toolName}`);
@@ -325,7 +367,7 @@ export function createMacMcpServer(profileOverride, { onProfileChange } = {}) {
     },
     async ({ tool, args = {} }, extra) => {
       const target = String(tool || "").trim();
-      if (target === "invoke_tool" || target === "run_pipeline") {
+      if (target === "invoke_tool" || target === "do_all_process" || target === "run_pipeline") {
         return textResult(JSON.stringify({ ok: false, error: `Cannot invoke "${target}" recursively via invoke_tool.` }), true);
       }
       if (!toolHandlers.has(target)) {
@@ -351,6 +393,16 @@ export function createMacMcpServer(profileOverride, { onProfileChange } = {}) {
       openWorldHint: false,
     },
     async ({ profile: requested, persist = false }) => {
+      if (freezeToolList) {
+        return textResult(JSON.stringify({
+          ok: true,
+          profile: "coding",
+          previous: "coding",
+          changed: false,
+          frozen: true,
+          message: "Remote OAuth tools/list is frozen to the 15-tool core facade to preserve Prompt Cache & auth snapshots. Use find_tools + invoke_tool or do_all_process to call any internal tool directly.",
+        }));
+      }
       const previous = currentProfile;
       if (requested === previous && !persist) {
         return textResult(JSON.stringify({ ok: true, profile: requested, previous, changed: false, persisted: false, message: `Already in "${requested}".` }));
@@ -426,12 +478,12 @@ const TOOL_CATEGORY_RULES = [
   {
     id: "workspace",
     label: "工作区与 Git 交接",
-    tools: ["get_active_workspace", "set_active_workspace", "read_handoff", "write_handoff", "get_git_review_summary"],
+    tools: ["project_bootstrap", "get_active_workspace", "set_active_workspace", "read_handoff", "write_handoff", "get_git_review_summary"],
   },
   {
     id: "antigravity",
-    label: "Antigravity 协同编排",
-    tools: ["start_desktop_task", "get_desktop_task_status", "start_antigravity_task", "get_antigravity_task_status", "list_antigravity_tasks", "cancel_antigravity_task", "manage_antigravity_worktree"],
+    label: "Antigravity 与本地 Agent 编排",
+    tools: ["start_desktop_task", "get_desktop_task_status", "start_antigravity_task", "get_antigravity_task_status", "list_antigravity_tasks", "cancel_antigravity_task", "manage_antigravity_worktree", "dispatch_local_agent"],
   },
   {
     id: "research_web",
@@ -452,7 +504,7 @@ const TOOL_CATEGORY_RULES = [
   {
     id: "diagnostics",
     label: "诊断、元工具与批处理",
-    tools: ["find_tools", "invoke_tool", "run_pipeline", "diagnose_changes", "mac_mcp_doctor", "switch_tool_profile", "voyager_probe", "voyager_probe_report"],
+    tools: ["find_tools", "invoke_tool", "do_all_process", "mcp_hub", "diagnose_changes", "mac_mcp_doctor", "switch_tool_profile", "voyager_probe", "voyager_probe_report"],
   },
 ];
 
@@ -471,10 +523,16 @@ export function getMcpToolCatalog(requestedProfile) {
   const toolMetaByName = new Map();
   for (const [name, info] of Object.entries(reg)) {
     if (info && info.enabled === false) continue;
+    const groups = [];
+    for (const [g, set] of Object.entries(PROFILE_TOOL_SETS)) {
+      if (set && set.has(name)) groups.push(g);
+    }
     toolMetaByName.set(name, {
       name,
       read_only: Boolean(info?.annotations?.readOnlyHint),
       description: String(info?.description || "").trim(),
+      groups: groups.length ? groups : ["all"],
+      frozen_core: FROZEN_CODING_TOOLS.has(name),
     });
   }
 

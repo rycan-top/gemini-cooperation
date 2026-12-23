@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import fsSync from "node:fs";
 import os from "node:os";
@@ -13,11 +14,20 @@ import { getEffectiveWorkspaceDir } from "./workspace.js";
 import { generateRepoMap } from "../repo_map.js";
 import {
   escapeRegExp,
+  getDistilledLogsDir,
   matchEdit,
   rankSymbolMatches,
   runVerifyCommand,
   truncateSymbolLine,
 } from "../harness.js";
+import { allocateWaterFillBudgets } from "./pipeline.js";
+
+const editReceiptLedger = new Map(); // key -> { ts, summary }
+const EDIT_RECEIPT_TTL_MS = 60_000;
+
+function sha256Text(text) {
+  return crypto.createHash("sha256").update(String(text ?? ""), "utf8").digest("hex");
+}
 
 const execFileAsync = promisify(execFile);
 
@@ -396,15 +406,29 @@ const RANGE_READ_FILE_MAX_CHARS = 16_000;
 const DEFAULT_BATCH_READ_MAX_CHARS = 10_000;
 const MAX_BATCH_READ_MAX_CHARS = 20_000;
 const BATCH_PER_FILE_UNRANGED_MAX_CHARS = 3_000;
-const DEFAULT_SEARCH_MAX_RESULTS = 30;
+const DEFAULT_SEARCH_MAX_RESULTS = 15;
 const MAX_SEARCH_LINE_CHARS = 180;
 const MAX_SEARCH_TOTAL_CHARS = 8_000;
 
+function resolveRealPathBestEffort(p) {
+  let cur = path.resolve(p);
+  const tail = [];
+  while (true) {
+    try {
+      const real = fsSync.realpathSync(cur);
+      return tail.length ? path.join(real, ...tail.reverse()) : real;
+    } catch {
+      const parent = path.dirname(cur);
+      if (parent === cur) return path.resolve(p);
+      tail.push(path.basename(cur));
+      cur = parent;
+    }
+  }
+}
+
 function isDistilledLogPath(fullPath) {
-  const logDir = path.resolve(
-    process.env.GEMINI_COOPERATION_LOG_DIR || path.join(homeDir(), ".gemini-cooperation", "logs"),
-  );
-  const resolved = path.resolve(fullPath);
+  const logDir = resolveRealPathBestEffort(getDistilledLogsDir());
+  const resolved = resolveRealPathBestEffort(fullPath);
   return resolved === logDir || resolved.startsWith(logDir + path.sep);
 }
 
@@ -577,19 +601,52 @@ export function registerFileTools(server) {
           return textResult("Provide either `edits` array or `path` + `old_text` + `new_text`.", true);
         }
 
-        // Group edits by resolved absolute path and validate all paths & matches atomically before writing
-        const fileBuffers = new Map(); // fullPath -> { original, current, replacements }
-        const errors = [];
-
+        // Resolve & authorize all target paths first, then check 60s idempotency receipt ledger
+        const resolvedEdits = [];
         for (let i = 0; i < rawEdits.length; i += 1) {
           const item = rawEdits[i];
           const targetInput = item.path || inputPath;
           if (!targetInput) {
-            errors.push(`Edit #${i + 1}: missing target path.`);
-            continue;
+            return textResult(`Edit #${i + 1}: missing target path.`, true);
           }
           const fullPath = resolvePath(targetInput);
           assertPathAllowed(fullPath);
+          resolvedEdits.push({
+            fullPath,
+            old_text: item.old_text,
+            new_text: item.new_text,
+            replace_all: Boolean(item.replace_all),
+          });
+        }
+
+        const nowMs = Date.now();
+        for (const [k, rec] of editReceiptLedger.entries()) {
+          if (nowMs - rec.ts > EDIT_RECEIPT_TTL_MS) editReceiptLedger.delete(k);
+        }
+        const receiptKey = sha256Text(JSON.stringify({ resolvedEdits, verify_cmd: verify_cmd || "" }));
+        const recentReceipt = editReceiptLedger.get(receiptKey);
+        if (recentReceipt && nowMs - recentReceipt.ts <= EDIT_RECEIPT_TTL_MS) {
+          let stillMatchesDisk = true;
+          for (const [p, expectedHash] of Object.entries(recentReceipt.writtenHashes || {})) {
+            const diskText = await fs.readFile(p, "utf8").catch(() => null);
+            if (diskText === null || sha256Text(diskText) !== expectedHash) {
+              stillMatchesDisk = false;
+              break;
+            }
+          }
+          if (stillMatchesDisk) {
+            return textResult(`${recentReceipt.summary}\n[Idempotency] Skipped duplicate retry within 60s.`);
+          }
+          editReceiptLedger.delete(receiptKey);
+        }
+
+        // Group edits by resolved absolute path and validate all matches atomically before writing
+        const fileBuffers = new Map(); // fullPath -> { original, current, replacements }
+        const errors = [];
+
+        for (let i = 0; i < resolvedEdits.length; i += 1) {
+          const item = resolvedEdits[i];
+          const fullPath = item.fullPath;
 
           if (!fileBuffers.has(fullPath)) {
             const original = await fs.readFile(fullPath, "utf8");
@@ -597,7 +654,7 @@ export function registerFileTools(server) {
           }
           const entry = fileBuffers.get(fullPath);
           const matched = matchEdit(entry.current, item.old_text, item.new_text, {
-            replaceAll: Boolean(item.replace_all),
+            replaceAll: item.replace_all,
             fuzzyThreshold: fuzzy_threshold ?? 0.92,
           });
           if (!matched.ok) {
@@ -617,12 +674,14 @@ export function registerFileTools(server) {
         }
 
         const summaries = [];
+        const writtenHashes = new Map();
         for (const [fullPath, entry] of fileBuffers.entries()) {
           const snap = await createFileSnapshot(fullPath).catch(() => null);
           if (snap) {
             toolEvents.emit("file_snapshot", { path: fullPath, snapshot: snap, tool: "edit_file" });
           }
           await fs.writeFile(fullPath, entry.current, "utf8");
+          writtenHashes.set(fullPath, sha256Text(entry.current));
           summaries.push(
             `${fullPath} (${entry.replacements} replacement${entry.replacements > 1 ? "s" : ""}; ${(entry.matchNotes || []).join(", ")})`,
           );
@@ -638,11 +697,20 @@ export function registerFileTools(server) {
           }
           const verify = await runVerifyCommand(verify_cmd, { cwd });
           if (!verify.passed && rollback_on_fail) {
+            const skippedDrift = [];
             for (const [fullPath, entry] of fileBuffers.entries()) {
+              const diskNow = await fs.readFile(fullPath, "utf8").catch(() => null);
+              if (diskNow !== null && sha256Text(diskNow) !== writtenHashes.get(fullPath)) {
+                skippedDrift.push(fullPath);
+                continue;
+              }
               await fs.writeFile(fullPath, entry.original, "utf8").catch(() => {});
             }
+            const driftNote = skippedDrift.length
+              ? ` (skipped ${skippedDrift.length} externally modified file(s): ${skippedDrift.join(", ")})`
+              : "";
             return textResult(
-              `verify: failed (exit ${verify.exitCode}) — rolled back ${fileBuffers.size} file(s) to pre-edit content.\n${verify.output}`,
+              `verify: failed (exit ${verify.exitCode}) — rolled back ${fileBuffers.size - skippedDrift.length} file(s) to pre-edit content${driftNote}.\n${verify.output}`,
               true,
             );
           }
@@ -655,12 +723,15 @@ export function registerFileTools(server) {
           }
         }
 
-        if (summaries.length === 1) {
-          return textResult(`Updated ${summaries[0]}.${verifyNote}`);
-        }
-        return textResult(
-          `Atomically updated ${summaries.length} files (${rawEdits.length} edits):\n- ${summaries.join("\n- ")}${verifyNote}`,
-        );
+        const okSummary = summaries.length === 1
+          ? `Updated ${summaries[0]}.${verifyNote}`
+          : `Atomically updated ${summaries.length} files (${rawEdits.length} edits):\n- ${summaries.join("\n- ")}${verifyNote}`;
+        editReceiptLedger.set(receiptKey, {
+          ts: Date.now(),
+          summary: okSummary,
+          writtenHashes: Object.fromEntries(writtenHashes),
+        });
+        return textResult(okSummary);
       } catch (err) {
         return textResult(`Error editing file: ${err.message}`, true);
       }
@@ -982,17 +1053,17 @@ export function registerFileTools(server) {
     READ_ONLY_ANNOTATIONS,
     async ({ files, max_total_chars }) => {
       const effectiveMaxTotal = Math.min(max_total_chars ?? DEFAULT_BATCH_READ_MAX_CHARS, MAX_BATCH_READ_MAX_CHARS);
-      const perFileBudget = files.length > 1
-        ? Math.min(BATCH_PER_FILE_UNRANGED_MAX_CHARS, Math.max(2000, Math.floor(effectiveMaxTotal / files.length)))
-        : Math.min(DEFAULT_READ_FILE_MAX_CHARS, effectiveMaxTotal);
-      const sections = [];
+      const rawEntries = [];
       for (const item of files) {
         try {
           const fullPath = resolvePath(item.path);
           assertPathAllowed(fullPath);
 
           if (!item.start_line && !item.end_line && isNoisyAssetPath(fullPath)) {
-            sections.push(`=== File: ${fullPath} ===\n[SKIPPED] Noisy/lock/minified asset skipped to save tokens. Pass explicit start_line/end_line or use read_file if needed.`);
+            rawEntries.push({
+              body: `=== File: ${fullPath} ===\n[SKIPPED] Noisy/lock/minified asset skipped to save tokens. Pass explicit start_line/end_line or use read_file if needed.`,
+              ranged: true,
+            });
             continue;
           }
 
@@ -1002,24 +1073,42 @@ export function registerFileTools(server) {
           const end = item.end_line ? Math.min(lines.length, item.end_line) : lines.length;
 
           if (start > end && lines.length > 0) {
-            sections.push(`=== File: ${fullPath} ===\n(No lines in range ${start}-${end}; file has ${lines.length} lines)`);
+            rawEntries.push({
+              body: `=== File: ${fullPath} ===\n(No lines in range ${start}-${end}; file has ${lines.length} lines)`,
+              ranged: true,
+            });
             continue;
           }
 
           const slice = lines.slice(start - 1, end);
           const numbered = slice.map((line, i) => `${start + i}: ${line}`).join("\n");
-          const body = `=== File: ${fullPath} (lines ${start}-${end} of ${lines.length}) ===\n${numbered}`;
-          const fileCap = (item.start_line || item.end_line) ? effectiveMaxTotal : perFileBudget;
-          sections.push(
-            body.length <= fileCap
-              ? body
-              : `${body.slice(0, fileCap)}\n...[truncated +${body.length - fileCap} chars; pass start_line/end_line for targeted lines]`,
-          );
+          rawEntries.push({
+            body: `=== File: ${fullPath} (lines ${start}-${end} of ${lines.length}) ===\n${numbered}`,
+            ranged: Boolean(item.start_line || item.end_line),
+          });
         } catch (err) {
-          sections.push(`=== File: ${item.path} ===\n[ERROR] ${err.message}`);
+          rawEntries.push({
+            body: `=== File: ${item.path} ===\n[ERROR] ${err.message}`,
+            ranged: true,
+          });
         }
       }
-      return textResult(truncateText(sections.join("\n\n"), effectiveMaxTotal));
+      // Max-min water-filling char budget: short files donate surplus to larger files
+      const sepOverhead = Math.max(0, (rawEntries.length - 1) * 2);
+      const budgets = allocateWaterFillBudgets(
+        rawEntries.map((e) => e.body.length),
+        Math.max(1000, effectiveMaxTotal - sepOverhead),
+        effectiveMaxTotal,
+      );
+      const sections = rawEntries.map((entry, idx) => {
+        const cap = Math.max(200, budgets[idx] ?? effectiveMaxTotal);
+        if (entry.body.length <= cap) return entry.body;
+        let cut = cap;
+        const lastNl = entry.body.lastIndexOf("\n", cap);
+        if (lastNl > cap * 0.7) cut = lastNl;
+        return `${entry.body.slice(0, cut)}\n...[truncated +${entry.body.length - cut} chars; pass start_line/end_line for targeted lines]`;
+      });
+      return textResult(sections.join("\n\n"));
     },
   );
 
@@ -1271,7 +1360,8 @@ export function registerFileTools(server) {
         const swiftFiles = [];
 
         for (const rel of targets) {
-          const abs = path.isAbsolute(rel) ? rel : path.resolve(ws, rel);
+          const abs = path.isAbsolute(rel) ? resolvePath(rel) : path.resolve(ws, rel);
+          assertPathAllowed(abs);
           const ext = path.extname(abs).toLowerCase();
           if (!fsSync.existsSync(abs)) continue;
           if ([".js", ".mjs", ".cjs"].includes(ext)) {

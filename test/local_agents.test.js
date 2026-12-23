@@ -1,0 +1,201 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gc-local-agents-"));
+process.env.GC_LOCAL_AGENTS_CONFIG = path.join(tmp, "local-agents.json");
+process.env.MAC_MCP_ALLOWED_DIRS = tmp;
+process.env.GC_LOCAL_AGENT_TASKS_DIR = path.join(tmp, "agent-tasks");
+
+const {
+  AGENT_DICTIONARY,
+  AGENT_PRESETS,
+  platformBinNames,
+  parseModelConfig,
+  detectAgents,
+  displayGroups,
+  setAgentEnabled,
+  upsertCustomAgent,
+  removeCustomAgent,
+  buildChildEnvForBinary,
+  dispatchAgent,
+  getAgentTask,
+  getAgentTaskStatus,
+  waitAgentTask,
+  _setQuotaLoaderForTest,
+  _setDesktopRunnerForTest,
+} = await import("../src/tools/local_agents.js");
+
+// 1. Recognition dictionary: 8 CLI + 5 desktop, channels assigned, no auto-approve flags
+assert.equal(AGENT_DICTIONARY, AGENT_PRESETS);
+assert.equal(AGENT_DICTIONARY.length, 13);
+assert.equal(AGENT_DICTIONARY.filter((p) => p.kind === "cli").length, 8);
+assert.equal(AGENT_DICTIONARY.filter((p) => p.kind === "desktop").length, 5);
+const byId = Object.fromEntries(AGENT_DICTIONARY.map((p) => [p.id, p]));
+assert.equal(byId["antigravity-desktop"].channel, "cdp");
+assert.equal(byId["gemini-app"].channel, "queue");
+assert.equal(byId["claude-desktop"].channel, "none");
+assert.equal(byId["cursor"].channel, "none");
+assert.equal(byId["vscode"].channel, "none");
+for (const p of AGENT_DICTIONARY) {
+  if (!p.buildArgs) continue;
+  const args = p.buildArgs("hello", "m").join(" ");
+  assert.ok(!/dangerously|yes-always|--yolo/.test(args), `${p.id} must not auto-approve`);
+}
+
+// 2. Platform filtering: macOS never surfaces .cmd/.exe
+assert.deepEqual(platformBinNames(byId.codex, "darwin"), ["codex"]);
+assert.ok(platformBinNames(byId.codex, "win32").includes("codex.cmd"));
+
+// 3. Model config parsing: names only, secrets never returned
+const home = path.join(tmp, "home");
+fs.mkdirSync(path.join(home, ".claude"), { recursive: true });
+fs.mkdirSync(path.join(home, ".codex"), { recursive: true });
+fs.mkdirSync(path.join(home, ".gemini"), { recursive: true });
+fs.writeFileSync(path.join(home, ".claude", "settings.json"), JSON.stringify({
+  env: {
+    ANTHROPIC_MODEL: "GLM-5.3",
+    ANTHROPIC_BASE_URL: "https://joycode.example.com/v1?key=should-not-leak",
+    ANTHROPIC_AUTH_TOKEN: "sk-secret-value",
+  },
+}));
+const claudeModel = parseModelConfig(byId.claude, home);
+assert.equal(claudeModel.model, "GLM-5.3");
+assert.equal(claudeModel.provider, "joycode.example.com");
+assert.ok(!JSON.stringify(claudeModel).includes("secret"));
+assert.ok(!JSON.stringify(claudeModel).includes("should-not-leak"));
+
+fs.writeFileSync(path.join(home, ".codex", "config.toml"),
+  'model = "JD-GLM-5.2"\nmodel_provider = "jd"\n\n[mcp_servers.x.env]\nAPI_KEY = "sk-secret"\n');
+const codexModel = parseModelConfig(byId.codex, home);
+assert.equal(codexModel.model, "JD-GLM-5.2");
+assert.equal(codexModel.provider, "jd");
+assert.ok(!JSON.stringify(codexModel).includes("secret"));
+
+fs.writeFileSync(path.join(home, ".gemini", "settings.json"), JSON.stringify({ security: {} }));
+assert.equal(parseModelConfig(byId.gemini, home), null);
+assert.equal(parseModelConfig(byId.agy, home), null);
+
+// 4. Fact-based detection: only installed agents returned; nvm_fallback defaults OFF
+const binDir = path.join(home, ".local", "bin");
+fs.mkdirSync(binDir, { recursive: true });
+for (const name of ["agy", "gemini", "claude"]) {
+  const f = path.join(binDir, name);
+  fs.writeFileSync(f, "#!/bin/sh\necho \"fake-agent-output PATH=$PATH\"\n");
+  fs.chmodSync(f, 0o755);
+}
+const nvmBinDir = path.join(home, ".nvm", "versions", "node", "v16.13.0", "bin");
+fs.mkdirSync(nvmBinDir, { recursive: true });
+const fakeCodex = path.join(nvmBinDir, "codex");
+fs.writeFileSync(fakeCodex, "#!/bin/sh\necho \"codex-out PATH=$PATH\"\n");
+fs.chmodSync(fakeCodex, 0o755);
+
+_setQuotaLoaderForTest(async () => ({
+  gemini: { plan: "AI Pro", windows: [{ label: "5h 窗口", usedPercent: 40, resetAt: null }] },
+}));
+const isoScan = { home, platform: "darwin", envPath: "", systemDirs: [], appRoots: [path.join(home, "Applications")] };
+const agents = await detectAgents({ force: true, ...isoScan });
+const found = Object.fromEntries(agents.map((a) => [a.id, a]));
+assert.equal(found.agy.installed, true);
+assert.equal(found.agy.source, "path");
+assert.equal(found.agy.enabled, true, "primary installed CLI defaults enabled");
+assert.equal(found.gemini.installed, true);
+assert.equal(found.claude.installed, true);
+assert.equal(found.claude.model, "GLM-5.3");
+assert.equal(found.agy.quota.plan, "AI Pro");
+assert.equal(found.codex.installed, true);
+assert.equal(found.codex.source, "nvm_fallback");
+assert.equal(found.codex.enabled, false, "inactive nvm fallback defaults disabled");
+// Uninstalled dictionary entries must NOT appear in fact-based agents list
+assert.equal(found.cline, undefined, "uninstalled cline must not appear");
+assert.equal(found.aider, undefined, "uninstalled aider must not appear");
+
+const groups = displayGroups(agents);
+assert.equal(groups.pinned.length, 2, "first 2 installed pinned");
+assert.ok(groups.folded.length >= 2, "remaining installed folded");
+assert.equal(groups.unset, undefined, "no unset section in fact-based display");
+
+// Child PATH prepends binary directory (critical for nvm-installed CLIs)
+const childEnv = buildChildEnvForBinary(fakeCodex, { PATH: "/usr/bin:/bin" });
+assert.equal(childEnv.PATH.split(path.delimiter)[0], nvmBinDir);
+
+// 5. Enable switch persists; non-dispatchable channels refuse toggle
+setAgentEnabled("claude", false);
+const agents2 = await detectAgents({ force: true, ...isoScan });
+assert.equal(agents2.find((a) => a.id === "claude").enabled, false);
+setAgentEnabled("claude", true);
+assert.throws(() => setAgentEnabled("vscode", true), /暂不支持直接派单/);
+assert.throws(() => setAgentEnabled("gemini-app", true), /暂不支持直接派单/);
+await detectAgents({ force: true, ...isoScan });
+
+// 6. Dispatch validation: unknown/uninstalled id, no confirmation, disabled nvm_fallback
+const ws = path.join(tmp, "ws");
+fs.mkdirSync(ws, { recursive: true });
+const unknown = await dispatchAgent({ agent: "nope", prompt: "x", user_confirmed: true });
+assert.equal(unknown.ok, false);
+assert.ok(unknown.available_agents.includes("agy"));
+const noConfirm = await dispatchAgent({ agent: "agy", prompt: "x", user_confirmed: false });
+assert.equal(noConfirm.error, "confirmation_required");
+const disabledNvm = await dispatchAgent({ agent: "codex", prompt: "x", workspace_dir: ws, user_confirmed: true });
+assert.equal(disabledNvm.ok, false);
+assert.ok(disabledNvm.error.includes("非当前 nvm"));
+
+// 7. Custom CLI registration + detection + removal
+const customBin = path.join(tmp, "my-custom-agent");
+fs.writeFileSync(customBin, "#!/bin/sh\necho \"custom:$*\"\n");
+fs.chmodSync(customBin, 0o755);
+upsertCustomAgent({ id: "my-cli", label: "My CLI", binary: customBin, args_template: "-p {prompt}" });
+const withCustom = await detectAgents({ force: true, ...isoScan });
+const customEntry = withCustom.find((a) => a.id === "my-cli");
+assert.ok(customEntry && customEntry.source === "custom" && customEntry.enabled === true);
+const customRun = await dispatchAgent({ agent: "my-cli", prompt: "hello-custom", workspace_dir: ws, user_confirmed: true });
+assert.equal(customRun.ok, true);
+const customDone = await waitAgentTask(customRun.task_id, 15_000);
+assert.equal(customDone.status, "completed");
+assert.ok(customDone.output.includes("custom:-p hello-custom"));
+removeCustomAgent("my-cli");
+
+// 8. Async CLI job lifecycle (spawn -> taskId -> wait -> done + PATH check)
+await detectAgents({ force: true, ...isoScan });
+const run = await dispatchAgent({
+  agent: "agy", prompt: "say hi", workspace_dir: ws, user_confirmed: true, timeout_ms: 30_000,
+});
+assert.equal(run.ok, true, JSON.stringify(run));
+assert.ok(run.task_id);
+const done = await waitAgentTask(run.task_id, 30_000);
+assert.equal(done.status, "completed");
+assert.ok(done.output.includes("fake-agent-output"));
+assert.ok(done.output.includes(`PATH=${binDir}`));
+assert.ok(Array.isArray(done.git_status_short));
+const persisted = getAgentTask(run.task_id);
+assert.equal(persisted.status, "completed");
+
+// 9. Unified CDP dispatch -> status -> wait routing
+const fakeApp = path.join(home, "Applications", "Antigravity.app");
+fs.mkdirSync(fakeApp, { recursive: true });
+await detectAgents({ force: true, ...isoScan });
+let cdpPolls = 0;
+_setDesktopRunnerForTest({
+  start: async () => ({ task_id: "desktop-t-1", conversation_id: "conv-1", status: "running" }),
+  getStatus: async ({ task_id }) => {
+    cdpPolls += 1;
+    if (cdpPolls === 1) return { task_id, status: "running", is_generating: true, response: "partial" };
+    return { task_id, status: "completed", is_generating: false, response: "cdp-final-answer" };
+  },
+});
+const cdpRun = await dispatchAgent({
+  agent: "antigravity-desktop", prompt: "check ui", workspace_dir: ws, user_confirmed: true,
+});
+assert.equal(cdpRun.ok, true);
+assert.equal(cdpRun.task_id, "desktop-t-1");
+const cdpFirst = await getAgentTaskStatus(cdpRun.task_id);
+assert.equal(cdpFirst.status, "running");
+assert.equal(cdpFirst.channel, "cdp");
+const cdpDone = await waitAgentTask(cdpRun.task_id, 10_000);
+assert.equal(cdpDone.status, "completed");
+assert.equal(cdpDone.output, "cdp-final-answer");
+
+_setDesktopRunnerForTest(null);
+_setQuotaLoaderForTest(null);
+console.log("local_agents.test.js: all assertions passed");

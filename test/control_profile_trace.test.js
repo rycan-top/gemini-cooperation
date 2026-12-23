@@ -84,7 +84,7 @@ try {
 
   // 3. Tool profile filtering via stdio (scenario groups + legacy mapping + explicit --stdio --profile)
   for (const [profile, expectedInclude, expectedExclude, cliArgs] of [
-    ["coding", "run_pipeline", "prompt_upsert", []],
+    ["coding", "do_all_process", "prompt_upsert", []],
     ["desktop", "take_screenshot", "edit_file", []],
     ["terminal", "open_terminal_session", "edit_file", ["--stdio", "--profile", "terminal"]],
     ["antigravity", "manage_antigravity_worktree", "prompt_upsert", ["--stdio", "--profile=antigravity"]],
@@ -137,9 +137,9 @@ try {
     const docJson = JSON.parse(docAllowed.content[0].text);
     assert.equal(docJson.sandbox.controlPaused, true);
 
-    // run_pipeline enforces pause gate per step: read-only step allowed, write step blocked
+    // do_all_process enforces pause gate per step: read-only step allowed, write step blocked
     const pipeWriteBlocked = await pausedClient.callTool({
-      name: "run_pipeline",
+      name: "do_all_process",
       arguments: {
         steps: [
           { tool: "find_tools", args: { query: "doctor" } },
@@ -147,7 +147,7 @@ try {
         ],
       },
     });
-    assert.equal(pipeWriteBlocked.isError, true, "write step inside run_pipeline must be pause-blocked");
+    assert.equal(pipeWriteBlocked.isError, true, "write step inside do_all_process must be pause-blocked");
     const pipeBlockedJson = JSON.parse(pipeWriteBlocked.content[0].text);
     assert.equal(pipeBlockedJson.results[0].ok, true);
     assert.equal(pipeBlockedJson.results[1].ok, false);
@@ -227,7 +227,7 @@ try {
     });
     assert.equal(mcpRes.status, 200);
     const listDefaultPayload = parseSseOrJson(await mcpRes.text());
-    assert.equal(listDefaultPayload.result?.tools?.length, 15, "HTTP /mcp defaults to coding (15 tools)");
+    assert.equal(listDefaultPayload.result?.tools?.length, 16, "HTTP /mcp defaults to coding (16 tools in local non-frozen mode)");
 
     // Stateless HTTP switch_tool_profile must retain the switched profile in server memory across requests
     const swRes = await fetch(`http://127.0.0.1:${port}/mcp`, {

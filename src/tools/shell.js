@@ -113,7 +113,8 @@ export function runShellCommand({ command, cwd, timeout_ms } = {}) {
     });
   }
 
-  const resolvedCwd = cwd ? resolvePath(cwd) : resolvePath("~");
+  const defaultWs = readWorkspaceStateSync()?.activeWorkspace || "~";
+  const resolvedCwd = cwd ? resolvePath(cwd) : resolvePath(defaultWs);
   assertPathAllowed(resolvedCwd);
   const effectiveTimeout = Math.max(
     1000,
@@ -225,11 +226,19 @@ export function getDefaultShellTimeoutMs() {
   return 120_000;
 }
 
+export function getDefaultShellSoftTimeoutMs() {
+  const raw = Number(process.env.MAC_MCP_SHELL_SOFT_TIMEOUT_MS || "");
+  if (Number.isFinite(raw) && raw >= 1000) {
+    return Math.min(60_000, Math.round(raw));
+  }
+  return 14_000;
+}
+
 export function registerShellTools(server) {
   const defaultTimeout = getDefaultShellTimeoutMs();
   server.tool(
     "run_shell",
-    "Run a local shell command (output >80 lines or 4k chars is distilled with full log saved under ~/.gemini-cooperation/logs/; inspect logs via read_file tail_lines/filter).",
+    "Run a local shell command (output >80 lines or 4k chars is distilled with full log saved under ~/.gemini-cooperation/logs/; long commands >14s auto-promote to background jobs with job_id to avoid gateway timeouts).",
     {
       command: z.string().min(1).describe("Shell command"),
       cwd: z.string().optional().describe("Working directory"),
@@ -243,6 +252,167 @@ export function registerShellTools(server) {
     },
     async ({ command, cwd, timeout_ms }) => {
       try {
+        const policy = checkShellPolicy(command);
+        if (!policy.allowed) {
+          return textResult(`Blocked by shell policy: ${policy.reason}`, true);
+        }
+
+        const softLimit = getDefaultShellSoftTimeoutMs();
+        const allowSoftPromote = process.env.MAC_MCP_DISABLE_SOFT_PROMOTE !== "1" && (timeout_ms ?? defaultTimeout) > softLimit;
+        if (allowSoftPromote) {
+          const defaultWs = readWorkspaceStateSync()?.activeWorkspace || "~";
+          const resolvedCwd = cwd ? resolvePath(cwd) : resolvePath(defaultWs);
+          assertPathAllowed(resolvedCwd);
+          const st = await fsp.stat(resolvedCwd).catch(() => null);
+          if (!st || !st.isDirectory()) {
+            return textResult(`Working directory does not exist: ${resolvedCwd}`, true);
+          }
+
+          const now = new Date();
+          const stamp = now.toISOString().replace(/[-:T.Z]/g, "").slice(0, 14);
+          const jobId = `job_${stamp}_${crypto.randomBytes(3).toString("hex")}`;
+          const jobDir = path.join(getShellJobsDir(), jobId);
+          await fsp.mkdir(jobDir, { recursive: true });
+          const logPath = path.join(jobDir, "output.log");
+          const outFd = fs.openSync(logPath, "w");
+          const shellExec = buildShellExec(command);
+          const child = spawn(shellExec.file, shellExec.args, {
+            cwd: resolvedCwd,
+            stdio: ["ignore", outFd, outFd],
+            detached: true,
+            env: shellExec.env,
+          });
+          fs.closeSync(outFd);
+          activeShellChildren.add(child);
+
+          const meta = {
+            job_id: jobId,
+            label: command.slice(0, 48),
+            command,
+            cwd: resolvedCwd,
+            pid: child.pid,
+            status: "running",
+            exit_code: null,
+            signal: null,
+            started_at: now.toISOString(),
+            finished_at: null,
+            log_path: logPath,
+          };
+
+          const hardTimeoutMs = Math.max(softLimit + 1000, timeout_ms ?? defaultTimeout);
+          let promoted = false;
+          let metaWritePromise = Promise.resolve();
+          // Attach error/close handlers synchronously before any await so fast commands never miss 'close'
+          const donePromise = new Promise((resolve) => {
+            let settled = false;
+            const finishOnce = (result) => {
+              if (settled) return;
+              settled = true;
+              resolve(result);
+            };
+            let killEscalateTimer = null;
+            const hardTimer = setTimeout(() => {
+              try {
+                if (child.pid) process.kill(-child.pid, "SIGTERM");
+              } catch {
+                try { child.kill("SIGTERM"); } catch {}
+              }
+              killEscalateTimer = setTimeout(() => {
+                try {
+                  if (child.pid) process.kill(-child.pid, "SIGKILL");
+                } catch {
+                  try { child.kill("SIGKILL"); } catch {}
+                }
+              }, 3000);
+              killEscalateTimer.unref?.();
+            }, hardTimeoutMs);
+            hardTimer.unref?.();
+
+            child.on("error", async (err) => {
+              clearTimeout(hardTimer);
+              if (killEscalateTimer) clearTimeout(killEscalateTimer);
+              activeShellChildren.delete(child);
+              await metaWritePromise.catch(() => {});
+              if (promoted) {
+                try {
+                  const cur = await readJobMeta(jobDir).catch(() => meta);
+                  cur.status = "failed";
+                  cur.finished_at = new Date().toISOString();
+                  await writeJobMeta(jobDir, cur);
+                } catch {}
+              }
+              finishOnce({ finished: true, code: -1, signal: null, spawnError: err?.message || String(err) });
+            });
+
+            child.on("close", async (code, signal) => {
+              clearTimeout(hardTimer);
+              if (killEscalateTimer) clearTimeout(killEscalateTimer);
+              activeShellChildren.delete(child);
+              await metaWritePromise.catch(() => {});
+              if (promoted) {
+                try {
+                  const cur = await readJobMeta(jobDir).catch(() => meta);
+                  if (cur.status !== "stopped") {
+                    cur.exit_code = code;
+                    cur.signal = signal || null;
+                    cur.finished_at = new Date().toISOString();
+                    cur.status = code === 0 ? "completed" : "failed";
+                    await writeJobMeta(jobDir, cur);
+                  }
+                } catch {}
+              }
+              finishOnce({ finished: true, code, signal });
+            });
+          });
+          child.unref();
+
+          metaWritePromise = writeJobMeta(jobDir, meta).catch(() => {});
+          await metaWritePromise;
+
+          let softTimer = null;
+          const race = await Promise.race([
+            donePromise,
+            new Promise((resolve) => {
+              softTimer = setTimeout(() => resolve({ finished: false }), softLimit);
+              softTimer.unref?.();
+            }),
+          ]);
+          if (softTimer) clearTimeout(softTimer);
+
+          const rawLog = await fsp.readFile(logPath, "utf8").catch(() => "");
+          if (!race.finished) {
+            promoted = true;
+            const tail = rawLog.length > 2000 ? rawLog.slice(-2000) : rawLog;
+            return textResult(
+              JSON.stringify({
+                ok: true,
+                status: "running_in_background",
+                promoted_after_ms: softLimit,
+                job_id: jobId,
+                pid: child.pid,
+                cwd: resolvedCwd,
+                next_offset: rawLog.length,
+                partial_tail: tail,
+                hint: `Command still running after ${Math.round(softLimit / 1000)}s; auto-promoted to background job "${jobId}" to avoid gateway timeout. Poll via invoke_tool("read_shell_job", { job_id: "${jobId}", offset: ${rawLog.length} }) or stop_shell_job.`,
+              }),
+            );
+          }
+
+          // Synchronous completion: clean up temp job dir so it never pollutes shell-jobs/ or hijacks 'latest'
+          await fsp.rm(jobDir, { recursive: true, force: true }).catch(() => {});
+          if (race.spawnError) {
+            return textResult(`Error spawning shell command: ${race.spawnError}`, true);
+          }
+          const ok = race.code === 0;
+          const sections = [`Exit code: ${race.code ?? -1}`, `CWD: ${resolvedCwd}`];
+          if (rawLog.trim()) sections.push(`--- OUTPUT ---\n${rawLog.trimEnd()}`);
+          else sections.push("(no output)");
+          return textResult(
+            distillAndPersistLog(sections.join("\n\n"), { label: "run-shell", compactSuccess: ok }).text,
+            !ok,
+          );
+        }
+
         const res = await runShellCommand({ command, cwd, timeout_ms });
         if (res.blocked) {
           return textResult(res.error, true);
@@ -252,7 +422,7 @@ export function registerShellTools(server) {
           if (res.stdout?.trim()) sections.push(`--- STDOUT ---\n${res.stdout.trimEnd()}`);
           if (res.stderr?.trim()) sections.push(`--- STDERR ---\n${res.stderr.trimEnd()}`);
           if (!res.stdout?.trim() && !res.stderr?.trim()) sections.push("(no output)");
-          return textResult(distillAndPersistLog(sections.join("\n\n"), { label: "run-shell" }).text);
+          return textResult(distillAndPersistLog(sections.join("\n\n"), { label: "run-shell", compactSuccess: true }).text);
         }
         const sections = [
           `Exit code: ${res.exitCode}${res.killed ? " (timed out)" : ""}`,
@@ -330,10 +500,22 @@ export function registerShellTools(server) {
           finished_at: null,
           log_path: logPath,
         };
-        await writeJobMeta(jobDir, meta);
-
+        let bgMetaWrite = Promise.resolve();
+        // Attach error/close handlers synchronously before awaiting writeJobMeta
+        child.on("error", async (err) => {
+          activeShellChildren.delete(child);
+          await bgMetaWrite.catch(() => {});
+          try {
+            const cur = await readJobMeta(jobDir).catch(() => meta);
+            cur.status = "failed";
+            cur.error = err?.message || String(err);
+            cur.finished_at = new Date().toISOString();
+            await writeJobMeta(jobDir, cur);
+          } catch {}
+        });
         child.on("close", async (code, signal) => {
           activeShellChildren.delete(child);
+          await bgMetaWrite.catch(() => {});
           try {
             const cur = await readJobMeta(jobDir).catch(() => meta);
             if (cur.status === "stopped") return;
@@ -347,6 +529,8 @@ export function registerShellTools(server) {
           }
         });
         child.unref();
+        bgMetaWrite = writeJobMeta(jobDir, meta).catch(() => {});
+        await bgMetaWrite;
 
         // Brief settle so immediate startup errors or port banners are visible right away
         await new Promise((r) => setTimeout(r, 250));
@@ -383,6 +567,7 @@ export function registerShellTools(server) {
       job_id: z.string().optional().default("latest").describe("Job ID from run_background_shell, or 'latest'"),
       tail_lines: z.number().int().min(10).max(500).optional().default(120).describe("Max tail lines to return"),
       tail_chars: z.number().int().min(500).max(40_000).optional().default(12_000).describe("Max characters to return"),
+      offset: z.number().int().min(0).optional().describe("Incremental char offset from previous read_shell_job.next_offset"),
     },
     {
       readOnlyHint: true,
@@ -390,7 +575,7 @@ export function registerShellTools(server) {
       idempotentHint: true,
       openWorldHint: false,
     },
-    async ({ job_id, tail_lines, tail_chars }) => {
+    async ({ job_id, tail_lines, tail_chars, offset }) => {
       try {
         const jobDir = await resolveJobDir(job_id);
         if (!jobDir) {
@@ -403,8 +588,10 @@ export function registerShellTools(server) {
           await writeJobMeta(jobDir, meta);
         }
         const rawLog = await fsp.readFile(path.join(jobDir, "output.log"), "utf8").catch(() => "");
-        const lines = rawLog.split("\n");
-        const distilled = distillAndPersistLog(rawLog, { label: "read-shell-job" });
+        const nextOffset = rawLog.length;
+        const sliceSource = typeof offset === "number" && offset > 0 ? rawLog.slice(Math.min(offset, rawLog.length)) : rawLog;
+        const lines = sliceSource.split("\n");
+        const distilled = distillAndPersistLog(sliceSource, { label: "read-shell-job", compactSuccess: meta.exit_code === 0 });
         let outputTail;
         if (distilled.distilled) {
           outputTail = distilled.text;
@@ -417,25 +604,23 @@ export function registerShellTools(server) {
         const elapsedSeconds = Number(((endMs - startMs) / 1000).toFixed(1));
 
         return textResult(
-          JSON.stringify(
-            {
-              ok: true,
-              job_id: meta.job_id,
-              label: meta.label,
-              command: meta.command,
-              cwd: meta.cwd,
-              pid: meta.pid,
-              status: meta.status,
-              exit_code: meta.exit_code,
-              elapsed_seconds: elapsedSeconds,
-              total_lines: distilled.totalLines,
-              distilled: distilled.distilled,
-              full_log_path: distilled.logPath,
-              output_tail: outputTail,
-            },
-            null,
-            2,
-          ),
+          JSON.stringify({
+            ok: true,
+            job_id: meta.job_id,
+            label: meta.label,
+            command: meta.command,
+            cwd: meta.cwd,
+            pid: meta.pid,
+            status: meta.status,
+            exit_code: meta.exit_code,
+            elapsed_seconds: elapsedSeconds,
+            total_lines: distilled.totalLines,
+            next_offset: nextOffset,
+            incremental: typeof offset === "number" && offset > 0,
+            distilled: distilled.distilled,
+            full_log_path: distilled.logPath,
+            output_tail: outputTail,
+          }),
         );
       } catch (err) {
         return textResult(`Error reading background shell job: ${err.message}`, true);

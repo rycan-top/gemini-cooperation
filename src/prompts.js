@@ -18,13 +18,13 @@ export function registerPrompts(server) {
             text: [
               `Follow the Gemini -> Antigravity collaboration workflow:`,
               workspace_dir
-                ? `1. Call set_active_workspace("${workspace_dir}") and read_handoff().`
-                : `1. Call get_active_workspace() and read_handoff().`,
-              `2. Research the codebase using project_tree / file_outline / search_files / read_file and write a concrete PLAN.md.`,
-              `3. BEFORE invoking Antigravity Desktop or CLI, STOP and explicitly ask the user for approval (show workspace, execution target: Antigravity Desktop preferred or agy CLI fallback, and concise task summary). Only after the user explicitly agrees, call start_desktop_task(..., user_confirmed=true) first — or start_antigravity_task(..., user_confirmed=true) only if Desktop is unavailable.`,
-              `4. Poll get_desktop_task_status (or get_antigravity_task_status if CLI fallback was used) until finished. If quota_exhausted=true, seamlessly continue executing directly with Mac Mcp Server tools.`,
-              `5. Run get_git_review_summary to audit changes (for a CLI worktree task pass worktree_path from get_antigravity_task_status); if issues exist, ask the user for confirmation before resuming with the returned conversation_id via start_desktop_task(..., user_confirmed=true) (or start_antigravity_task). For a worktree task, only after the user explicitly approves the reviewed diff, call manage_antigravity_worktree(task_id, action='merge_and_cleanup', confirmed=true); never merge or clean up automatically.`,
-              `6. Update HANDOFF.md via write_handoff with final status and verification results.`,
+                ? `1. Call do_all_process({ steps: [{ id: "ws", tool: "set_active_workspace", args: { workspace_dir: "${workspace_dir}" } }, { id: "boot", tool: "project_bootstrap", args: {} }] }).`
+                : `1. Call project_bootstrap() once to orient on workspace, git status, HANDOFF.md, PLAN.md, and scripts.`,
+              `2. Research the codebase in ONE batch using batch_read_files / search_files / file_outline (or chain them inside do_all_process) and write a concrete PLAN.md.`,
+              `3. BEFORE invoking Antigravity Desktop or CLI, STOP and explicitly ask the user for approval (show workspace, execution target: Antigravity Desktop preferred or agy CLI fallback, and concise task summary). Only after the user explicitly agrees, call invoke_tool("start_desktop_task", { ..., user_confirmed: true }) first — or invoke_tool("start_antigravity_task", { ..., user_confirmed: true }) only if Desktop is unavailable.`,
+              `4. Poll invoke_tool("get_desktop_task_status") (or get_antigravity_task_status if CLI fallback was used) until finished. If quota_exhausted=true, seamlessly continue executing directly with Mac Mcp Server tools.`,
+              `5. Run get_git_review_summary to audit changes (for a CLI worktree task pass worktree_path); if issues exist, ask the user for confirmation before resuming with the returned conversation_id. For a worktree task, only after the user explicitly approves the reviewed diff, call invoke_tool("manage_antigravity_worktree", { task_id, action: "merge_and_cleanup", confirmed: true }); never merge or clean up automatically.`,
+              `6. Update HANDOFF.md via invoke_tool("write_handoff", ...) or as the final step of do_all_process.`,
               ``,
               `Requirement: ${requirement}`,
             ].join("\n"),
@@ -48,8 +48,8 @@ export function registerPrompts(server) {
             type: "text",
             text: [
               workspace_dir
-                ? `Set active workspace to "${workspace_dir}" and call read_handoff(include_plan=true) + get_git_review_summary(include_diff=false).`
-                : `Call get_active_workspace(), read_handoff(include_plan=true), and get_git_review_summary(include_diff=false).`,
+                ? `Call do_all_process({ steps: [{ tool: "set_active_workspace", args: { workspace_dir: "${workspace_dir}" } }, { tool: "project_bootstrap", args: { include_plan: true } }] }).`
+                : `Call project_bootstrap(include_plan=true) once to get workspace, git status, HANDOFF.md, and PLAN.md in a single round-trip.`,
               `Summarize the exact current state and immediately continue executing the next unfinished steps from HANDOFF.md.`,
             ].join("\n"),
           },

@@ -15,6 +15,12 @@ function sanitizeServerName(name) {
   return String(name || "").trim().slice(0, 80);
 }
 
+function clampInt(val, min, max, fallback) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
 /**
  * Read current local pause/emergency-stop control state and custom MCP server name.
  */
@@ -31,6 +37,9 @@ export function getControlState(overridePath) {
       effectiveServerName: savedName || envName || "mac-mcp-server",
       replyNotifyEnabled: raw?.replyNotifyEnabled !== undefined ? Boolean(raw.replyNotifyEnabled) : true,
       replyNotifySkipFrontmost: raw?.replyNotifySkipFrontmost !== undefined ? Boolean(raw.replyNotifySkipFrontmost) : true,
+      longSessionRemindEnabled: raw?.longSessionRemindEnabled !== undefined ? Boolean(raw.longSessionRemindEnabled) : true,
+      longSessionTurnThreshold: clampInt(raw?.longSessionTurnThreshold, 5, 200, 20),
+      longSessionCharThreshold: clampInt(raw?.longSessionCharThreshold, 20_000, 500_000, 70_000),
       updatedAt: typeof raw?.updatedAt === "string" ? raw.updatedAt : null,
       statePath: filePath,
     };
@@ -42,6 +51,9 @@ export function getControlState(overridePath) {
       effectiveServerName: envName || "mac-mcp-server",
       replyNotifyEnabled: true,
       replyNotifySkipFrontmost: true,
+      longSessionRemindEnabled: true,
+      longSessionTurnThreshold: 20,
+      longSessionCharThreshold: 70_000,
       updatedAt: null,
       statePath: filePath,
     };
@@ -72,6 +84,9 @@ export function setControlPaused(paused, reason = "", overridePath) {
     serverName: prev.serverName || "",
     replyNotifyEnabled: prev.replyNotifyEnabled,
     replyNotifySkipFrontmost: prev.replyNotifySkipFrontmost,
+    longSessionRemindEnabled: prev.longSessionRemindEnabled,
+    longSessionTurnThreshold: prev.longSessionTurnThreshold,
+    longSessionCharThreshold: prev.longSessionCharThreshold,
     updatedAt: new Date().toISOString(),
   };
   writeControlStateAtomic(filePath, next);
@@ -90,6 +105,9 @@ export function setControlServerName(serverName = "", overridePath) {
     serverName: sanitizeServerName(serverName),
     replyNotifyEnabled: prev.replyNotifyEnabled,
     replyNotifySkipFrontmost: prev.replyNotifySkipFrontmost,
+    longSessionRemindEnabled: prev.longSessionRemindEnabled,
+    longSessionTurnThreshold: prev.longSessionTurnThreshold,
+    longSessionCharThreshold: prev.longSessionCharThreshold,
     updatedAt: new Date().toISOString(),
   };
   writeControlStateAtomic(filePath, next);
@@ -99,7 +117,13 @@ export function setControlServerName(serverName = "", overridePath) {
 /**
  * Persist reply-completion desktop notification settings atomically.
  */
-export function setControlReplyNotify({ enabled, skipFrontmost } = {}, overridePath) {
+export function setControlReplyNotify({
+  enabled,
+  skipFrontmost,
+  longSessionRemindEnabled,
+  longSessionTurnThreshold,
+  longSessionCharThreshold,
+} = {}, overridePath) {
   const prev = getControlState(overridePath);
   const filePath = prev.statePath;
   const next = {
@@ -108,6 +132,16 @@ export function setControlReplyNotify({ enabled, skipFrontmost } = {}, overrideP
     serverName: prev.serverName || "",
     replyNotifyEnabled: enabled !== undefined ? Boolean(enabled) : prev.replyNotifyEnabled,
     replyNotifySkipFrontmost: skipFrontmost !== undefined ? Boolean(skipFrontmost) : prev.replyNotifySkipFrontmost,
+    longSessionRemindEnabled:
+      longSessionRemindEnabled !== undefined ? Boolean(longSessionRemindEnabled) : prev.longSessionRemindEnabled,
+    longSessionTurnThreshold:
+      longSessionTurnThreshold !== undefined
+        ? clampInt(longSessionTurnThreshold, 5, 200, prev.longSessionTurnThreshold)
+        : prev.longSessionTurnThreshold,
+    longSessionCharThreshold:
+      longSessionCharThreshold !== undefined
+        ? clampInt(longSessionCharThreshold, 20_000, 500_000, prev.longSessionCharThreshold)
+        : prev.longSessionCharThreshold,
     updatedAt: new Date().toISOString(),
   };
   writeControlStateAtomic(filePath, next);

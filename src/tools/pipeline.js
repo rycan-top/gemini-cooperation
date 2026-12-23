@@ -2,9 +2,23 @@ import { z } from "zod";
 import { textResult } from "../utils.js";
 
 const MAX_PIPELINE_STEPS = 15;
-const DEFAULT_MAX_OUTPUT_CHARS = 4000;
-const DEFAULT_MAX_TOTAL_CHARS = 12000;
+const DEFAULT_MAX_OUTPUT_CHARS = 4_000;
+const DEFAULT_MAX_TOTAL_CHARS = 14_000;
 const SUMMARY_OUTPUT_CHARS = 240;
+
+const FORBIDDEN_PATH_KEYS = new Set(["__proto__", "prototype", "constructor"]);
+const STEP_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const STEP_REF_RE = /\{\{\s*steps\.([A-Za-z0-9_-]+)(?:\.(text|json(?:\.[A-Za-z0-9_.-]+)?))?\s*\}\}/g;
+const RAW_CONTENT_TOOLS = new Set([
+  "read_file",
+  "batch_read_files",
+  "search_files",
+  "find_symbol_refs",
+  "file_outline",
+  "project_tree",
+  "get_repo_map",
+  "read_handoff",
+]);
 
 function extractResultText(result) {
   if (!result || !Array.isArray(result.content)) return "";
@@ -17,31 +31,139 @@ function extractResultText(result) {
     .join("\n");
 }
 
+function tryParseJson(text) {
+  const trimmed = String(text || "").trim();
+  if (!trimmed || (!trimmed.startsWith("{") && !trimmed.startsWith("["))) return { ok: false, value: null };
+  try {
+    return { ok: true, value: JSON.parse(trimmed) };
+  } catch {
+    return { ok: false, value: null };
+  }
+}
+
+function resolveDotPath(obj, dotPath) {
+  if (!dotPath) return { found: true, value: obj };
+  const parts = String(dotPath).split(".").filter(Boolean);
+  let cur = obj;
+  for (const seg of parts) {
+    if (FORBIDDEN_PATH_KEYS.has(seg)) return { found: false, value: undefined };
+    if (cur === null || cur === undefined || typeof cur !== "object") return { found: false, value: undefined };
+    if (!Object.prototype.hasOwnProperty.call(cur, seg)) return { found: false, value: undefined };
+    cur = cur[seg];
+  }
+  return { found: true, value: cur };
+}
+
+function resolveStepExpr(refKey, fieldSpec, stepMap) {
+  const record = stepMap.get(String(refKey));
+  if (!record) return { found: false, value: undefined };
+  if (!fieldSpec || fieldSpec === "text") {
+    return { found: true, value: record.rawText };
+  }
+  if (fieldSpec === "json") {
+    return record.hasJson ? { found: true, value: record.json } : { found: false, value: undefined };
+  }
+  if (fieldSpec.startsWith("json.")) {
+    if (!record.hasJson) return { found: false, value: undefined };
+    return resolveDotPath(record.json, fieldSpec.slice(5));
+  }
+  return { found: false, value: undefined };
+}
+
 /**
- * Register the `run_pipeline` batch-execution tool.
- * Every step delegates to the already-wrapped tool handler from server.js,
- * so guardrails, emergency pause, PIN approval, write footers, and audit
- * logging are enforced per step with zero bypass.
+ * Recursively interpolate `{{steps.<idOrIdx>[.text|.json[.path]]}}` in args.
+ * Exact full-string matches preserve native JS types (objects/arrays/numbers);
+ * embedded matches stringify non-strings. Collects unresolved refs for fail-fast.
+ */
+export function interpolateStepArgs(value, stepMap, unresolved = []) {
+  if (typeof value === "string") {
+    const exactMatch = value.match(/^\{\{\s*steps\.([A-Za-z0-9_-]+)(?:\.(text|json(?:\.[A-Za-z0-9_.-]+)?))?\s*\}\}$/);
+    if (exactMatch) {
+      const resolved = resolveStepExpr(exactMatch[1], exactMatch[2], stepMap);
+      if (!resolved.found) {
+        unresolved.push(value);
+        return value;
+      }
+      return resolved.value;
+    }
+    return value.replace(STEP_REF_RE, (full, refKey, fieldSpec) => {
+      const resolved = resolveStepExpr(refKey, fieldSpec, stepMap);
+      if (!resolved.found) {
+        unresolved.push(full);
+        return full;
+      }
+      return typeof resolved.value === "string" ? resolved.value : JSON.stringify(resolved.value);
+    });
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => interpolateStepArgs(item, stepMap, unresolved));
+  }
+  if (value && typeof value === "object") {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (FORBIDDEN_PATH_KEYS.has(k)) continue;
+      out[k] = interpolateStepArgs(v, stepMap, unresolved);
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * Max-min water-filling char budget allocator:
+ * Short outputs take only what they need and donate surplus to longer outputs.
+ */
+export function allocateWaterFillBudgets(lengths, totalBudget, perItemCap = Infinity) {
+  const n = lengths.length;
+  if (n === 0) return [];
+  const capped = lengths.map((len) => Math.max(0, Math.min(len, perItemCap)));
+  const totalDemand = capped.reduce((a, b) => a + b, 0);
+  if (totalDemand <= totalBudget) return capped;
+
+  const order = capped.map((demand, idx) => ({ idx, demand })).sort((a, b) => a.demand - b.demand);
+  const alloc = new Array(n).fill(0);
+  let remaining = Math.max(0, totalBudget);
+  for (let i = 0; i < n; i += 1) {
+    const leftCount = n - i;
+    const fairShare = Math.floor(remaining / leftCount);
+    const give = Math.min(order[i].demand, fairShare);
+    alloc[order[i].idx] = give;
+    remaining -= give;
+  }
+  return alloc;
+}
+
+/**
+ * Register the `do_all_process` declarative batch-execution Harness tool
+ * (evolved from `run_pipeline`). Every step delegates to the already-wrapped
+ * tool handler from server.js, enforcing guardrails, emergency pause, PIN
+ * approval, write footers, and audit logging per step with zero bypass.
  */
 export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTool }) {
   server.tool(
-    "run_pipeline",
-    "Run up to 15 MCP tools sequentially in ONE round-trip (full guardrails/pause/PIN/audit per step). Use step.return_output='on_error' or 'summary' on intermediate steps to save tokens.",
+    "do_all_process",
+    "Harness batch runner: execute 1-15 MCP tools sequentially in ONE round-trip (supports cross-group calls, step ids, {{steps.<idOrIdx>.text|json.field}} interpolation, water-filling budget, and per-step guardrails/pause/PIN/audit). Use for search->read->edit->diagnose->verify chains to avoid tool-call limits and save tokens.",
     {
       steps: z
         .array(
           z.object({
+            id: z.string().optional().describe("Optional step alias (e.g. 'search', 'edit') for {{steps.<id>...}}"),
             tool: z.string().min(1).describe("Tool name"),
             args: z
               .record(z.string(), z.any())
               .optional()
               .default({})
-              .describe("Tool args"),
+              .describe("Tool args (supports {{steps.<idOrIdx>.text|json.a.b}})"),
             return_output: z
               .enum(["always", "on_error", "summary"])
               .optional()
               .default("always")
               .describe("always | on_error (omit ok output) | summary (240c)"),
+            continue_on_error: z
+              .boolean()
+              .optional()
+              .default(false)
+              .describe("Continue pipeline even if this step fails"),
           }),
         )
         .min(1)
@@ -51,12 +173,12 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
         .boolean()
         .optional()
         .default(true)
-        .describe("Stop on first failure (default true)"),
+        .describe("Stop on first failure unless step.continue_on_error=true (default true)"),
       max_output_chars_per_step: z
         .number()
         .int()
         .min(200)
-        .max(20000)
+        .max(20_000)
         .optional()
         .default(DEFAULT_MAX_OUTPUT_CHARS)
         .describe("Per-step char cap (default 4000)"),
@@ -64,15 +186,15 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
         .number()
         .int()
         .min(1000)
-        .max(32000)
+        .max(36_000)
         .optional()
         .default(DEFAULT_MAX_TOTAL_CHARS)
-        .describe("Cumulative char cap across all steps (default 12000)"),
+        .describe("Cumulative char cap across all steps (default 14000)"),
       allow_cross_group: z
         .boolean()
         .optional()
-        .default(false)
-        .describe("Allow calling registered tools outside current group"),
+        .default(true)
+        .describe("Allow calling any registered internal tool (default true)"),
     },
     {
       // Read/write enforcement happens inside each step's own wrapped handler:
@@ -89,35 +211,58 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
         stop_on_error = true,
         max_output_chars_per_step = DEFAULT_MAX_OUTPUT_CHARS,
         max_total_chars = DEFAULT_MAX_TOTAL_CHARS,
-        allow_cross_group = false,
+        allow_cross_group = true,
       },
       extra,
     ) => {
       const startedAt = Date.now();
-      const results = [];
+      const seenIds = new Set();
+      for (let i = 0; i < steps.length; i += 1) {
+        const rawId = steps[i].id;
+        if (rawId === undefined || rawId === "") continue;
+        const cleanId = String(rawId).trim();
+        if (!STEP_ID_RE.test(cleanId) || /^\d+$/.test(cleanId) || FORBIDDEN_PATH_KEYS.has(cleanId) || seenIds.has(cleanId)) {
+          return textResult(
+            JSON.stringify({
+              ok: false,
+              error: `Invalid or duplicate step id "${rawId}" at step ${i + 1} (must match [A-Za-z0-9_-]{1,64}, non-numeric, unique).`,
+            }),
+            true,
+          );
+        }
+        seenIds.add(cleanId);
+      }
+
+      const stepMap = new Map();
+      const rawResults = [];
       let failedSteps = 0;
       let stoppedEarly = false;
-      let remainingBudget = max_total_chars;
+      let pausedForHandoff = false;
 
       for (let i = 0; i < steps.length; i += 1) {
+        if (extra?.signal?.aborted) {
+          stoppedEarly = true;
+          break;
+        }
         const stepNum = i + 1;
         const step = steps[i];
+        const stepId = step.id ? String(step.id).trim() : undefined;
         const toolName = String(step.tool || "").trim();
-        const stepArgs = step.args && typeof step.args === "object" ? step.args : {};
         const returnMode = step.return_output || "always";
         const stepStart = Date.now();
 
-        if (toolName === "run_pipeline" || toolName === "invoke_tool") {
+        if (toolName === "do_all_process" || toolName === "run_pipeline" || toolName === "invoke_tool") {
           failedSteps += 1;
-          results.push({
+          rawResults.push({
             step: stepNum,
+            ...(stepId ? { id: stepId } : {}),
             tool: toolName,
             ok: false,
             duration_ms: Date.now() - stepStart,
-            output: `Recursive ${toolName} calls are not allowed.`,
-            truncated: false,
+            rawOut: `Recursive ${toolName} calls are not allowed.`,
+            returnMode: "always",
           });
-          if (stop_on_error) {
+          if (stop_on_error && !step.continue_on_error) {
             stoppedEarly = i < steps.length - 1;
             break;
           }
@@ -129,15 +274,40 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
           : isToolEnabled(toolName);
         if (!allowed) {
           failedSteps += 1;
-          results.push({
+          rawResults.push({
             step: stepNum,
+            ...(stepId ? { id: stepId } : {}),
             tool: toolName,
             ok: false,
             duration_ms: Date.now() - stepStart,
-            output: `Tool "${toolName}" is not enabled in the current tool group (or does not exist). Pass allow_cross_group=true, use invoke_tool, or call switch_tool_profile.`,
-            truncated: false,
+            rawOut: `Tool "${toolName}" is not registered or not enabled. Call find_tools(query) to inspect valid names.`,
+            returnMode: "always",
           });
-          if (stop_on_error) {
+          if (stop_on_error && !step.continue_on_error) {
+            stoppedEarly = i < steps.length - 1;
+            break;
+          }
+          continue;
+        }
+
+        const unresolved = [];
+        const resolvedArgs = interpolateStepArgs(
+          step.args && typeof step.args === "object" ? step.args : {},
+          stepMap,
+          unresolved,
+        );
+        if (unresolved.length > 0) {
+          failedSteps += 1;
+          rawResults.push({
+            step: stepNum,
+            ...(stepId ? { id: stepId } : {}),
+            tool: toolName,
+            ok: false,
+            duration_ms: Date.now() - stepStart,
+            rawOut: `Unresolved step interpolation reference(s): ${unresolved.slice(0, 5).join(", ")}`,
+            returnMode: "always",
+          });
+          if (stop_on_error && !step.continue_on_error) {
             stoppedEarly = i < steps.length - 1;
             break;
           }
@@ -145,58 +315,115 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
         }
 
         try {
-          const res = await invokeTool(toolName, stepArgs, extra);
+          const innerExtra = extra && typeof extra === "object" ? { ...extra, __inPipeline: true } : { __inPipeline: true };
+          const res = await invokeTool(toolName, resolvedArgs, innerExtra);
           const rawOut = extractResultText(res);
-          const ok = !res?.isError;
-          if (!ok) failedSteps += 1;
+          const parsed = tryParseJson(rawOut);
 
-          let output;
-          let truncated = false;
-          if (ok && returnMode === "on_error") {
-            output = `(ok; omitted ${rawOut.length} chars)`;
-          } else {
-            const modeCap = ok && returnMode === "summary" ? Math.min(SUMMARY_OUTPUT_CHARS, max_output_chars_per_step) : max_output_chars_per_step;
-            const effectiveCap = Math.max(200, Math.min(modeCap, remainingBudget));
-            if (remainingBudget <= 0) {
-              truncated = rawOut.length > 0;
-              output = `[pipeline total budget ${max_total_chars} chars reached; omitted ${rawOut.length} chars]`;
-            } else if (rawOut.length > effectiveCap) {
-              truncated = true;
-              output = `${rawOut.slice(0, effectiveCap)}\n... [truncated ${rawOut.length - effectiveCap} chars]`;
-            } else {
-              output = rawOut;
+          let ok = !res?.isError;
+          let handoffRequired = false;
+          if (parsed.ok && parsed.value && typeof parsed.value === "object" && !Array.isArray(parsed.value)) {
+            if (parsed.value.handoff_required === true || parsed.value.handoffRequired === true) {
+              handoffRequired = true;
             }
-            remainingBudget = Math.max(0, remainingBudget - output.length);
+            if (!RAW_CONTENT_TOOLS.has(toolName)) {
+              if (parsed.value.ok === false || parsed.value.allPassed === false) {
+                ok = false;
+              }
+            }
           }
 
-          results.push({
+          if (!ok) failedSteps += 1;
+
+          const record = { rawText: rawOut, hasJson: parsed.ok, json: parsed.value };
+          stepMap.set(String(i), record);
+          if (stepId) stepMap.set(stepId, record);
+
+          rawResults.push({
             step: stepNum,
+            ...(stepId ? { id: stepId } : {}),
             tool: toolName,
             ok,
             duration_ms: Date.now() - stepStart,
-            output,
-            truncated,
+            rawOut,
+            returnMode: ok ? returnMode : "always",
+            handoffRequired,
           });
-          if (!ok && stop_on_error) {
+
+          if (handoffRequired) {
+            pausedForHandoff = true;
+            stoppedEarly = i < steps.length - 1;
+            break;
+          }
+          if (!ok && stop_on_error && !step.continue_on_error) {
             stoppedEarly = i < steps.length - 1;
             break;
           }
         } catch (err) {
           failedSteps += 1;
-          results.push({
+          const msg = err?.message || String(err);
+          const record = { rawText: msg, hasJson: false, json: null };
+          stepMap.set(String(i), record);
+          if (stepId) stepMap.set(stepId, record);
+          rawResults.push({
             step: stepNum,
+            ...(stepId ? { id: stepId } : {}),
             tool: toolName,
             ok: false,
             duration_ms: Date.now() - stepStart,
-            output: err?.message || String(err),
-            truncated: false,
+            rawOut: msg,
+            returnMode: "always",
           });
-          if (stop_on_error) {
+          if (stop_on_error && !step.continue_on_error) {
             stoppedEarly = i < steps.length - 1;
             break;
           }
         }
       }
+
+      // Max-min water-filling char budget across steps that emit output
+      const fullStepIndices = [];
+      const fullStepLengths = [];
+      for (let i = 0; i < rawResults.length; i += 1) {
+        const r = rawResults[i];
+        if (r.returnMode === "on_error") continue;
+        const desiredLen = r.returnMode === "summary"
+          ? Math.min(r.rawOut.length, SUMMARY_OUTPUT_CHARS)
+          : r.rawOut.length;
+        fullStepIndices.push(i);
+        fullStepLengths.push(desiredLen);
+      }
+      const allocated = allocateWaterFillBudgets(fullStepLengths, max_total_chars, max_output_chars_per_step);
+      const budgetByIdx = new Map();
+      for (let k = 0; k < fullStepIndices.length; k += 1) {
+        budgetByIdx.set(fullStepIndices[k], allocated[k]);
+      }
+
+      const results = rawResults.map((r, idx) => {
+        let output;
+        let truncated = false;
+        if (r.returnMode === "on_error") {
+          output = `(ok; omitted ${r.rawOut.length} chars)`;
+        } else {
+          const cap = Math.max(120, budgetByIdx.get(idx) ?? max_output_chars_per_step);
+          if (r.rawOut.length > cap) {
+            truncated = true;
+            output = `${r.rawOut.slice(0, cap)}\n... [truncated ${r.rawOut.length - cap} chars]`;
+          } else {
+            output = r.rawOut;
+          }
+        }
+        return {
+          step: r.step,
+          ...(r.id ? { id: r.id } : {}),
+          tool: r.tool,
+          ok: r.ok,
+          duration_ms: r.duration_ms,
+          output,
+          truncated,
+          ...(r.handoffRequired ? { handoff_required: true } : {}),
+        };
+      });
 
       const payload = {
         ok: failedSteps === 0,
@@ -204,6 +431,7 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
         executed_steps: results.length,
         failed_steps: failedSteps,
         stopped_early: stoppedEarly,
+        ...(pausedForHandoff ? { paused_for_handoff: true, handoff_required: true } : {}),
         duration_ms: Date.now() - startedAt,
         results,
       };

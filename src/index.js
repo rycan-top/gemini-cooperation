@@ -13,7 +13,7 @@ import { broadcastCooperationEvent, handleCooperationRequest } from "./cooperati
 import { runDoctorCheck } from "./tools/doctor.js";
 import { getControlState } from "./control.js";
 import { appendTransportTrace } from "./audit.js";
-import { restoreSavedTunnelIfNeeded } from "./tunnel.js";
+import { restoreSavedTunnelIfNeeded, startTunnelHealthWatchdog } from "./tunnel.js";
 
 function parseArgs(argv) {
   const envLocalPort = process.env.MAC_MCP_LOCAL_PORT ? Number(process.env.MAC_MCP_LOCAL_PORT) : null;
@@ -408,9 +408,13 @@ async function startHttp({ host, port, oauth, localPort = null }) {
           toolName = body.params.name;
         }
       }
-      server = createMacMcpServer(resolveHttpToolProfile({ touch: true }), {
+      const freezeRemoteTools = Boolean(oauth) && process.env.MAC_MCP_ALLOW_REMOTE_PROFILE_SWITCH !== "1";
+      server = createMacMcpServer(freezeRemoteTools ? "coding" : resolveHttpToolProfile({ touch: true }), {
+        freezeToolList: freezeRemoteTools,
         onProfileChange: (nextProfile, meta) => {
-          setActiveHttpToolProfile(nextProfile, meta);
+          if (!freezeRemoteTools) {
+            setActiveHttpToolProfile(nextProfile, meta);
+          }
         },
       });
       transport = new StreamableHTTPServerTransport({
@@ -542,6 +546,11 @@ async function startHttp({ host, port, oauth, localPort = null }) {
         alreadyServingMcpPort: true,
         onUpdate: (snap) => broadcastCooperationEvent("tunnel_updated", snap),
       }).catch(() => {});
+      startTunnelHealthWatchdog({
+        port,
+        alreadyServingMcpPort: true,
+        onUpdate: (snap) => broadcastCooperationEvent("tunnel_updated", snap),
+      });
     }
   }
 }
@@ -613,6 +622,11 @@ async function startCooperationOnly({ port }) {
       alreadyServingMcpPort: false,
       onUpdate: (snap) => broadcastCooperationEvent("tunnel_updated", snap),
     }).catch(() => {});
+    startTunnelHealthWatchdog({
+      port: mcpPort,
+      alreadyServingMcpPort: false,
+      onUpdate: (snap) => broadcastCooperationEvent("tunnel_updated", snap),
+    });
   }
 }
 

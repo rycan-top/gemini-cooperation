@@ -81,10 +81,10 @@ for (const opt of TOOL_PROFILE_OPTIONS) {
   assert.equal(catalog.total, opt.tool_count, `${opt.value} tool_count drift: catalog=${catalog.total} option=${opt.tool_count}`);
   assert.equal(catalog.profile, opt.value);
 }
-// unset env -> coding catalog (15)
+// unset env -> coding catalog (16 in non-frozen local mode; 15 in frozen OAuth mode)
 delete process.env.MAC_MCP_TOOL_PROFILE;
 assert.equal(getMcpToolCatalog().profile, "coding");
-assert.equal(getMcpToolCatalog().total, 15);
+assert.equal(getMcpToolCatalog().total, 16);
 if (prev === undefined) delete process.env.MAC_MCP_TOOL_PROFILE;
 else process.env.MAC_MCP_TOOL_PROFILE = prev;
 
@@ -124,9 +124,9 @@ assert.ok(!/<details[^>]*class="[^"]*mcp-fold[^"]*"[^>]*\bopen\b/.test(hudHtml),
     });
     const reg = server._registeredTools;
     const enabledNames = () => Object.entries(reg).filter(([, t]) => t.enabled).map(([n]) => n);
-    assert.equal(enabledNames().length, 15);
+    assert.equal(enabledNames().length, 16);
     assert.ok(enabledNames().includes("switch_tool_profile"));
-    assert.ok(enabledNames().includes("run_pipeline"));
+    assert.ok(enabledNames().includes("do_all_process"));
     assert.ok(enabledNames().includes("find_tools"));
     assert.ok(enabledNames().includes("invoke_tool"));
     assert.ok(!enabledNames().includes("take_screenshot"));
@@ -175,7 +175,7 @@ assert.ok(!/<details[^>]*class="[^"]*mcp-fold[^"]*"[^>]*\bopen\b/.test(hudHtml),
     const toAll = JSON.parse((await handler({ profile: "all" }, {})).content[0].text);
     assert.equal(toAll.changed, true);
     assert.equal(toAll.persisted, false, "escalating to all stays session-only by default");
-    assert.equal(enabledNames().length, 71);
+    assert.equal(enabledNames().length, 74);
   } finally {
     if (prevEnvFile === undefined) delete process.env.GEMINI_COOPERATION_ENV_FILE;
     else process.env.GEMINI_COOPERATION_ENV_FILE = prevEnvFile;
