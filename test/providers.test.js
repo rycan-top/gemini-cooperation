@@ -168,7 +168,7 @@ const scanApps = fs.mkdtempSync(path.join(os.tmpdir(), "gc-scan-apps-"));
 fs.mkdirSync(path.join(scanHome, ".codex"), { recursive: true });
 fs.mkdirSync(path.join(scanHome, ".cursor"), { recursive: true });
 fs.mkdirSync(path.join(scanApps, "Muse.app"), { recursive: true });
-const scanned = scanInstalledProviders({ homeOverride: scanHome, appsDirOverride: scanApps, skipEnv: true });
+const scanned = scanInstalledProviders({ homeOverride: scanHome, appsDirOverride: scanApps, skipEnv: true, platformOverride: "darwin" });
 assert.equal(scanned.find(x => x.id === "openai")?.detected, true);
 assert.equal(scanned.find(x => x.id === "cursor")?.detected, true);
 assert.equal(scanned.find(x => x.id === "muse")?.detected, true);

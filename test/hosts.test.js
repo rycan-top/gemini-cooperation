@@ -54,7 +54,9 @@ try {
   assert.equal(valid.port, 26332);
   assert.equal(
     buildSshCliCommand(valid),
-    "ssh -i '~/.ssh/id_ed25519' -p 26332 root@us-lax01.altare.global",
+    process.platform === "win32"
+      ? 'ssh -i "~/.ssh/id_ed25519" -p 26332 root@us-lax01.altare.global'
+      : "ssh -i '~/.ssh/id_ed25519' -p 26332 root@us-lax01.altare.global",
   );
 
   // 2. CRUD persistence (including inline privateKey materialized to 0600 file & cleaned on delete)

@@ -106,9 +106,13 @@ assert.equal(found.gemini.installed, true);
 assert.equal(found.claude.installed, true);
 assert.equal(found.claude.model, "GLM-5.3");
 assert.equal(found.agy.quota.plan, "AI Pro");
-assert.equal(found.codex.installed, true);
-assert.equal(found.codex.source, "nvm_fallback");
-assert.equal(found.codex.enabled, true, "Way A: inactive nvm fallback also defaults enabled");
+if (isWin) {
+  assert.equal(found.codex, undefined, "win32 does not scan nvm fallback dirs");
+} else {
+  assert.equal(found.codex.installed, true);
+  assert.equal(found.codex.source, "nvm_fallback");
+  assert.equal(found.codex.enabled, true, "Way A: inactive nvm fallback also defaults enabled");
+}
 // Uninstalled dictionary entries must NOT appear in fact-based agents list
 assert.equal(found.cline, undefined, "uninstalled cline must not appear");
 assert.equal(found.aider, undefined, "uninstalled aider must not appear");
