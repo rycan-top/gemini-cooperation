@@ -80,21 +80,22 @@ assert.equal(parseModelConfig(byId.agy, home), null);
 // 4. Fact-based detection: only installed agents returned; nvm_fallback defaults OFF
 const binDir = path.join(home, ".local", "bin");
 fs.mkdirSync(binDir, { recursive: true });
+const isWin = process.platform === "win32";
 for (const name of ["agy", "gemini", "claude"]) {
-  const f = path.join(binDir, name);
-  fs.writeFileSync(f, "#!/bin/sh\necho \"fake-agent-output PATH=$PATH\"\n");
+  const f = path.join(binDir, isWin ? `${name}.cmd` : name);
+  fs.writeFileSync(f, isWin ? "@echo fake-agent-output PATH=%PATH%\r\n" : "#!/bin/sh\necho \"fake-agent-output PATH=$PATH\"\n");
   fs.chmodSync(f, 0o755);
 }
 const nvmBinDir = path.join(home, ".nvm", "versions", "node", "v16.13.0", "bin");
 fs.mkdirSync(nvmBinDir, { recursive: true });
-const fakeCodex = path.join(nvmBinDir, "codex");
-fs.writeFileSync(fakeCodex, "#!/bin/sh\necho \"codex-out PATH=$PATH\"\n");
+const fakeCodex = path.join(nvmBinDir, isWin ? "codex.cmd" : "codex");
+fs.writeFileSync(fakeCodex, isWin ? "@echo codex-out PATH=%PATH%\r\n" : "#!/bin/sh\necho \"codex-out PATH=$PATH\"\n");
 fs.chmodSync(fakeCodex, 0o755);
 
 _setQuotaLoaderForTest(async () => ({
   gemini: { plan: "AI Pro", windows: [{ label: "5h 窗口", usedPercent: 40, resetAt: null }] },
 }));
-const isoScan = { home, platform: "darwin", envPath: "", systemDirs: [], appRoots: [path.join(home, "Applications")] };
+const isoScan = { home, platform: process.platform, envPath: "", systemDirs: [], appRoots: [path.join(home, "Applications")] };
 const agents = await detectAgents({ force: true, ...isoScan });
 const found = Object.fromEntries(agents.map((a) => [a.id, a]));
 assert.equal(found.agy.installed, true);
@@ -142,8 +143,8 @@ assert.equal(disabledNvm.ok, false);
 assert.ok(disabledNvm.error.includes("非当前 nvm"));
 
 // 7. Custom CLI registration + detection + removal
-const customBin = path.join(tmp, "my-custom-agent");
-fs.writeFileSync(customBin, "#!/bin/sh\necho \"custom:$*\"\n");
+const customBin = path.join(tmp, isWin ? "my-custom-agent.cmd" : "my-custom-agent");
+fs.writeFileSync(customBin, isWin ? "@echo custom:%*\r\n" : "#!/bin/sh\necho \"custom:$*\"\n");
 fs.chmodSync(customBin, 0o755);
 upsertCustomAgent({ id: "my-cli", label: "My CLI", binary: customBin, args_template: "-p {prompt}" });
 const withCustom = await detectAgents({ force: true, ...isoScan });

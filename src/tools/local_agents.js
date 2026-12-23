@@ -760,7 +760,12 @@ export function spawnCliJob({ preset, binary, prompt, model, cwd, timeoutMs }) {
   persistJob(job);
 
   const args = preset.buildArgs(prompt, model);
-  const child = spawn(binary, args, {
+  // Windows .cmd/.bat shims (npm-installed CLIs) cannot be spawned directly
+  // by modern Node (EINVAL); route through cmd.exe with argv preserved.
+  const isWinShim = process.platform === "win32" && /\.(cmd|bat)$/i.test(binary);
+  const spawnCmd = isWinShim ? (process.env.ComSpec || "cmd.exe") : binary;
+  const spawnArgs = isWinShim ? ["/d", "/s", "/c", binary, ...args] : args;
+  const child = spawn(spawnCmd, spawnArgs, {
     cwd,
     shell: false,
     detached: true,
@@ -776,9 +781,9 @@ export function spawnCliJob({ preset, binary, prompt, model, cwd, timeoutMs }) {
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
-    try { process.kill(-child.pid, "SIGTERM"); } catch { try { child.kill("SIGTERM"); } catch {} }
+    try { if (process.platform !== "win32") process.kill(-child.pid, "SIGTERM"); else child.kill("SIGTERM"); } catch { try { child.kill("SIGTERM"); } catch {} }
     setTimeout(() => {
-      try { process.kill(-child.pid, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch {} }
+      try { if (process.platform !== "win32") process.kill(-child.pid, "SIGKILL"); else child.kill("SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch {} }
     }, 3000).unref?.();
   }, timeoutMs);
   timer.unref?.();
