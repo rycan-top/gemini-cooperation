@@ -319,6 +319,8 @@ final class MenubarStatusPopoverViewController: NSViewController {
     private let onOpenSettings: () -> Void
 
     private let rootStack = NSStackView()
+    private let alertStack = NSStackView()
+    private var alertCardView: SolidCardView?
     private let quotaStack = NSStackView()
     private let machineStack = NSStackView()
     private let updatedLabel = NSTextField(labelWithString: "")
@@ -396,6 +398,19 @@ final class MenubarStatusPopoverViewController: NSViewController {
         headerRow.addArrangedSubview(settingsBtn)
         rootStack.addArrangedSubview(headerRow)
         headerRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
+
+        // Optional compact alert banner (only shown when MCP schema needs resync or tunnel is degraded)
+        alertStack.orientation = .vertical
+        alertStack.alignment = .leading
+        alertStack.spacing = 4
+        alertStack.translatesAutoresizingMaskIntoConstraints = false
+        let aCard = makeCardWrapper(stack: alertStack) { [weak self] in
+            self?.onOpenApp("mcp")
+        }
+        aCard.isHidden = true
+        alertCardView = aCard
+        rootStack.addArrangedSubview(aCard)
+        aCard.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
         // Section 1: Quota
         let quotaHeader = makeSectionHeader(title: "额度余量", actionTitle: "查看详情 ›", action: #selector(handleOpenQuotaTab))
@@ -570,6 +585,45 @@ final class MenubarStatusPopoverViewController: NSViewController {
             var quotaRows: [PopoverQuotaRow] = []
             var quotaError: String?
             var remoteHosts: [PopoverRemoteHostRow] = []
+            var mcpEnabled = false
+            var schemaNeedsResync = false
+            var tunnelAlertMsg: String?
+
+            // 1. Check whether MCP feature is enabled + lightweight schema & tunnel health probes
+            group.enter()
+            self.fetchJSON(urlString: "http://127.0.0.1:\(port)/api/cooperation/settings", timeout: 1.8) { obj in
+                if let dict = obj {
+                    mcpEnabled = (dict["mcp_enabled"] as? Bool) == true
+                }
+                group.leave()
+            }
+
+            group.enter()
+            self.fetchJSON(urlString: "http://127.0.0.1:\(port)/api/cooperation/schema-status", timeout: 1.8) { obj in
+                if let dict = obj, (dict["needs_resync"] as? Bool) == true {
+                    schemaNeedsResync = true
+                }
+                group.leave()
+            }
+
+            group.enter()
+            self.fetchJSON(urlString: "http://127.0.0.1:\(port)/api/cooperation/tunnel/status?probe=1", timeout: 3.2) { obj in
+                if let dict = obj {
+                    let prov = (dict["active_provider"] as? String ?? "off").lowercased()
+                    let userDisabled = (dict["user_disabled"] as? Bool) == true
+                    let layer = dict["tunnel_layer"] as? [String: Any]
+                    let layerState = (layer?["state"] as? String ?? "").lowercased()
+                    let probeOk = layer?["probe_ok"] as? Bool
+                    let probeErr = (layer?["probe_error"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if prov != "off" && !userDisabled && layerState != "connecting" {
+                        if layerState == "disconnected" || probeOk == false || !probeErr.isEmpty {
+                            let detail = probeErr.isEmpty ? "未连通" : probeErr
+                            tunnelAlertMsg = "公网隧道（\(prov)）\(detail)，点击前往查看"
+                        }
+                    }
+                }
+                group.leave()
+            }
 
             // 2. Fetch Quota from local server
             group.enter()
@@ -603,10 +657,37 @@ final class MenubarStatusPopoverViewController: NSViewController {
                 fmt.dateFormat = "HH:mm:ss"
                 self.updatedLabel.stringValue = "\(fmt.string(from: Date())) 更新"
 
+                self.renderAlerts(
+                    schemaNeedsResync: mcpEnabled && schemaNeedsResync,
+                    tunnelAlertMsg: mcpEnabled ? tunnelAlertMsg : nil
+                )
                 self.renderQuotas(rows: quotaRows, error: quotaError)
                 self.renderServers(remotes: remoteHosts)
                 self.updatePreferredSize()
             }
+        }
+    }
+
+    private func renderAlerts(schemaNeedsResync: Bool, tunnelAlertMsg: String?) {
+        clearStack(alertStack)
+        var msgs: [String] = []
+        if schemaNeedsResync {
+            msgs.append("⚠ MCP 工具定义已更新，请在 Gemini.app 重新同步")
+        }
+        if let tMsg = tunnelAlertMsg, !tMsg.isEmpty {
+            msgs.append("⚠ \(tMsg)")
+        }
+        guard !msgs.isEmpty else {
+            alertCardView?.isHidden = true
+            return
+        }
+        alertCardView?.isHidden = false
+        for text in msgs {
+            let lbl = NSTextField(labelWithString: text)
+            lbl.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+            lbl.textColor = .systemOrange
+            lbl.lineBreakMode = .byTruncatingTail
+            alertStack.addArrangedSubview(lbl)
         }
     }
 

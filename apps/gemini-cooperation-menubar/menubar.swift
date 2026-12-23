@@ -242,6 +242,8 @@ extension AppDelegate {
         config.userContentController.add(self, name: "openGeminiAccountSwitcher")
         config.userContentController.add(self, name: "notifyLowQuota")
         config.userContentController.add(self, name: "setReplyNotifyConfig")
+        config.userContentController.add(self, name: "resetLongSessionCounter")
+        config.userContentController.add(self, name: "syncLongSessionSuppression")
         config.userContentController.add(self, name: "testReplyNotify")
         config.userContentController.add(self, name: "fetchGeminiMentions")
         config.userContentController.add(self, name: "registerCooperationToken")
@@ -525,6 +527,18 @@ extension AppDelegate {
         notifyMenuItem.state = replyNotifyEnabled ? .on : .off
     }
 
+    func rescheduleMonitorTimer(interval: TimeInterval) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.isTerminatingApp else { return }
+            if abs(self.monitorIntervalSec - interval) < 0.05 && self.monitorTimer != nil { return }
+            self.monitorIntervalSec = interval
+            self.monitorTimer?.invalidate()
+            self.monitorTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+                self?.pollGeminiReplyCompletion()
+            }
+        }
+    }
+
     func startReplyCompletionMonitor() {
         monitorTimer?.invalidate()
         // Pre-warm sidebar AX button cache once shortly after launch so first click is ~2ms
@@ -537,7 +551,8 @@ extension AppDelegate {
                 _ = self.collectVisibleSidebarConversationButtons(win)
             }
         }
-        monitorTimer = Timer.scheduledTimer(withTimeInterval: 6.0, repeats: true) { [weak self] _ in
+        monitorIntervalSec = 5.5
+        monitorTimer = Timer.scheduledTimer(withTimeInterval: monitorIntervalSec, repeats: true) { [weak self] _ in
             self?.pollGeminiReplyCompletion()
         }
         quotaPassiveTimer?.invalidate()
@@ -549,51 +564,157 @@ extension AppDelegate {
         }
     }
 
+    func pushLongSessionTurnUpdate(sessionKey: String, sessionTitle: String, turns: Int) {
+        let payload: [String: Any] = [
+            "session_key": sessionKey,
+            "session_title": sessionTitle,
+            "turns": turns,
+            "threshold": longSessionTurnThreshold,
+        ]
+        DispatchQueue.main.async { [weak self] in
+            guard let self,
+                  let data = try? JSONSerialization.data(withJSONObject: payload),
+                  let jsonStr = String(data: data, encoding: .utf8) else { return }
+            self.webView?.evaluateJavaScript(
+                "window.__onLongSessionTurnUpdate && window.__onLongSessionTurnUpdate(\(jsonStr));",
+                completionHandler: nil
+            )
+        }
+    }
+
     func pollGeminiReplyCompletion() {
-        guard replyNotifyEnabled, !isPollingBusy else { return }
+        guard !isPollingBusy else { return }
         sidebarCacheLock.lock()
         let userBusy = activeUserActionCount > 0
         sidebarCacheLock.unlock()
         if userBusy { return }
-        // No need to poll for reply-complete desktop notification while Gemini.app is already frontmost
-        if !wasGeminiBusy && NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.google.GeminiMacOS" {
-            return
-        }
+        let isFrontmostGemini = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.google.GeminiMacOS"
+        let replyNotifyOn = replyNotifyEnabled
         isPollingBusy = true
         monitorQueue.async { [weak self] in
             guard let self else { return }
-            defer { self.isPollingBusy = false }
+            defer {
+                DispatchQueue.main.async { [weak self] in
+                    self?.isPollingBusy = false
+                }
+            }
+            guard replyNotifyOn || self.longSessionRemindEnabled else { return }
+            // Only skip foreground polling when long-session turn counting is disabled
+            if !self.longSessionRemindEnabled && !self.wasGeminiBusy && isFrontmostGemini {
+                return
+            }
             let fast = self.fastFocusedWindowBusyCheck()
             let running = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.GeminiMacOS").first != nil
             let busy = fast.busy
             let title = fast.sessionTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isGeneric = self.isGenericSessionTitle(title)
 
             if !running {
                 self.wasGeminiBusy = false
                 self.consecutiveIdleChecks = 0
+                self.rescheduleMonitorTimer(interval: 5.5)
                 return
+            }
+
+            // Detect switching from a named session into a fresh generic New Chat window
+            if isGeneric && !title.isEmpty && !self.activeSessionBucketKey.isEmpty && !self.wasGeminiBusy && !busy {
+                self.activeSessionBucketKey = ""
+                self.activeSessionBucketTitle = ""
+                self.lastBusySessionTitle = ""
+                self.pendingGenericTurns = 0
+                self.pushLongSessionTurnUpdate(sessionKey: "", sessionTitle: "新对话", turns: 0)
+            }
+
+            // Track active real-session bucket & migrate pending generic turns on first auto-rename
+            if !isGeneric && !title.isEmpty {
+                let nextKey = fast.sessionKey.isEmpty ? self.makeSessionKey(from: title) : fast.sessionKey
+                if nextKey != self.activeSessionBucketKey {
+                    let prevWasGeneric = self.activeSessionBucketKey.isEmpty || self.isGenericSessionTitle(self.activeSessionBucketTitle)
+                    self.activeSessionBucketKey = nextKey
+                    self.activeSessionBucketTitle = title
+                    if prevWasGeneric && self.pendingGenericTurns > 0 {
+                        let migrated = (self.sessionTurnCounts[nextKey] ?? 0) + self.pendingGenericTurns
+                        self.sessionTurnCounts[nextKey] = migrated
+                        self.pendingGenericTurns = 0
+                    }
+                    self.pushLongSessionTurnUpdate(
+                        sessionKey: nextKey,
+                        sessionTitle: title,
+                        turns: self.sessionTurnCounts[nextKey] ?? 0
+                    )
+                } else {
+                    self.activeSessionBucketTitle = title
+                }
             }
 
             if busy {
                 self.wasGeminiBusy = true
                 self.consecutiveIdleChecks = 0
-                if !title.isEmpty {
+                if !isGeneric && !title.isEmpty {
                     self.lastBusySessionTitle = title
                 }
+                self.rescheduleMonitorTimer(interval: 1.8)
                 return
             }
 
             if self.wasGeminiBusy {
                 self.consecutiveIdleChecks += 1
-                if self.consecutiveIdleChecks >= 1 {
-                    let finishedTitle = self.lastBusySessionTitle.isEmpty ? "当前会话" : self.lastBusySessionTitle
+                // Require 2 consecutive idle checks (~3.6s) to debounce multi-tool calls in one turn
+                if self.consecutiveIdleChecks >= 2 {
+                    let finishedTitle = (!isGeneric && !title.isEmpty)
+                        ? title
+                        : (!self.lastBusySessionTitle.isEmpty ? self.lastBusySessionTitle : "当前会话")
+                    let finishedKey = (!isGeneric && !fast.sessionKey.isEmpty)
+                        ? fast.sessionKey
+                        : (!self.activeSessionBucketKey.isEmpty ? self.activeSessionBucketKey : self.makeSessionKey(from: finishedTitle))
                     self.wasGeminiBusy = false
                     self.consecutiveIdleChecks = 0
                     self.pendingQuotaRefreshAfterReply = true
+                    self.rescheduleMonitorTimer(interval: 5.5)
+
+                    // Increment per-session turn counter
+                    let updatedTurns: Int
+                    if self.isGenericSessionTitle(finishedTitle) {
+                        self.pendingGenericTurns += 1
+                        updatedTurns = self.pendingGenericTurns
+                    } else {
+                        let base = (self.sessionTurnCounts[finishedKey] ?? 0) + self.pendingGenericTurns
+                        self.pendingGenericTurns = 0
+                        updatedTurns = base + 1
+                        self.sessionTurnCounts[finishedKey] = updatedTurns
+                        self.activeSessionBucketKey = finishedKey
+                        self.activeSessionBucketTitle = finishedTitle
+                    }
+                    self.pushLongSessionTurnUpdate(
+                        sessionKey: finishedKey,
+                        sessionTitle: finishedTitle,
+                        turns: updatedTurns
+                    )
+
+                    let isMuted = self.mutedLongSessionBuckets.contains(finishedKey) || self.mutedLongSessionBuckets.contains("default")
+                    let extraSnooze = self.snoozedLongSessionExtraTurns[finishedKey] ?? self.snoozedLongSessionExtraTurns["default"] ?? 0
+                    let effectiveThreshold = max(5, self.longSessionTurnThreshold) + extraSnooze
+                    let shouldNotifyLongSession = self.longSessionRemindEnabled
+                        && !isMuted
+                        && updatedTurns >= effectiveThreshold
+                        && (self.lastNotifiedLongSessionBucket != finishedKey || updatedTurns >= self.lastNotifiedLongSessionTurns + 5)
+                    if shouldNotifyLongSession {
+                        self.lastNotifiedLongSessionBucket = finishedKey
+                        self.lastNotifiedLongSessionTurns = updatedTurns
+                    }
+
                     DispatchQueue.main.async {
                         let frontId = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
-                        if !self.replyNotifySkipFrontmost || frontId != "com.google.GeminiMacOS" {
+                        if self.replyNotifyEnabled && (!self.replyNotifySkipFrontmost || frontId != "com.google.GeminiMacOS") {
                             self.postReplyCompleteNotification(sessionTitle: finishedTitle)
+                        }
+                        if shouldNotifyLongSession {
+                            self.showAppIconBanner(
+                                title: "长会话省 Token 提醒（已 \(updatedTurns) 轮）",
+                                body: "会话「\(finishedTitle)」已达 \(effectiveThreshold) 轮，点击打开面板一键压缩交接新开会话"
+                            ) { [weak self] in
+                                self?.showPanel()
+                            }
                         }
                     }
                 }

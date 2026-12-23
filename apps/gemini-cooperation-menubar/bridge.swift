@@ -359,6 +359,53 @@ extension AppDelegate {
                 replyNotifySkipFrontmost = skipFront
                 UserDefaults.standard.set(skipFront, forKey: "replyNotifySkipFrontmost")
             }
+            if let lsEnabled = body["longSessionRemindEnabled"] as? Bool {
+                UserDefaults.standard.set(lsEnabled, forKey: "longSessionRemindEnabled")
+                monitorQueue.async { [weak self] in self?.longSessionRemindEnabled = lsEnabled }
+            }
+            if let lsTurns = body["longSessionTurnThreshold"] as? Int, lsTurns >= 5, lsTurns <= 200 {
+                UserDefaults.standard.set(lsTurns, forKey: "longSessionTurnThreshold")
+                monitorQueue.async { [weak self] in self?.longSessionTurnThreshold = lsTurns }
+            }
+            return
+        }
+
+        if message.name == "syncLongSessionSuppression" {
+            let body = message.body as? [String: Any] ?? [:]
+            let action = (body["action"] as? String ?? "").lowercased()
+            let key = (body["session_key"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let extraTurns = body["extra_turns"] as? Int ?? 5
+            monitorQueue.async { [weak self] in
+                guard let self else { return }
+                let targetKey = key.isEmpty ? (self.activeSessionBucketKey.isEmpty ? "default" : self.activeSessionBucketKey) : key
+                if action == "mute" {
+                    self.mutedLongSessionBuckets.insert(targetKey)
+                } else if action == "snooze" {
+                    self.snoozedLongSessionExtraTurns[targetKey] = max(extraTurns, (self.snoozedLongSessionExtraTurns[targetKey] ?? 0))
+                }
+            }
+            return
+        }
+
+        if message.name == "resetLongSessionCounter" {
+            let body = message.body as? [String: Any] ?? [:]
+            let key = (body["session_key"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            monitorQueue.async { [weak self] in
+                guard let self else { return }
+                if !key.isEmpty {
+                    self.sessionTurnCounts[key] = 0
+                    self.mutedLongSessionBuckets.remove(key)
+                    self.snoozedLongSessionExtraTurns.removeValue(forKey: key)
+                }
+                if !self.activeSessionBucketKey.isEmpty {
+                    self.sessionTurnCounts[self.activeSessionBucketKey] = 0
+                    self.mutedLongSessionBuckets.remove(self.activeSessionBucketKey)
+                    self.snoozedLongSessionExtraTurns.removeValue(forKey: self.activeSessionBucketKey)
+                }
+                self.pendingGenericTurns = 0
+                self.lastNotifiedLongSessionBucket = ""
+                self.lastNotifiedLongSessionTurns = 0
+            }
             return
         }
 

@@ -382,6 +382,16 @@ async function probePublicViaCurl(healthUrl, timeoutSec = 4) {
   return null;
 }
 
+function safeNormalizeNgrokDomain(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  try {
+    return normalizeNgrokDomain(s);
+  } catch {
+    return "";
+  }
+}
+
 async function probePublicTunnelHealth(publicUrl, { force = false, timeoutMs = 4500 } = {}) {
   const clean = String(publicUrl || "").trim().replace(/\/+$/, "");
   if (!clean || !/^https?:\/\//i.test(clean)) return null;
@@ -399,12 +409,17 @@ async function probePublicTunnelHealth(publicUrl, { force = false, timeoutMs = 4
       headers: { "ngrok-skip-browser-warning": "1" },
     });
     const latencyMs = Date.now() - t0;
+    let bodyOk = res.ok;
+    if (res.ok) {
+      const json = await res.json().catch(() => null);
+      bodyOk = json?.ok === true;
+    }
     result = {
       probed: true,
-      ok: res.ok,
+      ok: bodyOk,
       http_status: res.status,
       latency_ms: latencyMs,
-      error: res.ok ? null : `HTTP ${res.status}`,
+      error: bodyOk ? null : (res.ok ? "公网返回非 MCP 健康页（可能为网关拦截页）" : `HTTP ${res.status}`),
       checked_at: new Date().toISOString(),
     };
   } catch (err) {
@@ -548,8 +563,8 @@ export async function getTunnelStatus({
   ]);
   const saved = loadTunnelState();
   const savedNgrokDomain =
-    (typeof saved.ngrok_domain === "string" ? saved.ngrok_domain.trim() : "") ||
-    process.env.MAC_MCP_NGROK_DOMAIN?.trim() ||
+    safeNormalizeNgrokDomain(saved.ngrok_domain) ||
+    safeNormalizeNgrokDomain(process.env.MAC_MCP_NGROK_DOMAIN) ||
     "";
   const savedCustomPublicUrl =
     (typeof saved.custom_public_url === "string" ? saved.custom_public_url.trim() : "") ||
@@ -723,7 +738,7 @@ async function stopCloudflareOnly() {
   await fsp.unlink(pidFile).catch(() => {});
 }
 
-async function stopTailscaleOnly() {
+async function stopTailscaleOnly(expectedPort = Number(process.env.MAC_MCP_PORT || 3847)) {
   const bin = findBinary([
     ...tunnelBinaryCandidates("tailscale"),
     ...(process.platform === "darwin"
@@ -732,6 +747,20 @@ async function stopTailscaleOnly() {
   ]);
   // Zero-cost skip when Tailscale is not installed (avoids spawning bash on every switch!)
   if (!bin) return;
+  // Non-destructive port-ownership guard (borrowed from gemini-pc-agent):
+  // inspect `tailscale funnel status --json` and skip teardown if `/` proxies a foreign port.
+  try {
+    const { stdout } = await execFileAsync(bin, ["funnel", "status", "--json"], { timeout: 2500 });
+    const raw = String(stdout || "").trim();
+    if (raw) {
+      const portRe = new RegExp(`:(?:${expectedPort})\\b`);
+      if (/127\.0\.0\.1:\d+|localhost:\d+/.test(raw) && !portRe.test(raw)) {
+        return;
+      }
+    }
+  } catch {
+    // proceed to best-effort stop script when status JSON is unavailable
+  }
   const stopScript = path.join(BIN_DIR, "stop-tailscale-funnel");
   if (fs.existsSync(stopScript)) {
     await runBashScript(stopScript, ["--funnel-only"], { timeout: 3000 }).catch(() => {});
@@ -1228,8 +1257,8 @@ export async function restoreSavedTunnelIfNeeded({
   const rawProvider = String(saved.active_provider || "").trim().toLowerCase();
   const userDisabled = saved.user_disabled === true;
   const fixedDomain =
-    (typeof saved.ngrok_domain === "string" ? saved.ngrok_domain.trim() : "") ||
-    process.env.MAC_MCP_NGROK_DOMAIN?.trim() ||
+    safeNormalizeNgrokDomain(saved.ngrok_domain) ||
+    safeNormalizeNgrokDomain(process.env.MAC_MCP_NGROK_DOMAIN) ||
     "";
 
   // Respect explicit user "off"; otherwise recover fixed-domain ngrok automatically
@@ -1310,4 +1339,187 @@ export async function restoreSavedTunnelIfNeeded({
   }
 
   return { restored: false, skipped: true, provider: provider || "off" };
+}
+
+/**
+ * Pure single-tick tunnel & local MCP health watchdog (inspired by gemini-pc-agent/watchdog.py).
+ * Detects 502/503/504/unreachable public `/health` or dead local :3847 MCP server after wake/restart,
+ * requiring `failureThreshold` consecutive failures + exponential backoff before self-healing.
+ */
+export async function runTunnelWatchdogTick({
+  port = Number(process.env.MAC_MCP_PORT || 3847),
+  alreadyServingMcpPort = false,
+  state,
+  nowMs = Date.now(),
+  failureThreshold = 2,
+  loadStateFn = loadTunnelState,
+  probeLocalFn = probeLocalMcp,
+  ensureLocalFn = ensureLocalMcpServer,
+  probePublicHealthFn = null,
+  healTunnelFn = null,
+  onUpdate = null,
+} = {}) {
+  const wd = state || {
+    consecutiveFailures: 0,
+    lastHealAtMs: 0,
+    backoffMs: 15_000,
+    healing: false,
+  };
+  if (wd.healing) return { action: "busy", state: wd };
+
+  const saved = loadStateFn() || {};
+  if (saved.user_disabled === true) {
+    wd.consecutiveFailures = 0;
+    return { action: "disabled", state: wd };
+  }
+  const provider = String(saved.active_provider || "").trim().toLowerCase();
+  const fixedDomain =
+    safeNormalizeNgrokDomain(saved.ngrok_domain) ||
+    safeNormalizeNgrokDomain(process.env.MAC_MCP_NGROK_DOMAIN) ||
+    "";
+  const publicBase =
+    provider === "ngrok" && fixedDomain
+      ? `https://${fixedDomain.toLowerCase()}`
+      : (provider === "custom" && typeof saved.custom_public_url === "string" ? saved.custom_public_url.trim().replace(/\/+$/, "") : "");
+
+  if (!publicBase) {
+    wd.consecutiveFailures = 0;
+    return { action: "skip_no_fixed_tunnel", state: wd };
+  }
+
+  // 1. Check local :3847 MCP server health first
+  let localOk = alreadyServingMcpPort;
+  if (!alreadyServingMcpPort) {
+    const localRes = await probeLocalFn(port).catch(() => ({ healthy: false }));
+    localOk = Boolean(localRes?.healthy);
+    if (!localOk) {
+      await ensureLocalFn(port).catch(() => {});
+    }
+  }
+
+  // 2. Probe public /health (reuses ngrok-skip-browser-warning + curl proxy fallback + strict j.ok === true)
+  const checkPublic = probePublicHealthFn || (async (url) => {
+    const r = await probePublicTunnelHealth(url, { force: true, timeoutMs: 5000 });
+    return { ok: Boolean(r?.ok), status: r?.http_status ?? 0, error: r?.error || null };
+  });
+
+  const pub = await checkPublic(publicBase);
+  if (pub?.ok && localOk) {
+    wd.consecutiveFailures = 0;
+    wd.backoffMs = 15_000;
+    return { action: "healthy", status: pub.status || 200, state: wd };
+  }
+
+  // Behind macOS system proxies, direct public probe may fail with status=0 even while ngrok 4040 confirms an active tunnel.
+  if (!probePublicHealthFn && provider === "ngrok" && localOk && (pub?.status ?? 0) === 0) {
+    const ngrokSnap = await probeNgrok().catch(() => null);
+    if (ngrokSnap?.running && String(ngrokSnap.public_url || "").toLowerCase().replace(/\/+$/, "") === publicBase) {
+      wd.consecutiveFailures = 0;
+      wd.backoffMs = 15_000;
+      return { action: "healthy_session_confirmed", status: 0, state: wd };
+    }
+  }
+
+  wd.consecutiveFailures += 1;
+  if (wd.consecutiveFailures < failureThreshold) {
+    return { action: "degraded_wait", consecutiveFailures: wd.consecutiveFailures, status: pub?.status ?? 0, state: wd };
+  }
+  if (wd.lastHealAtMs > 0 && nowMs - wd.lastHealAtMs < wd.backoffMs) {
+    return { action: "backoff_wait", consecutiveFailures: wd.consecutiveFailures, status: pub?.status ?? 0, state: wd };
+  }
+
+  wd.healing = true;
+  wd.lastHealAtMs = nowMs;
+  wd.backoffMs = Math.min(120_000, wd.backoffMs * 2);
+  try {
+    console.error(
+      `[tunnel-watchdog] public /health failed (status=${pub?.status ?? 0}, localOk=${localOk}, streak=${wd.consecutiveFailures}); self-healing ${provider}...`,
+    );
+    if (!alreadyServingMcpPort) {
+      await ensureLocalFn(port).catch(() => {});
+    }
+    if (provider === "ngrok" && fixedDomain) {
+      const doHeal = healTunnelFn || (async () =>
+        switchTunnel({
+          provider: "ngrok",
+          port,
+          ngrokDomain: fixedDomain,
+          forceRestart: true,
+          waitForReady: true,
+          onUpdate,
+        }));
+      const snap = await doHeal();
+      onUpdate?.(snap);
+      wd.consecutiveFailures = 0;
+      return { action: "healed", provider, status: pub?.status ?? 0, state: wd };
+    }
+    wd.consecutiveFailures = 0;
+    return { action: localOk ? "unhealable_custom" : "healed_local", provider, status: pub?.status ?? 0, state: wd };
+  } catch (err) {
+    console.error(`[tunnel-watchdog] self-heal failed: ${err?.message || err}`);
+    return { action: "heal_failed", error: err?.message || String(err), state: wd };
+  } finally {
+    wd.healing = false;
+  }
+}
+
+let activeTunnelWatchdogTimer = null;
+
+function tryClaimWatchdogLease(leaseMs = 90_000) {
+  const lockFile = path.join(getRunDir(), "tunnel-watchdog.lock");
+  const now = Date.now();
+  try {
+    const raw = JSON.parse(fs.readFileSync(lockFile, "utf8"));
+    const ownerPid = Number(raw?.pid || 0);
+    const expiresAt = Number(raw?.expires_at || 0);
+    if (ownerPid && ownerPid !== process.pid && expiresAt > now) {
+      try {
+        process.kill(ownerPid, 0);
+        return false; // another live process owns the watchdog lease
+      } catch {
+        // owner pid is dead; take over lease
+      }
+    }
+  } catch {}
+  try {
+    fs.mkdirSync(path.dirname(lockFile), { recursive: true });
+    const tmp = `${lockFile}.tmp.${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify({ pid: process.pid, expires_at: now + leaseMs }), "utf8");
+    fs.renameSync(tmp, lockFile);
+  } catch {}
+  return true;
+}
+
+/**
+ * Start background periodic health watchdog for fixed-domain tunnels (30s interval, unref'd).
+ */
+export function startTunnelHealthWatchdog({
+  port = Number(process.env.MAC_MCP_PORT || 3847),
+  alreadyServingMcpPort = false,
+  intervalMs = Number(process.env.MAC_MCP_WATCHDOG_INTERVAL_MS || 30_000),
+  onUpdate = null,
+} = {}) {
+  if (process.env.MAC_MCP_NO_AUTO_RESTORE_TUNNEL === "1") return () => {};
+  if (activeTunnelWatchdogTimer) {
+    clearInterval(activeTunnelWatchdogTimer);
+    activeTunnelWatchdogTimer = null;
+  }
+  const safeInterval = Math.max(10_000, Math.min(300_000, Number(intervalMs) || 30_000));
+  const wdState = { consecutiveFailures: 0, lastHealAtMs: 0, backoffMs: 15_000, healing: false };
+  activeTunnelWatchdogTimer = setInterval(() => {
+    if (!tryClaimWatchdogLease(Math.max(90_000, safeInterval * 3))) return;
+    runTunnelWatchdogTick({
+      port,
+      alreadyServingMcpPort,
+      state: wdState,
+      onUpdate,
+    }).catch(() => {});
+  }, safeInterval);
+  activeTunnelWatchdogTimer.unref?.();
+  return () => {
+    if (activeTunnelWatchdogTimer) {
+      clearInterval(activeTunnelWatchdogTimer);
+      activeTunnelWatchdogTimer = null;
+    }
+  };
 }

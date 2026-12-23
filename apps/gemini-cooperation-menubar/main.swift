@@ -30,6 +30,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     var isPinnedOnTop = false
     var replyNotifyEnabled = true
     var replyNotifySkipFrontmost = true
+    var longSessionRemindEnabled = true
+    var longSessionTurnThreshold = 20
+    var sessionTurnCounts: [String: Int] = [:]
+    var activeSessionBucketKey: String = ""
+    var activeSessionBucketTitle: String = ""
+    var pendingGenericTurns: Int = 0
+    var lastNotifiedLongSessionBucket: String = ""
+    var lastNotifiedLongSessionTurns: Int = 0
+    var mutedLongSessionBuckets: Set<String> = []
+    var snoozedLongSessionExtraTurns: [String: Int] = [:]
+    var monitorIntervalSec: TimeInterval = 5.5
     var hudBannerPanel: NSPanel?
     var hudBannerTimer: Timer?
     var hudBannerAction: (() -> Void)?
@@ -176,6 +187,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         }
         if UserDefaults.standard.object(forKey: "replyNotifySkipFrontmost") != nil {
             replyNotifySkipFrontmost = UserDefaults.standard.bool(forKey: "replyNotifySkipFrontmost")
+        }
+        if UserDefaults.standard.object(forKey: "longSessionRemindEnabled") != nil {
+            longSessionRemindEnabled = UserDefaults.standard.bool(forKey: "longSessionRemindEnabled")
+        }
+        let savedTurnThreshold = UserDefaults.standard.integer(forKey: "longSessionTurnThreshold")
+        if savedTurnThreshold >= 5 && savedTurnThreshold <= 200 {
+            longSessionTurnThreshold = savedTurnThreshold
         }
         if UserDefaults.standard.object(forKey: "isPinnedOnTop") != nil {
             isPinnedOnTop = UserDefaults.standard.bool(forKey: "isPinnedOnTop")
