@@ -109,6 +109,10 @@ export function parsePublishedIso(rawDate, fallbackIso = "") {
  * Convert an ISO timestamp or date string into a local-timezone 'YYYY-MM-DD' day key.
  */
 export function toLocalDayKey(isoOrDate) {
+  if (typeof isoOrDate === "string") {
+    const plain = isoOrDate.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(plain)) return plain;
+  }
   const iso = parsePublishedIso(isoOrDate);
   const d = new Date(iso);
   if (!Number.isFinite(d.getTime())) {

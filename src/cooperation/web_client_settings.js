@@ -103,8 +103,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     if (newsTabBtn) newsTabBtn.style.display = newsFeatureEnabled ? "" : "none";
     const chk = document.getElementById("chkNewsEnabled");
     if (chk) chk.checked = newsFeatureEnabled;
+    const parentRow = document.getElementById("rowNewsEnabled");
     const extraRow = document.getElementById("rowNewsExtraSources");
     if (extraRow) extraRow.style.display = newsFeatureEnabled ? "" : "none";
+    if (parentRow) parentRow.classList.toggle("has-visible-sub", newsFeatureEnabled);
     if (!newsFeatureEnabled && document.getElementById("view-news")?.classList.contains("active")) {
       document.querySelector('.tab-btn[data-tab="quota"]')?.click();
     }
@@ -1279,11 +1281,13 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       const appRes = appSettled.status === "fulfilled" ? appSettled.value : null;
       const hotRes = hotSettled.status === "fulfilled" ? hotSettled.value : null;
 
-      // 1. Hot updates are decoupled from shell version: always auto-apply silently in background whenever available
-      //    (unless a shell upgrade is strictly required by min_shell_version).
+      // 1. Hot updates are decoupled from shell version: auto-apply silently in background whenever available
+      //    and auto hot-update is enabled (unless a shell upgrade is strictly required by min_shell_version).
+      //    Full .app shell updates NEVER auto-install; they only light up indicators until the user clicks.
       if (hotRes?.has_hot_update && !hotRes?.needs_shell_upgrade) {
         const canNativeHot = Boolean(window.webkit?.messageHandlers?.applyHotUpdate);
-        if (autoApplyHot && canNativeHot) {
+        const allowAutoHot = !state?.settings || (state.settings.auto_check_updates !== false && state.settings.auto_hot_update !== false);
+        if (autoApplyHot && allowAutoHot && canNativeHot) {
           // Run hot update silently; if a shell update ALSO exists, still light up the 3 blue dots below.
           applyHotUpdateNow(hotRes, { silent: true }).catch(() => {});
         }
@@ -2216,9 +2220,14 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       ? new Date(data.fetched_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
       : "";
 
-    const renderBar = (pct) => {
+    const quotaToneFor = (pct, preferPurple = false) => {
+      const base = quotaBarToneClass(pct);
+      return (base === "ok" && preferPurple) ? "purple" : base;
+    };
+
+    const renderBar = (pct, preferPurple = false) => {
       const safe = Math.max(0, Math.min(100, Number(pct)));
-      const tone = quotaBarToneClass(safe);
+      const tone = quotaToneFor(safe, preferPurple);
       const trackCls = tone === "danger" ? " is-danger" : (tone === "warn" ? " is-warn" : "");
       return '<div class="quota-bar-lg' + trackCls + '"><div class="quota-bar-fill ' + tone + '" style="width:' + safe.toFixed(1) + '%;"></div></div>';
     };
@@ -2327,11 +2336,11 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
               '<span class="ink-dot ' + (a.is_live ? 'ok' : '') + '"></span>' +
               '<span class="quota-acct-name">' + esc(a.display_name) + '</span>' +
               '<span class="tag-quiet">' + esc(a.tier.replace(/^Google AI\\s+/i, "")) + '</span>' +
-              (isBest ? '<span class="tag-quiet" style="color:var(--ok);">余量最足</span>' : '') +
+              (isBest ? '<span class="tag-quiet" style="color:var(--q-ok);">余量最足</span>' : '') +
             '</div>' +
             '<div class="quota-acct-metrics">' +
               fmtRemPill("AGY Gem", a.agy_gemini_pct) +
-              fmtRemPill("Claude", a.agy_claude_pct) +
+              fmtRemPill("AGY Claude", a.agy_claude_pct) +
               fmtUsedPill("App 已用", a.gem_current_used_pct) +
               (!a.is_live
                 ? '<button class="quota-acct-del-btn" type="button" data-del-acct="' + esc(a.id) + '" title="删除此账号档案" aria-label="删除此账号">×</button>'
@@ -2377,35 +2386,41 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       : (acct.snapshot_at ? ("历史快照 · " + new Date(acct.snapshot_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })) : "尚未采集此账号快照");
     const hasIdleWindow = agyPools.some((p) => Array.isArray(p.windows) && p.windows.some((w) => w.idle_unstarted && w.kind === "5h" && Number(w.pct) >= 100));
     const agyCardsHtml = agyPools.length
-      ? agyPools.map((p) => {
+      ? agyPools.map((p, poolIdx) => {
           const wins = Array.isArray(p.windows) ? p.windows : [];
           const fams = Array.isArray(p.families) ? p.families : [];
-          const winRows = wins.map((w) => {
+          const winRows = wins.map((w, winIdx) => {
             const pct = Number.isFinite(Number(w.pct)) ? Number(w.pct) : 0;
             const wakeSt = acct.is_live ? getActiveWakeupState(p.pool || "", data.wakeup_states) : null;
             const wakeBtnLabel = wakeSt?.status === "running"
               ? ("唤醒中 " + Math.max(0.1, (Date.now() - wakeSt.startedAt) / 1000).toFixed(1) + "s…")
               : (wakeSt?.status === "done" ? "✓ 已唤醒" : "一键唤醒");
             const wakeBtnDisabled = wakeSt && (wakeSt.status === "running" || wakeSt.status === "done");
+            const isClaudePool = /claude|oss/i.test(String(p.pool || ""));
             const isTrulyIdle5h = Boolean(w.idle_unstarted && w.kind === "5h" && pct >= 100);
-            const showWakeBtn = acct.is_live && (isTrulyIdle5h || wakeSt?.status === "running");
-            const idlePill = (isTrulyIdle5h || showWakeBtn)
+            const showIdleBadge = !isClaudePool && isTrulyIdle5h;
+            const showWakeBtn = acct.is_live && !isClaudePool && (isTrulyIdle5h || wakeSt?.status === "running");
+            const idlePill = (showIdleBadge || showWakeBtn)
               ? (
-                  (isTrulyIdle5h ? '<span class="quota-idle-pill" title="首次提问后自动启动 5 小时滚动计时">待唤醒</span>' : '') +
+                  (showIdleBadge ? '<span class="quota-idle-pill" title="首次提问后自动启动 5 小时滚动计时">待唤醒</span>' : '') +
                   (showWakeBtn
                     ? '<button class="btn xs ' + (wakeBtnDisabled ? '' : 'primary') + '" type="button" data-wake-pool="' + esc(p.pool || "") + '" data-wake-title="' + esc(p.title || p.pool || "") + '"' + (wakeBtnDisabled ? ' disabled' : '') + ' style="margin-left:6px;padding:1px 7px;font-size:11px;line-height:1.5;font-variant-numeric:tabular-nums;" title="通过本机 agy 发送极轻探测，立即启动该池 5 小时滚动计时">' + esc(wakeBtnLabel) + '</button>'
                     : '')
                 )
               : '';
-            const pctTone = quotaBarToneClass(pct);
+            const resetText = (isClaudePool && (isTrulyIdle5h || String(w.reset || "").includes("待唤醒")))
+              ? "5h 滚动周期（满额）"
+              : String(w.reset || "");
+            const preferPurple = isClaudePool || winIdx % 2 === 1 || poolIdx % 2 === 1;
+            const pctTone = quotaToneFor(pct, preferPurple);
             return (
               '<div class="quota-win-block">' +
                 '<div class="quota-win-meta">' +
                   '<span>' + esc(w.label || w.kind) + idlePill + '</span>' +
                   '<strong class="quota-pct-num ' + pctTone + '">' + pct.toFixed(1) + '%</strong>' +
                 '</div>' +
-                renderBar(pct) +
-                (w.reset ? '<div class="card-meta" style="margin-top:2px;">' + esc(w.reset) + '</div>' : '') +
+                renderBar(pct, preferPurple) +
+                (resetText ? '<div class="card-meta" style="margin-top:2px;">' + esc(resetText) + '</div>' : '') +
               '</div>'
             );
           }).join("");
@@ -2473,14 +2488,14 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         if (hasWk) {
           const wkUsed = Number(gemApp.weekly_used_pct);
           const wkRem = Math.max(0, Math.round((100 - wkUsed) * 10) / 10);
-          const wkTone = quotaBarToneClass(wkRem);
+          const wkTone = quotaToneFor(wkRem, true);
           officialBlocksHtml +=
             '<div class="quota-win-block" style="margin-top:6px;padding-top:6px;border-top:1px solid color-mix(in srgb, var(--border) 65%, transparent);">' +
               '<div class="quota-win-meta">' +
                 '<span>每周限额</span>' +
                 '<strong class="quota-pct-num ' + wkTone + '">剩余 ' + wkRem + '% <span class="card-meta" style="font-weight:500;">(已用 ' + wkUsed + '%)</span></strong>' +
               '</div>' +
-              renderBar(wkRem) +
+              renderBar(wkRem, true) +
               (gemApp.weekly_reset ? resetLineHtml(gemApp.weekly_reset) : '') +
             '</div>';
         }
@@ -2556,7 +2571,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
 
     const modelOptions = [
       { id: "agy_gemini_weekly", title: "Gemini 4 双周期池", short: "Gemini 4", sub: "Neon / Carbon / Hydrogen" },
-      { id: "agy_claude_5h", title: "Claude 5.5 / OSS 池", short: "Claude", sub: "Opus / Sonnet" },
+      { id: "agy_claude_5h", title: "AGY 内置 Claude 5.5 / OSS 池", short: "AGY Claude", sub: "Antigravity 额度 · 非 Claude 官网" },
       { id: "gemini_app", title: "Gemini App", short: "Gemini App", sub: "客户端 / 网页" },
     ];
     for (const p of agyPools) {
@@ -2667,7 +2682,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
                 '<span>3. 剩余额度告警阈值（各池独立设置）</span>' +
                 '<div style="display:flex;align-items:center;gap:6px;">' +
                   '<button id="btnSyncAllPoolThresholds" class="btn xs quota-alert-sync-btn" type="button" title="将当前输入框数值一键同步至全部额度池（快捷键 ⇧↵ / Shift+Enter）"><span>同步三池</span><span class="quota-alert-kbd">⇧↵</span></button>' +
-                  '<button id="btnSaveQuotaAlertThreshold" class="btn xs primary" type="button" style="padding:3px 8px;">应用</button>' +
+                  '<button id="btnSaveQuotaAlertThreshold" class="btn xs primary quota-alert-sync-btn" type="button" title="保存各池告警阈值（快捷键 ↵ / Enter）"><span>应用</span><span class="quota-alert-kbd">↵</span></button>' +
                 '</div>' +
               '</div>' +
               '<div class="quota-alert-pool-thresholds">' + poolThresholdInputsHtml + '</div>' +
@@ -2698,7 +2713,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         const subPills = [];
         if (mainBal.formatted_topped_up) subPills.push('<span class="tag-quiet">充值 ' + esc(mainBal.formatted_topped_up) + '</span>');
         if (mainBal.formatted_granted) subPills.push('<span class="tag-quiet">赠金 ' + esc(mainBal.formatted_granted) + '</span>');
-        subPills.push(ds.is_available ? '<span class="tag-quiet" style="color:var(--ok);">可用</span>' : '<span class="tag-quiet" style="color:var(--danger);">余额不足</span>');
+        subPills.push(ds.is_available ? '<span class="tag-quiet" style="color:var(--q-ok);">可用</span>' : '<span class="tag-quiet" style="color:var(--q-danger);">余额不足</span>');
         dsBalanceHeroHtml =
           '<div class="quota-ds-balance-row">' +
             '<div>' +
@@ -2785,6 +2800,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
               ' data-ent-cap="' + esc(item.cap ?? "") + '"' +
               ' data-ent-used="' + esc(item.used ?? "") + '"' +
               ' data-ent-rem="' + esc(item.remaining ?? "") + '"' +
+              ' data-ent-reset="' + esc(item.reset_custom || "") + '"' +
               ' data-ent-url="' + esc(item.url || "") + '"' +
               ' data-ent-mode="' + esc(item.data_mode || "reference") + '"' +
               '>校准</button>'
@@ -3641,9 +3657,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         const capRaw = btn.dataset.entCap || "";
         const usedRaw = btn.dataset.entUsed || "";
         const remRaw = btn.dataset.entRem || "";
+        const resetRaw = btn.dataset.entReset || "";
         const url = btn.dataset.entUrl || "";
         const mode = btn.dataset.entMode || "reference";
-        const periodLabel = period === "day" ? "今日" : (period === "static" ? "当前" : "本月");
+        const periodLabel = period === "day" ? "今日" : (period === "static" ? "当前" : "当前周期");
         const unitSuffix = unit ? ("（" + unit + "）") : "";
 
         const titleEl = document.getElementById("entCalTitle");
@@ -3658,6 +3675,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         const remInp = document.getElementById("entCalRemaining");
         const usedInp = document.getElementById("entCalUsed");
         const capInp = document.getElementById("entCalCap");
+        const resetRow = document.getElementById("entCalResetRow");
+        const resetInp = document.getElementById("entCalResetText");
         const clrBtn = document.getElementById("btnEntCalClear");
 
         if (titleEl) titleEl.textContent = "校准 · " + title;
@@ -3666,7 +3685,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
           else { urlEl.style.display = "none"; }
         }
         if (descEl) {
-          descEl.textContent = "填「" + periodLabel + "剩余」或「" + periodLabel + "已用」任一项即可，系统按上限自动换算。" + (period === "day" ? "跨日自动重置。" : (period === "month" ? "跨月自动重置。" : ""));
+          descEl.textContent = "填「" + periodLabel + "剩余」或「" + periodLabel + "已用」任一项即可，系统按上限自动换算。" + (period === "day" ? "跨日自动重置。" : (period === "month" ? "按订阅账单日重置，可顺手填官网显示的重置时间。" : ""));
         }
         if (keyInp) keyInp.value = key;
         if (periodInp) periodInp.value = period;
@@ -3677,6 +3696,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         if (capInp) capInp.value = capRaw;
         if (remInp) remInp.value = remRaw;
         if (usedInp) usedInp.value = usedRaw;
+        if (resetRow) resetRow.style.display = period === "static" ? "none" : "";
+        if (resetInp) resetInp.value = resetRaw;
         if (clrBtn) clrBtn.style.display = mode === "manual" ? "" : "none";
 
         dlg.showModal();
@@ -3890,6 +3911,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       const remRaw = document.getElementById("entCalRemaining")?.value?.trim() || "";
       const usedRaw = document.getElementById("entCalUsed")?.value?.trim() || "";
       const capRaw = document.getElementById("entCalCap")?.value?.trim() || "";
+      const resetRaw = document.getElementById("entCalResetText")?.value?.trim() || "";
       if (!key) return;
       const capNum = capRaw !== "" && Number.isFinite(Number(capRaw)) && Number(capRaw) > 0 ? Number(capRaw) : null;
       if (remRaw === "" && usedRaw === "" && capNum === null) {
@@ -3898,6 +3920,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       }
       const payload = { key, period, account_id };
       if (capNum !== null) payload.cap = capNum;
+      if (resetRaw !== "") payload.reset_text = resetRaw;
       if (remRaw !== "") payload.remaining = Number(remRaw);
       else if (usedRaw === "" && capNum !== null) {
         payload.remaining = capNum;
@@ -4208,9 +4231,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
   // Gemini official quota updates 100% silently via:
   //   (1) Chrome extension extensions/gemini-web-bridge background sync (/api/cooperation/quota/web-sync), or
   //   (2) Passive zero-focus AXPress when Gemini.app's Usage window is already open/minimized in background.
-  // 0ms immediate startup update check (runs concurrently with loadState so blue dots appear in ~1-2s)
-  checkUnifiedUpdates({ silent: true, autoApplyHot: true }).catch(() => {});
-
   loadState().then(() => {
     if (state?.settings) {
       applyNewsFeatureUi(state.settings.news_enabled !== false);
@@ -4218,6 +4238,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       applyHostsFeatureUi(state.settings.hosts_enabled !== false);
       applyQueueAutomationSettingsUi(state.settings);
       applyAutoUpdateSettingUi(state.settings.auto_check_updates !== false);
+      // Startup update check after settings load: auto-applies hot updates only; shell updates show dots/banner only.
+      checkUnifiedUpdates({ silent: true, autoApplyHot: true }).catch(() => {});
       // Periodic 30-minute auto-update check (plus resume-from-hidden check after 15m)
       setInterval(() => {
         checkUnifiedUpdates({ silent: true, autoApplyHot: true }).catch(() => {});

@@ -4,6 +4,7 @@ import {
   setAgentEnabled,
   upsertCustomAgent,
   removeCustomAgent,
+  probeEnabledCliAgents,
 } from "../../tools/local_agents.js";
 
 // Local multi-agent panel API: fact-based installed detection (magpie-style
@@ -22,6 +23,17 @@ export async function handleAgentsRoutes(req, res, pathname, url, ctx = {}) {
       const body = await readJsonBody(req).catch(() => ({}));
       const enabled = setAgentEnabled(String(body.id || ""), Boolean(body.enabled));
       sendJson(res, 200, { ok: true, id: body.id, enabled, ...(await listAgentsView({ force: true })) });
+      return true;
+    }
+    if (pathname === "/api/cooperation/agents/probe" && req.method === "POST") {
+      if (ctx.verifyMutationAuth && !ctx.verifyMutationAuth(req, res)) return true;
+      const body = await readJsonBody(req).catch(() => ({}));
+      const ids = Array.isArray(body.ids)
+        ? body.ids
+        : (body.id ? [String(body.id)] : null);
+      const timeoutMs = Number.isFinite(Number(body.timeout_ms)) ? Number(body.timeout_ms) : 25_000;
+      const probeRes = await probeEnabledCliAgents({ ids, timeoutMs, force: true });
+      sendJson(res, 200, probeRes);
       return true;
     }
     if (pathname === "/api/cooperation/agents/custom" && req.method === "POST") {

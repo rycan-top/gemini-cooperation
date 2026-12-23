@@ -1,5 +1,6 @@
 import { homeDir } from "./platform.js";
 import { normalizeMcpCaller } from "./caller_context.js";
+import { getControlState } from "./control.js";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
@@ -237,9 +238,18 @@ const TRACE_MAX_BYTES = 1024 * 1024; // 1 MiB rotation threshold
 
 /**
  * Whether opt-in /mcp HTTP transport diagnostic tracing is enabled.
- * Disabled by default; enable via MAC_MCP_TRACE_TRANSPORT=1.
+ * Disabled by default; can be toggled at runtime via control-state.json (UI switch)
+ * or enabled via MAC_MCP_TRACE_TRANSPORT=1 when unset in control state.
  */
-export function isTransportTraceEnabled() {
+export function isTransportTraceEnabled(controlStatePathOverride) {
+  try {
+    const ctrl = getControlState(controlStatePathOverride);
+    if (typeof ctrl.transportTraceEnabled === "boolean") {
+      return ctrl.transportTraceEnabled;
+    }
+  } catch {
+    // fall through to env check
+  }
   const raw = (process.env.MAC_MCP_TRACE_TRANSPORT || "").trim().toLowerCase();
   return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
 }

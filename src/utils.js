@@ -217,6 +217,30 @@ function measureToolResultChars(result) {
   return total;
 }
 
+function extractToolErrorSummary(result) {
+  const raw = result?.content?.find((p) => typeof p?.text === "string" && p.text.trim())?.text || "";
+  if (!raw) return "tool returned isError=true";
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      const picked =
+        parsed?.error ||
+        parsed?.message ||
+        parsed?.stderr ||
+        (Array.isArray(parsed?.steps)
+          ? parsed.steps.find((s) => s && (s.ok === false || s.error))?.error
+          : "") ||
+        "";
+      if (picked) {
+        const clean = redactSecrets(String(picked)).replace(/\s+/g, " ").trim();
+        return clean.slice(0, 260);
+      }
+    } catch {}
+  }
+  return redactSecrets(trimmed).replace(/\s+/g, " ").slice(0, 260);
+}
+
 export function withAudit(toolName, handler) {
   return async (args, extra) => {
     const start = Date.now();
@@ -229,6 +253,7 @@ export function withAudit(toolName, handler) {
       const durationMs = Date.now() - start;
       const responseChars = measureToolResultChars(result);
       const ok = !result?.isError;
+      const errorSummary = ok ? undefined : extractToolErrorSummary(result);
       appendAuditLog({
         tool: toolName,
         args,
@@ -238,6 +263,7 @@ export function withAudit(toolName, handler) {
         caller: callerName,
         caller_detail: caller.detail || null,
         client_id: caller.clientId || null,
+        ...(errorSummary ? { error: errorSummary } : {}),
       });
       emitToolEvent({
         id: eventId,
@@ -249,7 +275,7 @@ export function withAudit(toolName, handler) {
         status: ok ? "ok" : "error",
         elapsed_ms: durationMs,
         response_chars: responseChars,
-        error: ok ? null : result?.content?.[0]?.text?.slice?.(0, 200) || null,
+        error: ok ? null : (errorSummary || null),
       });
       if (ok && MUTATING_FILE_TOOLS.has(toolName)) {
         emitWorkspaceChange({ tool: toolName, path: args?.path || "" });

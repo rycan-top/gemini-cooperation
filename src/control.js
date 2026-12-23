@@ -40,6 +40,7 @@ export function getControlState(overridePath) {
       longSessionRemindEnabled: raw?.longSessionRemindEnabled !== undefined ? Boolean(raw.longSessionRemindEnabled) : true,
       longSessionTurnThreshold: clampInt(raw?.longSessionTurnThreshold, 5, 200, 20),
       longSessionCharThreshold: clampInt(raw?.longSessionCharThreshold, 20_000, 500_000, 70_000),
+      transportTraceEnabled: typeof raw?.transportTraceEnabled === "boolean" ? raw.transportTraceEnabled : null,
       updatedAt: typeof raw?.updatedAt === "string" ? raw.updatedAt : null,
       statePath: filePath,
     };
@@ -54,6 +55,7 @@ export function getControlState(overridePath) {
       longSessionRemindEnabled: true,
       longSessionTurnThreshold: 20,
       longSessionCharThreshold: 70_000,
+      transportTraceEnabled: null,
       updatedAt: null,
       statePath: filePath,
     };
@@ -87,6 +89,7 @@ export function setControlPaused(paused, reason = "", overridePath) {
     longSessionRemindEnabled: prev.longSessionRemindEnabled,
     longSessionTurnThreshold: prev.longSessionTurnThreshold,
     longSessionCharThreshold: prev.longSessionCharThreshold,
+    ...(typeof prev.transportTraceEnabled === "boolean" ? { transportTraceEnabled: prev.transportTraceEnabled } : {}),
     updatedAt: new Date().toISOString(),
   };
   writeControlStateAtomic(filePath, next);
@@ -108,6 +111,29 @@ export function setControlServerName(serverName = "", overridePath) {
     longSessionRemindEnabled: prev.longSessionRemindEnabled,
     longSessionTurnThreshold: prev.longSessionTurnThreshold,
     longSessionCharThreshold: prev.longSessionCharThreshold,
+    ...(typeof prev.transportTraceEnabled === "boolean" ? { transportTraceEnabled: prev.transportTraceEnabled } : {}),
+    updatedAt: new Date().toISOString(),
+  };
+  writeControlStateAtomic(filePath, next);
+  return getControlState(overridePath);
+}
+
+/**
+ * Persist opt-in HTTP / JSON-RPC transport trace switch atomically (takes effect immediately without restart).
+ */
+export function setControlTransportTrace(enabled, overridePath) {
+  const prev = getControlState(overridePath);
+  const filePath = prev.statePath;
+  const next = {
+    paused: Boolean(prev.paused),
+    reason: prev.reason || "",
+    serverName: prev.serverName || "",
+    replyNotifyEnabled: prev.replyNotifyEnabled,
+    replyNotifySkipFrontmost: prev.replyNotifySkipFrontmost,
+    longSessionRemindEnabled: prev.longSessionRemindEnabled,
+    longSessionTurnThreshold: prev.longSessionTurnThreshold,
+    longSessionCharThreshold: prev.longSessionCharThreshold,
+    transportTraceEnabled: Boolean(enabled),
     updatedAt: new Date().toISOString(),
   };
   writeControlStateAtomic(filePath, next);
@@ -142,6 +168,7 @@ export function setControlReplyNotify({
       longSessionCharThreshold !== undefined
         ? clampInt(longSessionCharThreshold, 20_000, 500_000, prev.longSessionCharThreshold)
         : prev.longSessionCharThreshold,
+    ...(typeof prev.transportTraceEnabled === "boolean" ? { transportTraceEnabled: prev.transportTraceEnabled } : {}),
     updatedAt: new Date().toISOString(),
   };
   writeControlStateAtomic(filePath, next);

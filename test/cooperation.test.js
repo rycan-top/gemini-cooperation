@@ -232,7 +232,13 @@ async function runTests() {
   ]);
   assert.equal(advHarvest5h[0].severity, "warn");
   assert.equal(advHarvest5h[0].pool, "Claude 5.5 5h 滚动池");
-  assert.equal(advHarvest5h[1]?.pool, "5h 滚动池待唤醒");
+  assert.equal(advHarvest5h.length, 1, "AGY Claude pool should not emit a one-click wakeup tip");
+
+  const advGeminiIdle = buildQuotaAdvisor([
+    { pool: "agy_gemini_weekly", pct: 70, pct_5h: 100, pct_weekly: 70, meta: { window_5h: { remaining_pct: 100, reset_text: "待唤醒（首请求启动 5h 计时）", idle_unstarted: true }, window_weekly: { remaining_pct: 70 } } },
+    { pool: "agy_claude_5h", pct: 75, pct_5h: 95, pct_weekly: 75, meta: {} },
+  ]);
+  assert.equal(advGeminiIdle.some((a) => a.pool === "5h 滚动池待唤醒" && a.title.includes("Gemini 4")), true);
 
   const advBalanced = buildQuotaAdvisor([
     { pool: "agy_gemini_weekly", pct: 80, pct_5h: 100, pct_weekly: 80, meta: {} },

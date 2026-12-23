@@ -8,7 +8,6 @@
   let historyNavIndex = -1;
   let historySavedDraft = "";
   let draftSaveTimer = null;
-  let lastKnownExternalMtime = 0;
   let selectedDiffFile = "";
   let latestChangesSummary = null;
   let recentToolEvents = [];
@@ -1300,22 +1299,7 @@
     } catch {}
   }
 
-  // ===== 8. EXTERNAL CONTEXT SYNC & ONE-CLICK HANDOFF =====
-  async function pollExternalSyncStatus() {
-    try {
-      const res = await api("/api/cooperation/sync/external-status");
-      const mtime = Number(res.latest_mtime_ms || 0);
-      const pill = document.getElementById("extSyncPill");
-      if (!pill) return;
-      if (lastKnownExternalMtime === 0) {
-        lastKnownExternalMtime = mtime;
-      } else if (mtime > lastKnownExternalMtime) {
-        lastKnownExternalMtime = mtime;
-        pill.classList.add("visible");
-      }
-    } catch {}
-  }
-
+  // ===== 8. RESEARCH NOTE & ONE-CLICK HANDOFF =====
   async function saveResearchNote({ append = false } = {}) {
     if (!activeWorkspace.active_workspace) {
       toast("请先绑定当前项目工作区");
@@ -1461,8 +1445,6 @@
       refreshWorkspaceBar().then(() => scheduleQueueAutomation({ workspaceChanged: true }));
     } else if (eventName === "verify_gate" && payload) {
       renderVerifyGate(payload);
-    } else if (eventName === "external_sync") {
-      document.getElementById("extSyncPill")?.classList.add("visible");
     } else if (eventName === "session_budget_warn" || eventName === "session_budget_reset") {
       window.__onSessionBudgetEvent?.(eventName, payload);
     }
@@ -1565,25 +1547,6 @@
     if (dirtyBtn) {
       dirtyBtn.onclick = () => {
         document.querySelector('.tab-btn[data-tab="changes"]')?.click();
-      };
-    }
-
-    const extPill = document.getElementById("extSyncPill");
-    if (extPill) {
-      extPill.onclick = async () => {
-        try {
-          const res = await api("/api/cooperation/sync/pull-summary", { method: "POST", body: JSON.stringify({}) });
-          extPill.classList.remove("visible");
-          addAttachedChip({
-            kind: "handoff",
-            label: "+ 交接进度最新更新",
-            text: res.summary,
-          });
-          document.querySelector('.tab-btn[data-tab="queue"]')?.click();
-          toast("已把最新交接进度附带到队列输入框，发送后 Gemini 接着做");
-        } catch (err) {
-          toast("拉取外部进展失败：" + err.message);
-        }
       };
     }
 
@@ -1851,10 +1814,8 @@
     loadHistoryForSession(getSessionKey());
     refreshVerifyGate(getSessionKey());
     scheduleQueueAutomation({ delay: 900 });
-    pollExternalSyncStatus();
     setInterval(() => {
       if (!document.hidden) {
-        pollExternalSyncStatus();
         renderBottomBar();
       }
     }, 15000);

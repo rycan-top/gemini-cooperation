@@ -116,7 +116,7 @@ try {
   const hubCfgPath = path.join(tmpDir, "mcp-hub.json");
   saveExternalMcpConfig(
     {
-      "jd-code": { url: "http://channel-agent.jd.com/mcp/code", transport: "streamable_http", headers: { Authorization: "Bearer ${JD_TOKEN}" } },
+      "context7": { url: "https://mcp.example.com/mcp/docs", transport: "streamable_http", headers: { Authorization: "Bearer ${API_TOKEN}" } },
       "legacy-sse": { url: "http://127.0.0.1:9001/sse", transport: "sse" },
       "local-stdio": { command: "npx", args: ["-y", "@modelcontextprotocol/server-memory"] },
     },
@@ -124,14 +124,14 @@ try {
   );
   const loadedHub = loadExternalMcpConfig(hubCfgPath);
   assert.equal(Object.keys(loadedHub).length, 3);
-  assert.equal(assertSafeExternalUrl("http://channel-agent.jd.com/mcp/code").hostname, "channel-agent.jd.com");
+  assert.equal(assertSafeExternalUrl("https://mcp.example.com/mcp/docs").hostname, "mcp.example.com");
   assert.throws(() => assertSafeExternalUrl("http://169.254.169.254/latest/meta-data/"), /Blocked SSRF/);
   assert.throws(() => assertSafeExternalUrl("file:///etc/passwd"), /Blocked external MCP URL scheme/);
 
   // 7. Smart HTTP / JSON / bare-URL auto-completion into mcp-hub.json
   const uiHubPath = path.join(tmpDir, "ui-mcp-hub.json");
-  const rBare = await parseAndUpsertExternalMcpInput({ raw_json: "http://channel-agent.jd.com/mcp/code" }, uiHubPath);
-  assert.deepEqual(rBare.added, ["channel-agent-code"]);
+  const rBare = await parseAndUpsertExternalMcpInput({ raw_json: "https://mcp.example.com/mcp/docs" }, uiHubPath);
+  assert.deepEqual(rBare.added, ["mcp-docs"]);
   const rJson = await parseAndUpsertExternalMcpInput(
     { raw_json: JSON.stringify({ mcpServers: { "my-sse": { url: "http://127.0.0.1:9009/sse" }, "my-stdio": { command: "npx", args: ["-y", "demo"] } } }) },
     uiHubPath,

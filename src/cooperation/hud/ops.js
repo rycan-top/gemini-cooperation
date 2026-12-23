@@ -936,16 +936,15 @@
     root.innerHTML =
       '<div class="ops-inline-row">' +
         '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
-          '<span class="news-badge ' + (wb.online ? "ok" : "") + '">' + (wb.online ? '<span class="ink-dot ok" style="margin-right:5px;"></span>Gemini Web 扩展在线' : '<span class="ink-dot" style="margin-right:5px;"></span>Gemini Web 扩展未连接') + '</span>' +
-          '<span class="news-badge ok"><span class="ink-dot ok" style="margin-right:5px;"></span>Gemini.app 协作队列就绪</span>' +
+          '<span class="news-badge ' + (wb.online ? "ok" : "") + '">' + (wb.online ? '<span class="ink-dot ok" style="margin-right:5px;"></span>Web 扩展在线' : '<span class="ink-dot" style="margin-right:5px;"></span>Web 扩展未连接') + '</span>' +
+          '<span class="news-badge ok"><span class="ink-dot ok" style="margin-right:5px;"></span>Gemini.app 队列就绪</span>' +
         '</div>' +
         '<button id="btnRefreshResearchBridge" class="btn xs" type="button">刷新</button>' +
       '</div>' +
-      '<div class="card-meta" style="margin-top:4px;">不用装浏览器扩展也能用：没装时自动改走 Gemini.app 排队执行，结论自动回传。装了扩展则可走网页版 Gemini。触发方式：在 agy / Claude Code / Muse 里说「让 Gemini 调研 …」即可，这里只看进度和结论。</div>' +
       jobsHtml;
 
     const refBtn = document.getElementById("btnRefreshResearchBridge");
-    if (refBtn) refBtn.onclick = () => refreshResearchJobs();
+    if (refBtn) refBtn.onclick = () => refreshResearchJobs(true);
     bindResearchActions(root);
   }
 
@@ -960,8 +959,8 @@
       if (pinFold && !pinFold.open) pinFold.open = true;
     }
     if (jobCount > 0) {
-      const resFold = document.getElementById("mcpFoldResearch");
-      if (resFold && !resFold.open) resFold.open = true;
+      const collabFold = document.getElementById("mcpFoldLocalAgents");
+      if (collabFold && !collabFold.open) collabFold.open = true;
     }
     if (!badge) return;
     const total = pinCount + jobCount;
@@ -969,13 +968,35 @@
     badge.classList.toggle("visible", total > 0);
   }
 
-  async function refreshResearchJobs() {
+  async function refreshResearchJobs(interactive = false) {
+    const btn = document.getElementById("btnRefreshResearchBridge");
+    const statusEl = document.getElementById("researchScanStatus");
+    if (interactive && btn) {
+      btn.disabled = true;
+      btn.innerHTML = '<span class="mcp-spin-icon" aria-hidden="true"></span>刷新中…';
+    }
     try {
       researchState = await api("/api/cooperation/research/jobs?limit=15");
       renderResearchQueueBanner();
       renderResearchSettings();
       updateMcpTabBadge();
-    } catch {}
+      if (interactive) {
+        const nowStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+        if (statusEl) statusEl.innerHTML = '<span class="ink-dot ok" style="margin-right:4px;"></span>已刷新 ' + esc(nowStr);
+        toast("✓ 调研状态已刷新");
+      }
+    } catch (err) {
+      if (interactive) {
+        if (statusEl) statusEl.innerHTML = '<span class="ink-dot danger" style="margin-right:4px;"></span>刷新失败';
+        toast("刷新调研状态失败：" + (err?.message || err));
+      }
+    } finally {
+      const latestBtn = document.getElementById("btnRefreshResearchBridge");
+      if (latestBtn) {
+        latestBtn.disabled = false;
+        latestBtn.textContent = "刷新";
+      }
+    }
   }
 
   let longSessionConfig = {
@@ -1007,20 +1028,15 @@
       return;
     }
     const turnLimit = longSessionConfig.turnThreshold + Number(longSessionState.snoozeExtraTurns[key] || 0);
-    const charLimit = longSessionConfig.charThreshold + Number(longSessionState.snoozeExtraChars[key] || 0);
     const hitTurns = longSessionState.turns >= turnLimit;
-    const hitChars = longSessionState.mcpChars >= charLimit;
-    if (!hitTurns && !hitChars) {
+    if (!hitTurns) {
       banner.style.display = "none";
       return;
     }
-    const reasons = [];
-    if (hitTurns) reasons.push("已对话 " + longSessionState.turns + " 轮（阈值 " + turnLimit + "）");
-    if (hitChars) reasons.push("MCP 累计回传 ~" + Math.round(longSessionState.mcpChars / 1000) + "k 字符");
     const titlePrefix = longSessionState.sessionTitle && longSessionState.sessionTitle !== "当前会话"
       ? ("「" + longSessionState.sessionTitle + "」")
       : "当前会话";
-    textEl.textContent = titlePrefix + reasons.join(" · ") + "，建议压缩交接新开会话以省 Token";
+    textEl.textContent = titlePrefix + "已对话 " + longSessionState.turns + " 轮（阈值 " + turnLimit + "），建议压缩交接新开会话以省 Token";
     banner.style.display = "flex";
   }
 
@@ -1196,16 +1212,52 @@
   document.getElementById("chkLongSessionRemindEnabled")?.addEventListener("change", (e) => {
     saveReplyNotifyConfig({ long_session_remind_enabled: Boolean(e.currentTarget.checked) });
   });
-  document.getElementById("inpLongSessionTurns")?.addEventListener("change", (e) => {
-    const val = Math.max(5, Math.min(200, Math.round(Number(e.currentTarget.value || 20))));
-    e.currentTarget.value = String(val);
-    saveReplyNotifyConfig({ long_session_turn_threshold: val });
-  });
-  document.getElementById("inpLongSessionCharsK")?.addEventListener("change", (e) => {
-    const kVal = Math.max(20, Math.min(500, Math.round(Number(e.currentTarget.value || 70))));
-    e.currentTarget.value = String(kVal);
-    saveReplyNotifyConfig({ long_session_char_threshold: kVal * 1000 });
-  });
+  const inpLsTurnsEl = document.getElementById("inpLongSessionTurns");
+  if (inpLsTurnsEl) {
+    let lastSavedTurns = null;
+    const commitLongSessionTurns = () => {
+      const val = Math.max(5, Math.min(200, Math.round(Number(inpLsTurnsEl.value || 20))));
+      inpLsTurnsEl.value = String(val);
+      if (lastSavedTurns === val) return;
+      lastSavedTurns = val;
+      saveReplyNotifyConfig({ long_session_turn_threshold: val });
+    };
+    inpLsTurnsEl.addEventListener("focus", () => {
+      lastSavedTurns = Number(inpLsTurnsEl.value);
+    });
+    inpLsTurnsEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        lastSavedTurns = null;
+        commitLongSessionTurns();
+        inpLsTurnsEl.blur();
+      }
+    });
+    inpLsTurnsEl.addEventListener("change", commitLongSessionTurns);
+  }
+  const inpLsCharsEl = document.getElementById("inpLongSessionCharsK");
+  if (inpLsCharsEl) {
+    let lastSavedCharsK = null;
+    const commitLongSessionCharsK = () => {
+      const kVal = Math.max(20, Math.min(500, Math.round(Number(inpLsCharsEl.value || 70))));
+      inpLsCharsEl.value = String(kVal);
+      if (lastSavedCharsK === kVal) return;
+      lastSavedCharsK = kVal;
+      saveReplyNotifyConfig({ long_session_char_threshold: kVal * 1000 });
+    };
+    inpLsCharsEl.addEventListener("focus", () => {
+      lastSavedCharsK = Number(inpLsCharsEl.value);
+    });
+    inpLsCharsEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        lastSavedCharsK = null;
+        commitLongSessionCharsK();
+        inpLsCharsEl.blur();
+      }
+    });
+    inpLsCharsEl.addEventListener("change", commitLongSessionCharsK);
+  }
   document.getElementById("btnTestReplyNotify")?.addEventListener("click", () => {
     if (window.webkit?.messageHandlers?.testReplyNotify) {
       window.webkit.messageHandlers.testReplyNotify.postMessage({});
@@ -1262,18 +1314,24 @@
   function renderExternalMcpHubView(data) {
     const listEl = document.getElementById("mcpHubServersList");
     const metaEl = document.getElementById("mcpHubSummaryMeta");
-    const pathEl = document.getElementById("mcpHubConfigPathMeta");
+    const refreshBtn = document.getElementById("btnMcpHubRefresh");
+    const scanBtn = document.getElementById("btnMcpHubScanImport");
     if (!listEl) return;
-    if (pathEl && data?.config_path) pathEl.textContent = data.config_path;
+    if (refreshBtn && data?.config_path) {
+      refreshBtn.title = "刷新配置（保存于 " + data.config_path + "，热生效免重连）";
+    }
     const servers = Array.isArray(data?.servers) ? data.servers : [];
     const discovered = Array.isArray(data?.discovered) ? data.discovered : [];
+    if (scanBtn) {
+      scanBtn.textContent = discovered.length > 0 ? ("导入本机 (" + discovered.length + ")") : "导入本机 IDE";
+    }
     if (metaEl) {
       metaEl.textContent = servers.length
-        ? ("已配置 " + servers.length + " 个外部服务 · 零 Schema 开销")
-        : ("未配置 · 可扫描本机 " + discovered.length + " 个 IDE/Codex 服务");
+        ? ("已配置 " + servers.length + " 个")
+        : (discovered.length > 0 ? ("未配置 · 可导入 " + discovered.length + " 个本机服务") : "未配置");
     }
     if (!servers.length) {
-      listEl.innerHTML = '<div class="card-meta">尚未配置外部 MCP。可直接填下方 HTTP/SSE 链接、粘贴 JSON，或点「扫描导入 Codex/IDE」。</div>';
+      listEl.innerHTML = '<div class="card-meta">暂无外部服务，粘贴链接或 JSON 即可添加（热生效、免重连）。</div>';
       return;
     }
     listEl.innerHTML = servers
@@ -1317,37 +1375,50 @@
   document.getElementById("mcpFoldExternalHub")?.addEventListener("toggle", (e) => {
     if (e.currentTarget.open) refreshExternalMcpHub();
   });
-  // ===== 本机多智能体派单面板（按安装事实动态展示 + 前2置顶/其余折叠 + 可选自定义 CLI）=====
+  // ===== 多智能体协同 · 本机派单面板（Magpie 极简风格：隐藏原始路径 + 扫描动效 + 状态反馈 + 手动一键探活）=====
   let localAgentsExpanded = false;
   let localAgentsCustomOpen = false;
+  let localAgentsCustomAdvOpen = false;
+  let localAgentsScanning = false;
+  let localAgentsProbing = false;
+  let localAgentsLastData = null;
+  let localAgentsProbeResults = {};
   function localAgentRow(a) {
     const channelLabel = { cli: "命令行", cdp: "桌面直达", queue: "合作队列", none: "仅检测" }[a.channel] || a.channel;
     const dispatchable = a.dispatchable !== undefined ? Boolean(a.dispatchable) : (a.channel === "cli" || a.channel === "cdp");
-    const meta = [];
-    if (a.model) meta.push((a.model_provider ? a.model_provider + "/" : "") + a.model);
-    if (a.quota?.plan) meta.push(a.quota.plan);
-    for (const w of a.quota?.windows || []) meta.push(w.label + " 已用 " + w.usedPercent + "%");
-    if (a.channel === "none" && a.channel_note) meta.push(a.channel_note);
-    else if (a.channel === "queue" && a.channel_note) meta.push(a.channel_note);
-    else meta.push(a.binary || a.bundle || "");
+    const isOn = dispatchable && Boolean(a.enabled);
+    const subParts = [];
+    if (a.model) subParts.push((a.model_provider ? a.model_provider + "/" : "") + a.model);
+    if (a.quota?.plan) subParts.push(a.quota.plan);
+    for (const w of a.quota?.windows || []) subParts.push(w.label + " 已用 " + w.usedPercent + "%");
+    if ((a.channel === "none" || a.channel === "queue") && a.channel_note) subParts.push(a.channel_note);
+    const tooltipPath = [a.binary || a.bundle || "", a.source === "nvm_fallback" ? "非当前 nvm 环境（已自动注入 PATH）" : ""].filter(Boolean).join(" · ");
+    const probe = localAgentsProbeResults[a.id] || null;
+    const probeSec = probe && typeof probe.elapsed_ms === "number" ? (" " + (probe.elapsed_ms / 1000).toFixed(1) + "s") : "";
+    const probeBadge = probe
+      ? (probe.ok
+          ? '<span class="news-badge ok" title="' + esc("探活响应：" + (probe.output || "OK")) + '">✓ OK' + esc(probeSec) + '</span>'
+          : '<span class="news-badge bad" title="' + esc("探活失败：" + (probe.error || probe.output || "未知错误")) + '">✗ 失败' + esc(probeSec) + '</span>')
+      : "";
     const rightCtrl = dispatchable
-      ? '<div style="display:flex;align-items:center;gap:6px;white-space:nowrap;">' +
-          (a.source === "custom" ? '<button type="button" class="btn xs ghost" data-agent-remove="' + esc(a.id) + '">移除</button>' : '') +
-          '<label class="card-meta" style="display:flex;align-items:center;gap:4px;white-space:nowrap;">' +
-            '<input type="checkbox" data-agent-toggle="' + esc(a.id) + '"' + (a.enabled ? " checked" : "") + ' />可派活' +
+      ? '<div style="display:flex;align-items:center;gap:6px;white-space:nowrap;flex-shrink:0;">' +
+          (a.source === "custom" ? '<button type="button" class="btn xs ghost" data-agent-remove="' + esc(a.id) + '" title="移除自定义 CLI" style="padding:1px 5px;">×</button>' : '') +
+          '<label class="local-agent-toggle" title="开启后允许向该 AI 派单（派单前仍会先经你确认；关闭时经你确认派单也会按需自动开启）">' +
+            '<input type="checkbox" data-agent-toggle="' + esc(a.id) + '"' + (a.enabled ? " checked" : "") + ' /><span>可派活</span>' +
           '</label>' +
         '</div>'
-      : '<span class="tag-quiet" style="white-space:nowrap;">' + esc(a.channel === "queue" ? "走合作队列" : "仅检测") + '</span>';
+      : '<span class="tag-quiet" style="white-space:nowrap;flex-shrink:0;">' + esc(a.channel === "queue" ? "走队列" : "仅检测") + '</span>';
     return (
-      '<div style="display:flex;align-items:center;gap:8px;padding:7px 9px;border:1px solid var(--border);border-radius:var(--r-md);">' +
+      '<div class="local-agent-pill' + (isOn ? ' is-on' : '') + '"' + (tooltipPath ? (' title="' + esc(tooltipPath) + '"') : '') + '>' +
         '<div style="min-width:0;flex:1;">' +
           '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
-            '<strong style="font-size:12px;">' + esc(a.label) + '</strong>' +
+            '<span class="ink-dot' + (isOn ? ' ok' : '') + '"></span>' +
+            '<strong style="font-size:12.5px;">' + esc(a.label) + '</strong>' +
             '<span class="tag-quiet">' + esc(channelLabel) + '</span>' +
-            (a.source === "nvm_fallback" ? '<span class="tag-quiet">旧 nvm 环境</span>' : '') +
             (a.source === "custom" ? '<span class="tag-quiet">自定义</span>' : '') +
+            probeBadge +
           '</div>' +
-          '<div class="card-meta" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(meta.filter(Boolean).join(" · ")) + '</div>' +
+          (subParts.length ? '<div class="card-meta" style="margin-top:2px;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(subParts.join(" · ")) + '</div>' : '') +
         '</div>' +
         rightCtrl +
       '</div>'
@@ -1357,40 +1428,48 @@
     const root = document.getElementById("localAgentsRoot");
     const metaEl = document.getElementById("localAgentsSummaryMeta");
     if (!root || !data) return;
+    localAgentsLastData = data;
     const agents = Array.isArray(data.agents) ? data.agents : [];
     const byId = Object.fromEntries(agents.map((a) => [a.id, a]));
     const display = data.display || { pinned: [], folded: [] };
     const installedCount = agents.length;
     const enabledCount = agents.filter((a) => (a.dispatchable ?? (a.channel === "cli" || a.channel === "cdp")) && a.enabled).length;
-    if (metaEl) metaEl.textContent = "已装 " + installedCount + " 个 · 可派活 " + enabledCount + " 个";
-    const section = (title, ids) => ids.length
-      ? '<div class="card-meta" style="margin:8px 0 4px;">' + esc(title) + '</div>' +
-        '<div style="display:flex;flex-direction:column;gap:6px;">' + ids.map((id) => byId[id] ? localAgentRow(byId[id]) : "").join("") + '</div>'
+    if (metaEl) metaEl.textContent = "已装 " + installedCount + " · 可派活 " + enabledCount + " · 含反向调研";
+    const section = (ids) => ids.length
+      ? '<div class="local-agents-grid" style="margin-top:6px;">' + ids.map((id) => byId[id] ? localAgentRow(byId[id]) : "").join("") + '</div>'
       : "";
     let html = "";
     if (!installedCount) {
       html = '<div class="card-meta">本机暂未检测到已安装的 AI 命令行或桌面客户端。</div>';
     } else {
-      html = '<div style="display:flex;flex-direction:column;gap:6px;">'
+      html = '<div class="local-agents-grid">'
         + (display.pinned || []).map((id) => byId[id] ? localAgentRow(byId[id]) : "").join("") + '</div>';
       if ((display.folded || []).length) {
         html += localAgentsExpanded
-          ? section("其余已安装", display.folded)
-            + '<button type="button" class="btn xs ghost" id="btnLocalAgentsFold" style="margin-top:6px;">收起</button>'
-          : '<button type="button" class="btn xs ghost" id="btnLocalAgentsFold" style="margin-top:6px;">显示其余 ' + display.folded.length + ' 个 ▾</button>';
+          ? section(display.folded)
+            + '<button type="button" class="btn xs ghost" id="btnLocalAgentsFold" style="margin-top:6px;">收起其余</button>'
+          : '<button type="button" class="btn xs ghost" id="btnLocalAgentsFold" style="margin-top:6px;">展开其余 ' + display.folded.length + ' 个 ▾</button>';
       }
     }
     html += '<div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--border);">' +
       '<button type="button" class="btn xs ghost" id="btnLocalAgentsCustomToggle">' + (localAgentsCustomOpen ? '收起自定义 CLI' : '+ 添加自定义 CLI') + '</button>' +
       (localAgentsCustomOpen
-        ? '<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px;">' +
-            '<input id="customAgentId" type="text" placeholder="标识 ID，如 my-cli" />' +
-            '<input id="customAgentLabel" type="text" placeholder="显示名（可选）" />' +
-            '<input id="customAgentBin" type="text" style="grid-column:1/-1;" placeholder="可执行文件绝对路径，如 /usr/local/bin/my-cli" />' +
-            '<input id="customAgentArgs" type="text" style="grid-column:1/-1;" placeholder="参数模板（默认 {prompt}，例如 -p {prompt}）" />' +
-            '<div style="grid-column:1/-1;display:flex;justify-content:flex-end;">' +
-              '<button type="button" class="btn xs primary" id="btnLocalAgentsCustomSave">保存并加入列表</button>' +
+        ? '<div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">' +
+            '<div style="display:flex;gap:6px;align-items:center;">' +
+              '<input id="customAgentCmd" type="text" style="flex:1;min-width:0;" placeholder="输入命令名，如 kimi 或 my-cli -p（自动查找路径）" />' +
+              '<button type="button" class="btn xs primary" id="btnLocalAgentsCustomSave" style="flex-shrink:0;">添加</button>' +
             '</div>' +
+            '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">' +
+              '<button type="button" class="btn xs ghost" id="btnLocalAgentsCustomAdvToggle">' + (localAgentsCustomAdvOpen ? '更多选项 ▾' : '更多选项 ▸') + '</button>' +
+              '<span class="card-meta">自动识别本机路径与名称</span>' +
+            '</div>' +
+            (localAgentsCustomAdvOpen
+              ? '<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">' +
+                  '<input id="customAgentLabel" type="text" placeholder="显示名（可选）" />' +
+                  '<input id="customAgentId" type="text" placeholder="标识 ID（可选，默认取命令名）" />' +
+                  '<input id="customAgentArgs" type="text" style="grid-column:1/-1;" placeholder="参数模板（可选，默认直接追加提示词，如 -p {prompt}）" />' +
+                '</div>'
+              : '') +
           '</div>'
         : '') +
       '</div>';
@@ -1401,23 +1480,40 @@
     });
     root.querySelector("#btnLocalAgentsCustomToggle")?.addEventListener("click", () => {
       localAgentsCustomOpen = !localAgentsCustomOpen;
+      if (!localAgentsCustomOpen) localAgentsCustomAdvOpen = false;
       renderLocalAgentsView(data);
     });
-    root.querySelector("#btnLocalAgentsCustomSave")?.addEventListener("click", async () => {
+    root.querySelector("#btnLocalAgentsCustomAdvToggle")?.addEventListener("click", () => {
+      const prevCmd = root.querySelector("#customAgentCmd")?.value || "";
+      localAgentsCustomAdvOpen = !localAgentsCustomAdvOpen;
+      renderLocalAgentsView(data);
+      const nextCmd = root.querySelector("#customAgentCmd");
+      if (nextCmd && prevCmd) nextCmd.value = prevCmd;
+    });
+    const submitCustomAgent = async () => {
+      const command = root.querySelector("#customAgentCmd")?.value?.trim() || "";
       const id = root.querySelector("#customAgentId")?.value?.trim() || "";
       const label = root.querySelector("#customAgentLabel")?.value?.trim() || "";
-      const binary = root.querySelector("#customAgentBin")?.value?.trim() || "";
       const args_template = root.querySelector("#customAgentArgs")?.value?.trim() || "";
+      if (!command) return toast("请先输入命令名，例如 kimi 或 my-cli -p");
       try {
         const res = await api("/api/cooperation/agents/custom", {
           method: "POST",
-          body: JSON.stringify({ id, label, binary, args_template }),
+          body: JSON.stringify({ command, id, label, args_template }),
         });
         localAgentsCustomOpen = false;
+        localAgentsCustomAdvOpen = false;
         renderLocalAgentsView(res);
-        toast("✓ 已登记自定义 CLI：" + id);
+        toast("✓ 已添加自定义 CLI：" + (res?.custom?.label || res?.custom?.id || command));
       } catch (err) {
-        toast("保存失败：" + (err?.message || err));
+        toast("添加失败：" + (err?.message || err));
+      }
+    };
+    root.querySelector("#btnLocalAgentsCustomSave")?.addEventListener("click", submitCustomAgent);
+    root.querySelector("#customAgentCmd")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submitCustomAgent();
       }
     });
     root.querySelectorAll("button[data-agent-remove]").forEach((btn) => {
@@ -1448,19 +1544,109 @@
       });
     });
   }
-  async function refreshLocalAgents(force) {
+  async function refreshLocalAgents(force, interactive = false) {
+    if (localAgentsScanning) return;
+    localAgentsScanning = true;
+    const btn = document.getElementById("btnLocalAgentsRefresh");
+    const root = document.getElementById("localAgentsRoot");
+    const statusEl = document.getElementById("localAgentsScanStatus");
+    const startedAt = Date.now();
+    if (btn) {
+      btn.disabled = true;
+      btn.innerHTML = '<span class="mcp-spin-icon" aria-hidden="true"></span>检测中…';
+    }
+    if (root) root.classList.add("is-scanning");
+    if (statusEl) statusEl.innerHTML = '<span class="mcp-spin-icon" aria-hidden="true"></span>正在扫描本机 AI…';
     try {
       const res = await api("/api/cooperation/agents" + (force ? "?refresh=1" : ""));
+      // Keep brief visual feedback (~260ms min) on manual clicks so user clearly sees scan start -> finish
+      if (interactive) {
+        const elapsed = Date.now() - startedAt;
+        if (elapsed < 260) await new Promise((r) => setTimeout(r, 260 - elapsed));
+      }
       renderLocalAgentsView(res);
+      const agents = Array.isArray(res?.agents) ? res.agents : [];
+      const enabledCount = agents.filter((a) => (a.dispatchable ?? (a.channel === "cli" || a.channel === "cdp")) && a.enabled).length;
+      const nowStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      if (statusEl) {
+        statusEl.innerHTML = '<span class="ink-dot ok" style="margin-right:4px;"></span>检测完成 · 已装 ' + agents.length + ' 个（' + esc(nowStr) + '）';
+      }
+      if (interactive) {
+        toast("✓ 检测完成：本机已装 " + agents.length + " 个 AI（可派活 " + enabledCount + " 个）");
+      }
     } catch (err) {
-      const root = document.getElementById("localAgentsRoot");
       if (root) root.innerHTML = '<div class="card-meta">检测失败：' + esc(err?.message || err) + '</div>';
+      if (statusEl) statusEl.innerHTML = '<span class="ink-dot danger" style="margin-right:4px;"></span>检测失败';
+      if (interactive) toast("检测失败：" + (err?.message || err));
+    } finally {
+      localAgentsScanning = false;
+      if (root) root.classList.remove("is-scanning");
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "重新检测";
+      }
+    }
+  }
+  async function probeLocalAgents() {
+    if (localAgentsProbing || localAgentsScanning) return;
+    localAgentsProbing = true;
+    const btn = document.getElementById("btnLocalAgentsProbe");
+    const refreshBtn = document.getElementById("btnLocalAgentsRefresh");
+    const statusEl = document.getElementById("localAgentsScanStatus");
+    if (btn) {
+      btn.disabled = true;
+      btn.innerHTML = '<span class="mcp-spin-icon" aria-hidden="true"></span>探活中…';
+    }
+    if (refreshBtn) refreshBtn.disabled = true;
+    if (statusEl) statusEl.innerHTML = '<span class="mcp-spin-icon" aria-hidden="true"></span>正在向已开启的 CLI 发送「只回复 OK」探活…';
+    try {
+      const res = await api("/api/cooperation/agents/probe", { method: "POST", body: "{}" });
+      const results = Array.isArray(res?.results) ? res.results : [];
+      const nextMap = {};
+      for (const r of results) {
+        if (r && r.id) nextMap[r.id] = r;
+      }
+      localAgentsProbeResults = nextMap;
+      if (localAgentsLastData) {
+        // Auto-expand folded section when probe covered folded CLI agents so user sees all badges
+        const folded = localAgentsLastData.display?.folded || [];
+        if (folded.some((id) => Boolean(nextMap[id]))) localAgentsExpanded = true;
+        renderLocalAgentsView(localAgentsLastData);
+      }
+      const nowStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      if (!results.length) {
+        if (statusEl) statusEl.innerHTML = '<span class="ink-dot" style="margin-right:4px;"></span>无可探活的已开启 CLI';
+        toast("当前没有已开启的命令行 AI，请先打开至少一个开关");
+      } else {
+        const passed = Number(res.passed || 0);
+        const total = results.length;
+        if (statusEl) {
+          statusEl.innerHTML = '<span class="ink-dot ' + (passed === total ? 'ok' : 'warn') + '" style="margin-right:4px;"></span>探活完成 · ' + passed + '/' + total + ' 连通（' + esc(nowStr) + '）';
+        }
+        toast(passed === total
+          ? ("✓ 全部 " + total + " 个已开启 CLI 探活通过")
+          : ("探活完成：" + passed + "/" + total + " 连通，失败项可悬停查看原因"));
+      }
+    } catch (err) {
+      if (statusEl) statusEl.innerHTML = '<span class="ink-dot danger" style="margin-right:4px;"></span>探活失败';
+      toast("探活失败：" + (err?.message || err));
+    } finally {
+      localAgentsProbing = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "一键探活";
+      }
+      if (refreshBtn) refreshBtn.disabled = false;
     }
   }
   document.getElementById("mcpFoldLocalAgents")?.addEventListener("toggle", (e) => {
-    if (e.currentTarget.open) refreshLocalAgents(false);
+    if (e.currentTarget.open) {
+      refreshLocalAgents(false, false);
+      refreshResearchJobs(false);
+    }
   });
-  document.getElementById("btnLocalAgentsRefresh")?.addEventListener("click", () => refreshLocalAgents(true));
+  document.getElementById("btnLocalAgentsRefresh")?.addEventListener("click", () => refreshLocalAgents(true, true));
+  document.getElementById("btnLocalAgentsProbe")?.addEventListener("click", () => probeLocalAgents());
 
   document.getElementById("btnMcpHubRefresh")?.addEventListener("click", refreshExternalMcpHub);
   document.getElementById("btnMcpHubScanImport")?.addEventListener("click", async () => {
@@ -1473,51 +1659,65 @@
       toast("扫描导入失败：" + (err?.message || err));
     }
   });
-  document.querySelectorAll("button[data-hub-input-mode]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const mode = btn.dataset.hubInputMode === "json" ? "json" : "http";
-      document.querySelectorAll("button[data-hub-input-mode]").forEach((b) => b.classList.toggle("active", b === btn));
-      const httpForm = document.getElementById("mcpHubHttpForm");
-      const jsonForm = document.getElementById("mcpHubJsonForm");
-      if (httpForm) httpForm.style.display = mode === "http" ? "flex" : "none";
-      if (jsonForm) jsonForm.style.display = mode === "json" ? "flex" : "none";
-    });
-  });
+  function setMcpHubSubPanel(panel) {
+    const optsEl = document.getElementById("mcpHubAdvOpts");
+    const jsonEl = document.getElementById("mcpHubJsonForm");
+    const optsBtn = document.getElementById("btnMcpHubToggleOpts");
+    const jsonBtn = document.getElementById("btnMcpHubToggleJson");
+    const showOpts = panel === "opts" && optsEl?.style.display === "none";
+    const showJson = panel === "json" && jsonEl?.style.display === "none";
+    if (optsEl) optsEl.style.display = showOpts ? "flex" : "none";
+    if (jsonEl) jsonEl.style.display = showJson ? "flex" : "none";
+    if (optsBtn) optsBtn.textContent = showOpts ? "名称与鉴权 ▾" : "名称与鉴权 ▸";
+    if (jsonBtn) jsonBtn.textContent = showJson ? "多行 JSON ▾" : "多行 JSON ▸";
+  }
+  document.getElementById("btnMcpHubToggleOpts")?.addEventListener("click", () => setMcpHubSubPanel("opts"));
+  document.getElementById("btnMcpHubToggleJson")?.addEventListener("click", () => setMcpHubSubPanel("json"));
   document.querySelectorAll("button[data-hub-transport]").forEach((btn) => {
     btn.addEventListener("click", () => {
       mcpHubSelectedTransport = String(btn.dataset.hubTransport || "auto");
       document.querySelectorAll("button[data-hub-transport]").forEach((b) => b.classList.toggle("active", b === btn));
     });
   });
-  document.getElementById("btnMcpHubSaveHttp")?.addEventListener("click", async () => {
+  async function submitMcpHubQuickAdd() {
     const nameEl = document.getElementById("inpMcpHubName");
     const urlEl = document.getElementById("inpMcpHubUrl");
     const authEl = document.getElementById("inpMcpHubAuth");
-    const urlVal = String(urlEl?.value || "").trim();
-    if (!urlVal) return toast("请先填入 http(s):// MCP 链接");
+    const inputVal = String(urlEl?.value || "").trim();
+    if (!inputVal) return toast("请先粘贴 MCP 链接或 JSON");
+    const payload = inputVal.startsWith("{")
+      ? { raw_json: inputVal }
+      : {
+          name: String(nameEl?.value || "").trim(),
+          url: inputVal,
+          transport: mcpHubSelectedTransport,
+          auth_header: String(authEl?.value || "").trim(),
+        };
     try {
       const res = await api("/api/cooperation/mcp-hub/import", {
         method: "POST",
-        body: JSON.stringify({
-          name: String(nameEl?.value || "").trim(),
-          url: urlVal,
-          transport: mcpHubSelectedTransport,
-          auth_header: String(authEl?.value || "").trim(),
-        }),
+        body: JSON.stringify(payload),
       });
       renderExternalMcpHubView(res);
       if (nameEl) nameEl.value = "";
       if (urlEl) urlEl.value = "";
       if (authEl) authEl.value = "";
-      toast("✓ 已同步写入 mcp-hub.json：" + (res?.added || []).join("、"));
+      toast("✓ 已添加外部 MCP：" + (res?.added || []).join("、"));
     } catch (err) {
-      toast("保存失败：" + (err?.message || err));
+      toast("添加失败：" + (err?.message || err));
+    }
+  }
+  document.getElementById("btnMcpHubSaveHttp")?.addEventListener("click", submitMcpHubQuickAdd);
+  document.getElementById("inpMcpHubUrl")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      submitMcpHubQuickAdd();
     }
   });
   document.getElementById("btnMcpHubSaveJson")?.addEventListener("click", async () => {
     const txtEl = document.getElementById("txtMcpHubRawJson");
     const raw = String(txtEl?.value || "").trim();
-    if (!raw) return toast("请先粘贴 JSON 配置或 http(s):// 链接");
+    if (!raw) return toast("请先粘贴 JSON 配置或 MCP 链接");
     try {
       const res = await api("/api/cooperation/mcp-hub/import", {
         method: "POST",
@@ -1525,7 +1725,8 @@
       });
       renderExternalMcpHubView(res);
       if (txtEl) txtEl.value = "";
-      toast("✓ 已解析并自动补全写入：" + (res?.added || []).join("、"));
+      setMcpHubSubPanel("");
+      toast("✓ 已导入外部 MCP：" + (res?.added || []).join("、"));
     } catch (err) {
       toast("导入失败：" + (err?.message || err));
     }
@@ -1687,6 +1888,21 @@
   }
 
   // ===== 6. IN-APP AUDIT MODAL (NO EXTERNAL LINK JUMP) =====
+  let auditOnlyErrors = false;
+  function formatCompactAuditArgs(args) {
+    if (!args || typeof args !== "object") return "{}";
+    const parts = [];
+    for (const [k, v] of Object.entries(args)) {
+      if (v === undefined || v === null || v === "") continue;
+      let valStr = typeof v === "string"
+        ? v.replace(/^\/Users\/[^/]+\//, "~/").replace(/\s+/g, " ").trim()
+        : JSON.stringify(v);
+      if (valStr.length > 72) valStr = valStr.slice(0, 72) + "…";
+      parts.push(k + "=" + valStr);
+      if (parts.length >= 3) break;
+    }
+    return parts.length ? parts.join(" · ") : JSON.stringify(args);
+  }
   function renderAuditModalControl() {
     const bar = document.getElementById("auditModalCtrlBar");
     const badge = document.getElementById("auditModalCtrlBadge");
@@ -1717,7 +1933,43 @@
     const pathEl = document.getElementById("auditModalPathLabel");
     const contentEl = document.getElementById("auditModalContent");
     const countPill = document.getElementById("auditModalCountPill");
+    const traceBar = document.getElementById("auditModalTraceBar");
+    if (traceBar) traceBar.style.display = auditModalTab === "trace" ? "flex" : "none";
     if (!contentEl) return;
+
+    const formatAuditTimeShort = (iso) => {
+      if (!iso) return { short: "", full: "" };
+      try {
+        const d = new Date(iso);
+        if (!Number.isFinite(d.getTime())) return { short: String(iso), full: String(iso) };
+        const pad = (n) => String(n).padStart(2, "0");
+        return {
+          short: pad(d.getMonth() + 1) + "/" + pad(d.getDate()) + " " + pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds()),
+          full: d.toLocaleString("zh-CN", { hour12: false }),
+        };
+      } catch {
+        return { short: String(iso), full: String(iso) };
+      }
+    };
+    const formatBytesShort = (n) => {
+      const num = Number(n);
+      if (!Number.isFinite(num) || num < 0) return "-";
+      if (num >= 1024 * 1024) return (num / (1024 * 1024)).toFixed(1) + " MB";
+      if (num >= 1024) return (num / 1024).toFixed(1) + " KB";
+      return num + " B";
+    };
+
+    const copyIconHtml =
+      '<span class="audit-copy-indicator" aria-hidden="true">' +
+        '<svg class="audit-ico-copy" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>' +
+        '<svg class="audit-ico-check" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>' +
+      '</span>';
+    const flashRowCopied = (tr) => {
+      if (!tr) return;
+      tr.classList.add("is-copied");
+      clearTimeout(tr._copiedTimer);
+      tr._copiedTimer = setTimeout(() => tr.classList.remove("is-copied"), 1600);
+    };
 
     if (auditModalTab === "audit") {
       const all = Array.isArray(auditModalData.audit?.entries) ? auditModalData.audit.entries : [];
@@ -1732,12 +1984,15 @@
         return "";
       };
       const mcpRows = rows.filter((e) => Boolean(normalizeAuditCaller(e.caller)));
-      if (countPill) countPill.textContent = "审计 " + mcpRows.length + " 条";
+      const errRows = mcpRows.filter((e) => !e.ok);
+      if (auditOnlyErrors && !errRows.length) auditOnlyErrors = false;
+      const visibleRows = auditOnlyErrors ? errRows : mcpRows;
+      if (countPill) countPill.textContent = auditOnlyErrors ? ("仅看错误 " + visibleRows.length + " 条") : ("审计 " + mcpRows.length + " 条");
       if (!mcpRows.length) {
         contentEl.innerHTML = '<div class="empty">暂无匹配的审计记录</div>';
         return;
       }
-      const errCount = mcpRows.filter((e) => !e.ok).length;
+      const errCount = errRows.length;
       const errRate = mcpRows.length ? ((errCount / mcpRows.length) * 100).toFixed(1) : "0.0";
       const durs = mcpRows
         .map((e) => Number(e.durationMs))
@@ -1750,72 +2005,203 @@
       const tokFmt = estTokens >= 1000 ? ("~" + (estTokens / 1000).toFixed(1) + "k tok") : ("~" + estTokens + " tok");
       const kpiHtml =
         '<div class="audit-kpi-strip">' +
-          '<div class="audit-kpi-cell"><span class="audit-kpi-lbl">调用次数</span><strong class="audit-kpi-val">' + mcpRows.length + '</strong></div>' +
-          '<div class="audit-kpi-cell"><span class="audit-kpi-lbl">错误率</span><strong class="audit-kpi-val' + (errCount > 0 ? ' is-warn' : '') + '">' + errRate + '% (' + errCount + ')</strong></div>' +
+          '<button type="button" id="auditKpiAllBtn" class="audit-kpi-cell is-clickable' + (!auditOnlyErrors ? ' is-active' : '') + '" title="显示全部调用日志"><span class="audit-kpi-lbl">调用次数</span><strong class="audit-kpi-val">' + mcpRows.length + '</strong></button>' +
+          '<button type="button" id="auditKpiErrorsBtn" class="audit-kpi-cell is-clickable' + (auditOnlyErrors ? ' is-active-err' : '') + '" title="' + (errCount > 0 ? '点击筛选并查看失败原因' : '当前无失败记录') + '"><span class="audit-kpi-lbl">错误率' + (errCount > 0 ? (auditOnlyErrors ? ' · 仅看错误' : ' · 点击查看') : '') + '</span><strong class="audit-kpi-val' + (errCount > 0 ? ' is-warn' : '') + '">' + errRate + '% (' + errCount + ')</strong></button>' +
           '<div class="audit-kpi-cell"><span class="audit-kpi-lbl">P95 耗时</span><strong class="audit-kpi-val">' + p95Ms + ' ms</strong></div>' +
           '<div class="audit-kpi-cell"><span class="audit-kpi-lbl">累计回传 / 估算</span><strong class="audit-kpi-val">' + esc(charsFmt + " · " + tokFmt) + '</strong></div>' +
         '</div>';
+      const copyPayloads = [];
       contentEl.innerHTML =
         kpiHtml +
-        '<table class="audit-table"><thead><tr><th>时间</th><th>调用方</th><th>工具</th><th>状态</th><th>返回体积</th><th>耗时</th><th>参数摘要</th></tr></thead><tbody>' +
-        mcpRows.map((e) => {
+        '<table class="audit-table">' +
+          '<colgroup>' +
+            '<col style="width:120px;" />' +
+            '<col style="width:58px;" />' +
+            '<col style="width:124px;" />' +
+            '<col style="width:50px;" />' +
+            '<col style="width:66px;" />' +
+            '<col style="width:78px;" />' +
+            '<col />' +
+          '</colgroup>' +
+          '<thead><tr><th>时间</th><th>调用方</th><th>工具</th><th>状态</th><th>返回体积</th><th>耗时</th><th>' + (auditOnlyErrors ? '错误原因 / 参数摘要' : '参数摘要') + '</th></tr></thead><tbody>' +
+        visibleRows.map((e, idx) => {
           const rc = typeof e.response_chars === "number" ? e.response_chars : null;
           const rcText = rc === null ? "-" : (rc >= 1000 ? (rc / 1000).toFixed(1) + "k 字" : rc + " 字");
           const rcStyle = rc !== null && rc >= 15000 ? ' style="color:var(--warn,#b56700);font-weight:600;"' : "";
-          return '<tr>' +
-            '<td class="audit-td-time">' + esc(e.timestamp ? new Date(e.timestamp).toLocaleString('zh-CN',{hour12:false}) : '') + '</td>' +
-            '<td><span class="tag-quiet">' + esc(normalizeAuditCaller(e.caller)) + '</span></td>' + '<td><code>' + esc(e.tool) + '</code></td>' +
+          const prettyJson = JSON.stringify(e.args || {}, null, 2);
+          const fullJson = JSON.stringify(e.args || {});
+          const compactArgs = formatCompactAuditArgs(e.args || {});
+          const tFmt = formatAuditTimeShort(e.timestamp);
+          const errMsg = !e.ok
+            ? (e.error || "旧日志未落盘具体错误正文（新失败已自动记录完整原因）")
+            : "";
+          copyPayloads.push({
+            isError: !e.ok,
+            text: !e.ok ? ("错误：" + errMsg + "\n参数：" + prettyJson) : prettyJson,
+          });
+          const compactHtml = !e.ok
+            ? '<span class="audit-err-inline">错误：' + esc(errMsg) + '</span> · <code>' + esc(compactArgs) + '</code>'
+            : '<code>' + esc(compactArgs) + '</code>';
+          const fullHtml = (!e.ok ? '<div class="audit-err-reason">错误：' + esc(errMsg) + '</div>' : '')
+            + '<code>' + esc(prettyJson) + '</code>';
+          return '<tr class="audit-row' + (!e.ok ? ' is-error-row' : '') + '" data-audit-row-idx="' + idx + '">' +
+            '<td class="audit-td-time" title="' + esc(tFmt.full) + '">' + esc(tFmt.short) + '</td>' +
+            '<td><span class="tag-quiet">' + esc(normalizeAuditCaller(e.caller)) + '</span></td>' +
+            '<td class="audit-td-tool" title="' + esc(e.tool) + '"><code>' + esc(e.tool) + '</code></td>' +
             '<td><span class="news-badge ' + (e.ok ? "ok" : "bad") + '">' + (e.ok ? "OK" : "ERR") + '</span></td>' +
             '<td class="audit-td-num"' + rcStyle + '>' + esc(rcText) + '</td>' +
             '<td class="audit-td-num">' + esc(e.durationMs ?? "-") + ' ms</td>' +
-            '<td class="audit-td-args"><code>' + esc(JSON.stringify(e.args || {})) + (e.error ? (" | ERR: " + esc(e.error)) : "") + '</code></td>' +
+            '<td class="audit-td-args" title="' + esc(fullJson + (e.error ? ("\nERR: " + e.error) : "")) + '">' +
+              '<div class="audit-args-wrap">' +
+                '<div class="audit-args-content">' +
+                  '<div class="audit-args-compact">' + compactHtml + '</div>' +
+                  '<div class="audit-args-full">' + fullHtml + '</div>' +
+                '</div>' +
+                copyIconHtml +
+              '</div>' +
+            '</td>' +
           '</tr>';
         }).join("") +
         '</tbody></table>';
+      document.getElementById("auditKpiErrorsBtn")?.addEventListener("click", () => {
+        if (errCount === 0) {
+          toast("当前日志中没有失败记录");
+          return;
+        }
+        auditOnlyErrors = !auditOnlyErrors;
+        renderAuditModalBody();
+      });
+      document.getElementById("auditKpiAllBtn")?.addEventListener("click", () => {
+        if (auditOnlyErrors) {
+          auditOnlyErrors = false;
+          renderAuditModalBody();
+        }
+      });
+      contentEl.querySelectorAll("tr.audit-row").forEach((tr) => {
+        tr.addEventListener("click", () => {
+          if (window.getSelection && String(window.getSelection()).trim()) return;
+          const nowExpanded = tr.classList.toggle("is-expanded");
+          if (nowExpanded) {
+            const item = copyPayloads[Number(tr.dataset.auditRowIdx)];
+            if (item) {
+              flashRowCopied(tr);
+              Promise.resolve(copyText(item.text, item.isError ? "✓ 已复制错误原因与参数" : "✓ 已复制参数")).catch(() => toast("复制失败"));
+            }
+          }
+        });
+      });
     } else if (auditModalTab === "snapshots") {
       const all = Array.isArray(auditModalData.snapshots?.snapshots) ? auditModalData.snapshots.snapshots : [];
       const rows = all.filter((s) => !q || (String(s.targetPath || "") + " " + String(s.id || "")).toLowerCase().includes(q));
-      if (pathEl) pathEl.textContent = "快照目录：" + (auditModalData.snapshots?.dir || "");
+      if (pathEl) {
+        const rawDir = String(auditModalData.snapshots?.dir || "");
+        pathEl.title = rawDir;
+        pathEl.textContent = "快照目录：" + rawDir.replace(/^\/Users\/[^/]+\//, "~/");
+      }
       if (countPill) countPill.textContent = "快照 " + rows.length + " 份";
       if (!rows.length) {
         contentEl.innerHTML = '<div class="empty">暂无文件快照</div>';
         return;
       }
+      const snapCopyPayloads = [];
       contentEl.innerHTML =
-        '<table class="audit-table"><thead><tr><th>时间</th><th>快照 ID</th><th>目标文件</th><th>大小</th></tr></thead><tbody>' +
-        rows.map((s) => (
-          '<tr>' +
-            '<td class="audit-td-time">' + esc((s.createdAt || "").replace("T", " ").slice(0, 19)) + '</td>' +
-            '<td><code>' + esc(s.id) + '</code></td>' +
-            '<td class="audit-td-args"><code>' + esc(s.targetPath) + '</code></td>' +
-            '<td class="audit-td-num">' + esc(s.size) + ' B</td>' +
-          '</tr>'
-        )).join("") +
+        '<table class="audit-table audit-table-snapshots">' +
+          '<colgroup><col style="width:120px;" /><col style="width:186px;" /><col /><col style="width:76px;" /></colgroup>' +
+          '<thead><tr><th>时间</th><th>快照 ID</th><th>目标文件</th><th style="text-align:right;">大小</th></tr></thead><tbody>' +
+        rows.map((s, idx) => {
+          const tFmt = formatAuditTimeShort(s.createdAt);
+          snapCopyPayloads.push(String(s.targetPath || s.id || ""));
+          return '<tr class="audit-row" data-snap-row-idx="' + idx + '">' +
+            '<td class="audit-td-time" title="' + esc(tFmt.full) + '">' + esc(tFmt.short) + '</td>' +
+            '<td class="audit-td-tool" title="' + esc(s.id) + '"><code>' + esc(s.id) + '</code></td>' +
+            '<td class="audit-td-args" title="' + esc(s.targetPath) + '">' +
+              '<div class="audit-args-wrap">' +
+                '<div class="audit-args-content">' +
+                  '<code class="audit-args-compact">' + esc(String(s.targetPath || "").replace(/^\/Users\/[^/]+\//, "~/")) + '</code>' +
+                  '<div class="audit-args-full"><code>' + esc(s.targetPath) + '</code></div>' +
+                '</div>' +
+                copyIconHtml +
+              '</div>' +
+            '</td>' +
+            '<td class="audit-td-num" style="text-align:right;" title="' + esc(s.size) + ' B">' + esc(formatBytesShort(s.size)) + '</td>' +
+          '</tr>';
+        }).join("") +
         '</tbody></table>';
+      contentEl.querySelectorAll("tr.audit-row").forEach((tr) => tr.addEventListener("click", () => {
+        if (window.getSelection && String(window.getSelection()).trim()) return;
+        const nowExpanded = tr.classList.toggle("is-expanded");
+        if (nowExpanded) {
+          const txt = snapCopyPayloads[Number(tr.dataset.snapRowIdx)];
+          if (txt) {
+            flashRowCopied(tr);
+            Promise.resolve(copyText(txt, "✓ 已复制文件路径")).catch(() => toast("复制失败"));
+          }
+        }
+      }));
     } else {
+      const traceEnabled = Boolean(auditModalData.trace?.enabled);
+      const traceChk = document.getElementById("chkAuditTraceEnabled");
+      const traceBadge = document.getElementById("auditTraceStateBadge");
+      if (traceChk) traceChk.checked = traceEnabled;
+      if (traceBadge) {
+        traceBadge.className = traceEnabled ? "news-badge ok" : "tag-quiet";
+        traceBadge.textContent = traceEnabled ? "已开启" : "已关闭";
+      }
       const all = Array.isArray(auditModalData.trace?.entries) ? auditModalData.trace.entries : [];
       const rows = all.filter((e) => !q || JSON.stringify(e).toLowerCase().includes(q));
       if (pathEl) {
-        pathEl.textContent = "状态：" + (auditModalData.trace?.enabled ? "已开启" : "未开启（设 MAC_MCP_TRACE_TRANSPORT=1 开启）") + " · 文件：" + (auditModalData.trace?.path || "");
+        const rawPath = String(auditModalData.trace?.path || "");
+        pathEl.title = rawPath;
+        pathEl.textContent = "日志文件：" + rawPath.replace(/^\/Users\/[^/]+\//, "~/");
       }
       if (countPill) countPill.textContent = "诊断 " + rows.length + " 条";
       if (!rows.length) {
-        contentEl.innerHTML = '<div class="empty">暂无传输层诊断记录</div>';
+        contentEl.innerHTML = '<div class="empty">' + (traceEnabled ? "已开启记录，等待新的 MCP 请求…" : "传输层诊断已关闭，排查连接问题时打开上方开关即可开始记录") + "</div>";
         return;
       }
+      const hasTraceErr = rows.some((e) => Boolean(e.error));
+      const traceCols = hasTraceErr
+        ? '<colgroup><col style="width:120px;" /><col style="width:104px;" /><col style="width:56px;" /><col style="width:80px;" /><col style="width:230px;" /><col /></colgroup>'
+        : '<colgroup><col style="width:120px;" /><col style="width:104px;" /><col style="width:56px;" /><col style="width:80px;" /><col /><col style="width:68px;" /></colgroup>';
+      const traceCopyPayloads = [];
       contentEl.innerHTML =
-        '<table class="audit-table"><thead><tr><th>时间</th><th>HTTP</th><th>状态码</th><th>耗时</th><th>RPC / 工具</th><th>错误</th></tr></thead><tbody>' +
-        rows.map((e) => (
-          '<tr>' +
-            '<td class="audit-td-time">' + esc(e.timestamp ? new Date(e.timestamp).toLocaleString('zh-CN',{hour12:false}) : '') + '</td>' +
-            '<td><code>' + esc((e.method || "") + " " + (e.path || "")) + '</code></td>' +
+        '<table class="audit-table audit-table-trace">' +
+          traceCols +
+          '<thead><tr><th>时间</th><th>HTTP</th><th>状态码</th><th>耗时</th><th>RPC / 工具</th><th>错误</th></tr></thead><tbody>' +
+        rows.map((e, idx) => {
+          const tFmt = formatAuditTimeShort(e.timestamp);
+          const rpcText = [e.rpcMethod, e.toolName].filter(Boolean).join(" -> ") || "-";
+          const httpText = ((e.method || "") + " " + (e.path || "")).trim() || "-";
+          traceCopyPayloads.push([tFmt.full, httpText, e.status ?? "-", (e.durationMs ?? "-") + "ms", rpcText, e.error || ""].filter(Boolean).join(" | "));
+          return '<tr class="audit-row" data-trace-row-idx="' + idx + '">' +
+            '<td class="audit-td-time" title="' + esc(tFmt.full) + '">' + esc(tFmt.short) + '</td>' +
+            '<td class="audit-td-tool" title="' + esc(httpText) + '"><code>' + esc(httpText) + '</code></td>' +
             '<td><span class="news-badge ' + (e.status && e.status < 400 ? "ok" : "bad") + '">' + esc(e.status ?? "-") + '</span></td>' +
             '<td class="audit-td-num">' + esc(e.durationMs ?? "-") + ' ms</td>' +
-            '<td><code>' + esc([e.rpcMethod, e.toolName].filter(Boolean).join(" -> ") || "-") + '</code></td>' +
-            '<td class="audit-td-args"><code>' + esc(e.error || "-") + '</code></td>' +
-          '</tr>'
-        )).join("") +
+            '<td class="audit-td-tool" title="' + esc(rpcText) + '"><code>' + esc(rpcText) + '</code></td>' +
+            '<td class="audit-td-args" title="' + esc(e.error || "-") + '">' +
+              '<div class="audit-args-wrap">' +
+                '<div class="audit-args-content">' +
+                  '<code class="audit-args-compact">' + esc(e.error || "-") + '</code>' +
+                  '<div class="audit-args-full"><code>' + esc(e.error || "-") + '</code></div>' +
+                '</div>' +
+                copyIconHtml +
+              '</div>' +
+            '</td>' +
+          '</tr>';
+        }).join("") +
         '</tbody></table>';
+      contentEl.querySelectorAll("tr.audit-row").forEach((tr) => tr.addEventListener("click", () => {
+        if (window.getSelection && String(window.getSelection()).trim()) return;
+        const nowExpanded = tr.classList.toggle("is-expanded");
+        if (nowExpanded) {
+          const txt = traceCopyPayloads[Number(tr.dataset.traceRowIdx)];
+          if (txt) {
+            flashRowCopied(tr);
+            Promise.resolve(copyText(txt, "✓ 已复制诊断记录")).catch(() => toast("复制失败"));
+          }
+        }
+      }));
     }
   }
 
@@ -1856,6 +2242,24 @@
       document.querySelectorAll("[data-audit-tab]").forEach((b) => b.classList.toggle("active", b === btn));
       renderAuditModalBody();
     });
+  });
+  document.getElementById("chkAuditTraceEnabled")?.addEventListener("change", async (e) => {
+    const nextEnabled = Boolean(e.target.checked);
+    try {
+      const res = await fetch("/api/dashboard/trace", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: nextEnabled }),
+      }).then((r) => r.json());
+      if (res && typeof res.enabled === "boolean") {
+        auditModalData.trace = res;
+        renderAuditModalBody();
+        toast(res.enabled ? "✓ 已开启传输层诊断（实时生效，无需重启）" : "已关闭传输层诊断");
+      }
+    } catch (err) {
+      e.target.checked = !nextEnabled;
+      toast("切换传输层诊断开关失败：" + (err?.message || ""));
+    }
   });
   document.getElementById("btnAuditModalTogglePause")?.addEventListener("click", async () => {
     const nextPaused = !Boolean(auditModalData.control?.paused);

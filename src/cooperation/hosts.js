@@ -73,11 +73,117 @@ function removeHostKeyFile(hostId) {
 }
 
 function getSshControlDir() {
-  const dir = path.join(os.tmpdir(), `gc-ssh-ctl-${process.getuid?.() ?? "u"}`);
+  // macOS limits Unix domain socket paths (sun_path) to 104 bytes, while
+  // os.tmpdir() (/var/folders/.../T) alone is ~49 bytes. Use /tmp on POSIX so
+  // ControlPath sockets stay well under 60 bytes and never hit "ControlPath too long".
+  const baseTmp = process.platform === "win32" ? os.tmpdir() : "/tmp";
+  const uid = process.getuid?.() ?? "u";
+  const dir = path.join(baseTmp, `gc-ssh-${uid}`);
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
+  try { fs.chmodSync(dir, 0o700); } catch {}
   return dir;
+}
+
+function buildShortControlPath(ctlDir, hostCfg) {
+  const hash = crypto
+    .createHash("sha256")
+    .update(`${hostCfg.user}@${hostCfg.host}:${hostCfg.port}`)
+    .digest("hex")
+    .slice(0, 16);
+  return path.join(ctlDir, `c-${hash}`);
+}
+
+export function isLocalOrPrivateHost(host) {
+  const h = String(host || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!h) return true;
+  if (h === "localhost" || h === "::1" || h.endsWith(".local") || h.endsWith(".lan") || h.endsWith(".internal")) {
+    return true;
+  }
+  if (/^(127\.|10\.|192\.168\.|169\.254\.)/.test(h)) return true;
+  const m172 = h.match(/^172\.(\d+)\./);
+  if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) return true;
+  if (/^(fc|fd|fe80:)/i.test(h)) return true;
+  return false;
+}
+
+function hostMatchesException(host, pattern) {
+  const h = String(host || "").trim().toLowerCase();
+  const p = String(pattern || "").trim().toLowerCase();
+  if (!h || !p || p === "<local>") return false;
+  if (p.startsWith("*.")) {
+    const suffix = p.slice(1); // ".example.com"
+    return h.endsWith(suffix) || h === p.slice(2);
+  }
+  return h === p;
+}
+
+export function parseScutilProxyOutput(stdout) {
+  const text = String(stdout || "");
+  const getVal = (key) => {
+    const m = text.match(new RegExp(`^\\s*${key}\\s*:\\s*(.+)$`, "m"));
+    return m ? m[1].trim() : "";
+  };
+  const exceptions = [];
+  const excBlock = text.match(/ExceptionsList\s*:\s*<array>\s*\{([\s\S]*?)\}/);
+  if (excBlock) {
+    for (const line of excBlock[1].split(/\r?\n/)) {
+      const m = line.match(/^\s*\d+\s*:\s*(.+)$/);
+      if (m) exceptions.push(m[1].trim());
+    }
+  }
+  const socksEnabled = getVal("SOCKSEnable") === "1";
+  const socksHost = getVal("SOCKSProxy");
+  const socksPort = Number(getVal("SOCKSPort"));
+  if (socksEnabled && socksHost && Number.isInteger(socksPort) && socksPort > 0 && socksPort <= 65535) {
+    return { type: "socks5", host: socksHost, port: socksPort, exceptions };
+  }
+  const httpsEnabled = getVal("HTTPSEnable") === "1";
+  const httpsHost = getVal("HTTPSProxy");
+  const httpsPort = Number(getVal("HTTPSPort"));
+  if (httpsEnabled && httpsHost && Number.isInteger(httpsPort) && httpsPort > 0 && httpsPort <= 65535) {
+    return { type: "http", host: httpsHost, port: httpsPort, exceptions };
+  }
+  const httpEnabled = getVal("HTTPEnable") === "1";
+  const httpHost = getVal("HTTPProxy");
+  const httpPort = Number(getVal("HTTPPort"));
+  if (httpEnabled && httpHost && Number.isInteger(httpPort) && httpPort > 0 && httpPort <= 65535) {
+    return { type: "http", host: httpHost, port: httpPort, exceptions };
+  }
+  return null;
+}
+
+let cachedScutilProxy = { ts: 0, value: null };
+
+export async function detectSystemSshProxy(targetHost, { execFileFn = execFileAsync } = {}) {
+  if (process.platform !== "darwin") return null;
+  if (isLocalOrPrivateHost(targetHost)) return null;
+  const now = Date.now();
+  let parsed = cachedScutilProxy.value;
+  if (now - cachedScutilProxy.ts > 5_000) {
+    try {
+      const { stdout } = await execFileFn("scutil", ["--proxy"], { timeout: 1500 });
+      parsed = parseScutilProxyOutput(stdout);
+    } catch {
+      parsed = null;
+    }
+    cachedScutilProxy = { ts: now, value: parsed };
+  }
+  if (!parsed) return null;
+  if (Array.isArray(parsed.exceptions) && parsed.exceptions.some((pat) => hostMatchesException(targetHost, pat))) {
+    return null;
+  }
+  return { type: parsed.type, host: parsed.host, port: parsed.port };
+}
+
+function buildSshProxyCommand(proxy) {
+  if (!proxy || !proxy.host || !proxy.port) return "";
+  const safeHost = String(proxy.host).trim();
+  const safePort = Number(proxy.port);
+  if (!HOST_RE.test(safeHost) || !Number.isInteger(safePort) || safePort < 1 || safePort > 65535) return "";
+  const protoFlag = proxy.type === "http" ? "connect" : "5";
+  return `/usr/bin/nc -X ${protoFlag} -x ${safeHost}:${safePort} %h %p`;
 }
 
 export function validateHostInput(raw = {}) {
@@ -348,13 +454,16 @@ function formatSshError(err, hostCfg) {
   if (lower.includes("could not resolve hostname") || lower.includes("nodename nor servname")) {
     return "无法解析主机域名（请检查主机地址或 DNS）";
   }
+  if (lower.includes("controlpath too long")) {
+    return "SSH 复用连接路径过长，已自动切换短路径，请重试刷新";
+  }
   if (lower.includes("host key verification failed")) {
     return "远端主机指纹校验失败（可在终端手动 ssh 一次更新 known_hosts）";
   }
   return raw.split(/\r?\n/).find(Boolean)?.slice(0, 180) || "SSH 连接失败";
 }
 
-export async function probeHost(rawHost, { execFileFn = execFileAsync, updateCache = true, freshAuth = false } = {}) {
+export async function probeHost(rawHost, { execFileFn = execFileAsync, updateCache = true, freshAuth = false, detectProxyFn = null } = {}) {
   const hostCfg = validateHostInput(rawHost);
   const checkedAt = new Date().toISOString();
   const ctlDir = getSshControlDir();
@@ -381,33 +490,66 @@ export async function probeHost(rawHost, { execFileFn = execFileAsync, updateCac
     }
   }
 
-  const args = [
-    "-p", String(hostCfg.port),
-    "-o", "BatchMode=yes",
-    "-o", "ConnectTimeout=6",
-    "-o", "ServerAliveInterval=5",
-    "-o", "StrictHostKeyChecking=accept-new",
-  ];
-  if (freshAuth) {
-    args.push("-o", "ControlMaster=no", "-o", "ControlPath=none");
-  } else {
-    args.push(
-      "-o", "ControlMaster=auto",
-      "-o", `ControlPath=${path.join(ctlDir, "%C")}`,
-      "-o", "ControlPersist=60",
-    );
+  // Auto-detect macOS system proxy (SOCKS5 / HTTP) for public hosts so SSH works
+  // even when TUN mode is off. Skip live scutil lookup when caller passes a custom
+  // mocked execFileFn without an explicit detectProxyFn.
+  let systemProxy = null;
+  if (typeof detectProxyFn === "function") {
+    systemProxy = await detectProxyFn(hostCfg.host);
+  } else if (execFileFn === execFileAsync) {
+    systemProxy = await detectSystemSshProxy(hostCfg.host);
   }
-  if (resolvedKey) {
-    args.push("-i", resolvedKey, "-o", "IdentitiesOnly=yes");
-  }
-  args.push(`${hostCfg.user}@${hostCfg.host}`, REMOTE_PROBE_SCRIPT);
+  const proxyCmd = buildSshProxyCommand(systemProxy);
+
+  const buildArgs = (useProxyCmd) => {
+    const args = [
+      "-p", String(hostCfg.port),
+      "-o", "BatchMode=yes",
+      "-o", "ConnectTimeout=6",
+      "-o", "ServerAliveInterval=5",
+      "-o", "StrictHostKeyChecking=accept-new",
+    ];
+    if (useProxyCmd) {
+      args.push("-o", `ProxyCommand=${useProxyCmd}`);
+    }
+    if (freshAuth) {
+      args.push("-o", "ControlMaster=no", "-o", "ControlPath=none");
+    } else {
+      args.push(
+        "-o", "ControlMaster=auto",
+        "-o", `ControlPath=${buildShortControlPath(ctlDir, hostCfg)}`,
+        "-o", "ControlPersist=60",
+      );
+    }
+    if (resolvedKey) {
+      args.push("-i", resolvedKey, "-o", "IdentitiesOnly=yes");
+    }
+    args.push(`${hostCfg.user}@${hostCfg.host}`, REMOTE_PROBE_SCRIPT);
+    return args;
+  };
 
   const startedMs = Date.now();
   try {
-    const { stdout } = await execFileFn("ssh", args, {
-      timeout: SSH_TIMEOUT_MS,
-      maxBuffer: 512 * 1024,
-    });
+    let stdout = "";
+    try {
+      const res = await execFileFn("ssh", buildArgs(proxyCmd), {
+        timeout: SSH_TIMEOUT_MS,
+        maxBuffer: 512 * 1024,
+      });
+      stdout = res.stdout;
+    } catch (firstErr) {
+      // If local system proxy port is stale/refused, fall back once to direct SSH
+      const msg = String(firstErr?.stderr || firstErr?.message || "").toLowerCase();
+      const isProxyLocalErr = Boolean(proxyCmd) && (
+        msg.includes("nc:") || msg.includes("proxy") || msg.includes("kex_exchange_identification") || msg.includes("connection closed by unknown")
+      );
+      if (!isProxyLocalErr) throw firstErr;
+      const resDirect = await execFileFn("ssh", buildArgs(""), {
+        timeout: SSH_TIMEOUT_MS,
+        maxBuffer: 512 * 1024,
+      });
+      stdout = resDirect.stdout;
+    }
     const elapsedMs = Date.now() - startedMs;
     const latencyMs = Math.max(1, elapsedMs - CPU_SAMPLE_MS);
     const metrics = parseRemoteProbeOutput(stdout);
@@ -476,9 +618,13 @@ export async function probeAllHosts({ concurrency = 4, execFileFn = execFileAsyn
   return results;
 }
 
-export function buildSshCliCommand(rawHost) {
+export function buildSshCliCommand(rawHost, { proxy = null } = {}) {
   const h = validateHostInput(rawHost);
   const parts = ["ssh"];
+  const proxyCmd = buildSshProxyCommand(proxy);
+  if (proxyCmd) {
+    parts.push("-o", `'ProxyCommand=${proxyCmd}'`);
+  }
   if (h.privateKey) {
     const keyFile = syncHostKeyFile(h);
     const safeKey = keyFile.replace(/'/g, "'\\''");
@@ -495,7 +641,9 @@ export function buildSshCliCommand(rawHost) {
 }
 
 export async function openHostInTerminal(rawHost) {
-  const cmd = buildSshCliCommand(rawHost);
+  const h = validateHostInput(rawHost);
+  const proxy = await detectSystemSshProxy(h.host);
+  const cmd = buildSshCliCommand(h, { proxy });
   if (process.platform !== "darwin") {
     return { ok: false, command: cmd, error: "当前仅支持在 macOS 自动唤起终端，请手动执行命令" };
   }

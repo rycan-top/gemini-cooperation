@@ -293,6 +293,7 @@ export async function handleSyncRoutes(req, res, pathname, url, ctx) {
           used: body.used,
           remaining: body.remaining,
           cap: body.cap,
+          reset_text: body.reset_text,
           clear: Boolean(body.clear),
           period: body.period || "month",
           account_id: body.account_id || "",

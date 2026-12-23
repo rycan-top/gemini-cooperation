@@ -5,7 +5,7 @@ import path from "node:path";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-providers-"));
 process.env.GC_PROVIDERS_DIR = dir;
-const { loadProvidersConfig, saveProvidersConfig, publicProvidersView, setAccountSecret, fetchQuota, sanitizeConfig } =
+const { loadProvidersConfig, saveProvidersConfig, publicProvidersView, setAccountSecret, fetchQuota, sanitizeConfig, probeCodexLocalQuota, probeClaudeLocalQuota, scanInstalledProviders } =
   await import("../src/cooperation/providers.js");
 
 // defaults: gemini+muse enabled only
@@ -97,4 +97,83 @@ assert.equal(expiredSnap.windows[0].usedPercent, 0);
 
 assert.ok(Array.isArray(publicProvidersView().presets) && publicProvidersView().presets.length === 8);
 assert.ok(["keychain", "file"].includes(publicProvidersView().vaultBackend));
+
+// Local Codex CLI probe (~/.codex/auth.json + sessions/**/*.jsonl rate_limits)
+const codexTmp = fs.mkdtempSync(path.join(os.tmpdir(), "gc-codex-probe-"));
+const jwtPayload = Buffer.from(JSON.stringify({
+  email: "codex-user@example.com",
+  "https://api.openai.com/auth": { chatgpt_plan_type: "plus" },
+})).toString("base64url");
+fs.writeFileSync(path.join(codexTmp, "auth.json"), JSON.stringify({
+  auth_mode: "chatgpt",
+  tokens: { id_token: `hdr.${jwtPayload}.sig`, access_token: "secret-should-never-leak" },
+}));
+const sessDir = path.join(codexTmp, "sessions", "2026", "12", "23");
+fs.mkdirSync(sessDir, { recursive: true });
+const futureEpochSec = Math.floor((Date.now() + 3 * 3600 * 1000) / 1000);
+const futureWeekSec = Math.floor((Date.now() + 5 * 86400 * 1000) / 1000);
+fs.writeFileSync(path.join(sessDir, "rollout-1.jsonl"), JSON.stringify({
+  timestamp: new Date().toISOString(),
+  type: "event_msg",
+  payload: {
+    type: "token_count",
+    rate_limits: {
+      primary: { used_percent: 24, window_minutes: 300, resets_at: futureEpochSec },
+      secondary: { used_percent: 11, window_minutes: 10080, resets_at: futureWeekSec },
+    },
+  },
+}) + "\n");
+const codexProbe = probeCodexLocalQuota({ codexDir: codexTmp });
+assert.equal(codexProbe.plan, "Codex plus");
+assert.equal(codexProbe.windows.length, 2);
+assert.equal(codexProbe.windows[0].label, "5h 窗口");
+assert.equal(codexProbe.windows[0].usedPercent, 24);
+assert.equal(codexProbe.windows[1].label, "周限额");
+assert.equal(codexProbe.windows[1].usedPercent, 11);
+assert.ok(!JSON.stringify(codexProbe).includes("secret-should-never-leak"));
+
+// Local Claude Code probe (~/.claude/settings.json proxy + projects/**/*.jsonl telemetry)
+const claudeTmp = fs.mkdtempSync(path.join(os.tmpdir(), "gc-claude-probe-"));
+fs.writeFileSync(path.join(claudeTmp, "settings.json"), JSON.stringify({
+  env: {
+    ANTHROPIC_AUTH_TOKEN: "sk-claude-secret-never-leak",
+    ANTHROPIC_BASE_URL: "https://api.deepseek.com/anthropic",
+    ANTHROPIC_MODEL: "deepseek-v4-pro",
+  },
+}));
+const projDir = path.join(claudeTmp, "projects", "-demo");
+fs.mkdirSync(projDir, { recursive: true });
+fs.writeFileSync(path.join(projDir, "conv.jsonl"), JSON.stringify({
+  type: "assistant",
+  timestamp: new Date().toISOString(),
+  rate_limits: {
+    five_hour: { utilization: 0.42, resets_at: futureEpochSec },
+    seven_day: { utilization: 0.15, resets_at: futureWeekSec },
+  },
+}) + "\n");
+const claudeProbe = probeClaudeLocalQuota({ claudeDir: claudeTmp });
+assert.equal(claudeProbe.plan, "代理 (api.deepseek.com)");
+assert.equal(claudeProbe.windows.length, 2);
+assert.equal(claudeProbe.windows[0].usedPercent, 42);
+assert.equal(claudeProbe.windows[1].usedPercent, 15);
+assert.equal(claudeProbe.turns5h, 1);
+assert.ok(!JSON.stringify(claudeProbe).includes("sk-claude-secret-never-leak"));
+
+try { fs.rmSync(codexTmp, { recursive: true, force: true }); } catch {}
+try { fs.rmSync(claudeTmp, { recursive: true, force: true }); } catch {}
+
+// Local installed software scanner (detects apps & dotdirs cleanly)
+const scanHome = fs.mkdtempSync(path.join(os.tmpdir(), "gc-scan-home-"));
+const scanApps = fs.mkdtempSync(path.join(os.tmpdir(), "gc-scan-apps-"));
+fs.mkdirSync(path.join(scanHome, ".codex"), { recursive: true });
+fs.mkdirSync(path.join(scanHome, ".cursor"), { recursive: true });
+fs.mkdirSync(path.join(scanApps, "Muse.app"), { recursive: true });
+const scanned = scanInstalledProviders({ homeOverride: scanHome, appsDirOverride: scanApps, skipEnv: true });
+assert.equal(scanned.find(x => x.id === "openai")?.detected, true);
+assert.equal(scanned.find(x => x.id === "cursor")?.detected, true);
+assert.equal(scanned.find(x => x.id === "muse")?.detected, true);
+assert.equal(scanned.find(x => x.id === "windsurf")?.detected, false);
+try { fs.rmSync(scanHome, { recursive: true, force: true }); } catch {}
+try { fs.rmSync(scanApps, { recursive: true, force: true }); } catch {}
+
 console.log("providers.test.js PASS");

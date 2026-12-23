@@ -23,46 +23,35 @@
   const expandedDayMore = {};  // dayKey -> true when user expanded beyond Top 8
   const DAY_TOP_LIMIT = 8;
 
-  const NEWS_DAY_FOLDS_KEY = "cooperation_news_day_folds_v1";
-  let newsDayFolds = {};
-  try {
-    const rawFolds = JSON.parse(localStorage.getItem(NEWS_DAY_FOLDS_KEY) || "{}");
-    if (rawFolds && typeof rawFolds === "object" && !Array.isArray(rawFolds)) {
-      newsDayFolds = rawFolds;
-    }
-  } catch {}
+  // Session-only fold states: everything starts collapsed on initial page entry.
+  // Keeping dailyBriefOpen in state prevents re-renders (e.g. toggling "今天")
+  // from unexpectedly re-expanding the AI daily brief card.
+  let dailyBriefOpen = false;
+  const newsDayFolds = {};
 
-  function saveNewsDayFolds() {
-    try {
-      const entries = Object.entries(newsDayFolds).slice(-60);
-      localStorage.setItem(NEWS_DAY_FOLDS_KEY, JSON.stringify(Object.fromEntries(entries)));
-    } catch {}
+  function dayFoldKey(dayKey) {
+    return activeTab + ":" + (dayKey || "");
   }
 
-  function isDayCollapsed(dayKey, idx) {
+  function isDayCollapsed(dayKey) {
     if (searchQuery.trim()) return false;
-    const saved = newsDayFolds[dayKey];
-    if (saved === "collapsed") return true;
-    if (saved === "open") return false;
-    return idx > 0;
+    return newsDayFolds[dayFoldKey(dayKey)] !== "open";
   }
 
-  function toggleDayFold(dayKey, idx) {
+  function toggleDayFold(dayKey) {
     if (!dayKey) return;
-    const currentlyCollapsed = isDayCollapsed(dayKey, idx);
-    newsDayFolds[dayKey] = currentlyCollapsed ? "open" : "collapsed";
-    saveNewsDayFolds();
+    const k = dayFoldKey(dayKey);
+    newsDayFolds[k] = isDayCollapsed(dayKey) ? "open" : "collapsed";
     renderNewsHub();
   }
 
   function toggleAllDayFolds(days) {
     if (!Array.isArray(days) || !days.length) return;
-    const anyOpen = days.some((d, idx) => !isDayCollapsed(d.day_key, idx));
+    const anyOpen = days.some((d) => !isDayCollapsed(d.day_key));
     const nextVal = anyOpen ? "collapsed" : "open";
     for (const d of days) {
-      if (d?.day_key) newsDayFolds[d.day_key] = nextVal;
+      if (d?.day_key) newsDayFolds[dayFoldKey(d.day_key)] = nextVal;
     }
-    saveNewsDayFolds();
     renderNewsHub();
   }
 
@@ -122,6 +111,16 @@
     if (dayKey === today) return "今天 · " + dayKey;
     if (dayKey === yesterday) return "昨天 · " + dayKey;
     return dayKey || "未知日期";
+  }
+
+  function formatDailyBriefLabel(dateStr) {
+    const d = String(dateStr || "").trim();
+    if (!d) return "AI 日报";
+    const today = getLocalDayKey(new Date());
+    const yesterday = getLocalDayKey(new Date(Date.now() - 86400_000));
+    if (d === today) return "今日 AI 日报 · " + d;
+    if (d === yesterday) return "昨日 AI 日报 · " + d;
+    return "AI 日报 · " + d;
   }
 
   function fmtClockTime(isoStr) {
@@ -432,16 +431,23 @@
       ))
       .join("");
 
+    const briefLabel = formatDailyBriefLabel(daily.date);
+    const totalBriefItems = (daily.sections || []).reduce((sum, sec) => sum + ((sec.items || []).length), 0);
+    const headTitle = totalBriefItems > 0 ? ("行业精华速览 · " + totalBriefItems + " 条") : "行业精华速览";
+    const leadTitleHtml = daily.lead_title
+      ? '<div class="news-daily-lead-heading">' + esc(daily.lead_title) + "</div>"
+      : "";
     return (
-      '<details class="news-daily-card" open>' +
+      '<details id="newsDailyBriefCard" class="news-daily-card"' + (dailyBriefOpen ? " open" : "") + ">" +
         '<summary class="news-daily-head">' +
           '<div class="news-daily-lead">' +
-            '<span class="news-badge accent">今日 AI 日报 · ' + esc(daily.date || "今日") + "</span>" +
-            '<strong class="news-daily-title">' + esc(daily.lead_title || "今日 AI 行业精华速览") + "</strong>" +
+            '<span class="news-badge accent">' + esc(briefLabel) + "</span>" +
+            '<strong class="news-daily-title">' + esc(headTitle) + "</strong>" +
           "</div>" +
-          '<span class="card-meta">收起/展开</span>' +
+          '<span class="card-meta news-daily-toggle-label">' + (dailyBriefOpen ? "收起" : "展开") + "</span>" +
         "</summary>" +
         '<div class="news-daily-body">' +
+          leadTitleHtml +
           (daily.lead_paragraph ? '<p class="news-daily-para">' + esc(daily.lead_paragraph) + "</p>" : "") +
           sectionsHtml +
           '<div class="news-card-actions" style="margin-top:8px;">' +
@@ -542,7 +548,7 @@
       "",
     ];
     if (daily?.lead_title) {
-      lines.push("【今日日报导语】" + daily.lead_title);
+      lines.push("【" + formatDailyBriefLabel(daily.date) + "】" + daily.lead_title);
       if (daily.lead_paragraph) lines.push(daily.lead_paragraph);
       lines.push("");
     }
@@ -1009,6 +1015,15 @@
         }
       });
     });
+
+    const dailyCard = document.getElementById("newsDailyBriefCard");
+    if (dailyCard) {
+      dailyCard.addEventListener("toggle", () => {
+        dailyBriefOpen = Boolean(dailyCard.open);
+        const lbl = dailyCard.querySelector(".news-daily-toggle-label");
+        if (lbl) lbl.textContent = dailyBriefOpen ? "收起" : "展开";
+      });
+    }
 
     const toggleAllDaysEl = document.getElementById("btnToggleAllNewsDays");
     if (toggleAllDaysEl) {

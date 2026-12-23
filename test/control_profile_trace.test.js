@@ -9,8 +9,8 @@ import net from "node:net";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { getControlState, setControlPaused } from "../src/control.js";
-import { appendTransportTrace } from "../src/audit.js";
+import { getControlState, setControlPaused, setControlTransportTrace } from "../src/control.js";
+import { appendTransportTrace, isTransportTraceEnabled } from "../src/audit.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectDir = path.resolve(__dirname, "..");
@@ -58,6 +58,20 @@ try {
   assert.equal(getControlState(ctrlPath).paused, true);
   setControlPaused(false, "", ctrlPath);
   assert.equal(getControlState(ctrlPath).paused, false);
+
+  // 1b. Runtime transport trace switch (persisted in control-state.json, no restart needed)
+  const traceCtrlPath = path.join(tmpDir, "control-state-trace.json");
+  assert.equal(getControlState(traceCtrlPath).transportTraceEnabled, null);
+  assert.equal(isTransportTraceEnabled(traceCtrlPath), false);
+  setControlTransportTrace(true, traceCtrlPath);
+  assert.equal(getControlState(traceCtrlPath).transportTraceEnabled, true);
+  assert.equal(isTransportTraceEnabled(traceCtrlPath), true);
+  // Toggling pause preserves transportTraceEnabled
+  setControlPaused(true, "check preserve", traceCtrlPath);
+  assert.equal(getControlState(traceCtrlPath).transportTraceEnabled, true);
+  setControlPaused(false, "", traceCtrlPath);
+  setControlTransportTrace(false, traceCtrlPath);
+  assert.equal(isTransportTraceEnabled(traceCtrlPath), false);
 
   // 2. Transport trace unit test (metadata only, no secrets)
   const tracePath = path.join(tmpDir, "transport-trace.jsonl");
@@ -258,6 +272,22 @@ try {
     const traceApiJson = await fetch(`http://127.0.0.1:${port}/api/dashboard/trace?limit=10`).then((r) => r.json());
     assert.equal(traceApiJson.enabled, true);
     assert.ok(traceApiJson.entries.some((e) => e.rpcMethod === "tools/list" && e.status === 200));
+
+    // Toggle transport trace off and back on via POST /api/dashboard/trace
+    const traceOff = await fetch(`http://127.0.0.1:${port}/api/dashboard/trace`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: false }),
+    }).then((r) => r.json());
+    assert.equal(traceOff.ok, true);
+    assert.equal(traceOff.enabled, false);
+    const traceOn = await fetch(`http://127.0.0.1:${port}/api/dashboard/trace`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: true }),
+    }).then((r) => r.json());
+    assert.equal(traceOn.ok, true);
+    assert.equal(traceOn.enabled, true);
   } finally {
     child.kill("SIGTERM");
   }

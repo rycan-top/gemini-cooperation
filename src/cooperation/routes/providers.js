@@ -1,7 +1,7 @@
 import { readJsonBody, sendJson } from "./helpers.js";
 import {
   loadProvidersConfig, saveProvidersConfig, publicProvidersView,
-  setAccountSecret, fetchQuota, parseResetLabelToIso,
+  setAccountSecret, fetchQuota, parseResetLabelToIso, scanInstalledProviders,
 } from "../providers.js";
 
 // Multi-provider quota panel API. Secrets are write-only (never returned).
@@ -9,6 +9,10 @@ export async function handleProvidersRoutes(req, res, pathname, url, ctx = {}) {
   if (!pathname.startsWith("/api/cooperation/providers")) return false;
   if (pathname === "/api/cooperation/providers" && req.method === "GET") {
     sendJson(res, 200, { ok: true, config: publicProvidersView() });
+    return true;
+  }
+  if (pathname === "/api/cooperation/providers/scan" && req.method === "GET") {
+    sendJson(res, 200, { ok: true, items: scanInstalledProviders(), config: publicProvidersView(), scannedAt: new Date().toISOString() });
     return true;
   }
   if (req.method !== "POST") { sendJson(res, 405, { ok: false, error: "method not allowed" }); return true; }

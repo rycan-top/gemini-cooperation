@@ -20,6 +20,7 @@ const {
   removeCustomAgent,
   buildChildEnvForBinary,
   dispatchAgent,
+  probeEnabledCliAgents,
   getAgentTask,
   getAgentTaskStatus,
   waitAgentTask,
@@ -107,7 +108,7 @@ assert.equal(found.claude.model, "GLM-5.3");
 assert.equal(found.agy.quota.plan, "AI Pro");
 assert.equal(found.codex.installed, true);
 assert.equal(found.codex.source, "nvm_fallback");
-assert.equal(found.codex.enabled, false, "inactive nvm fallback defaults disabled");
+assert.equal(found.codex.enabled, true, "Way A: inactive nvm fallback also defaults enabled");
 // Uninstalled dictionary entries must NOT appear in fact-based agents list
 assert.equal(found.cline, undefined, "uninstalled cline must not appear");
 assert.equal(found.aider, undefined, "uninstalled aider must not appear");
@@ -130,7 +131,7 @@ assert.throws(() => setAgentEnabled("vscode", true), /暂不支持直接派单/)
 assert.throws(() => setAgentEnabled("gemini-app", true), /暂不支持直接派单/);
 await detectAgents({ force: true, ...isoScan });
 
-// 6. Dispatch validation: unknown/uninstalled id, no confirmation, disabled nvm_fallback
+// 6. Dispatch validation: unknown/uninstalled id, strict user_confirmed gate, Way B auto-enable on confirmed dispatch
 const ws = path.join(tmp, "ws");
 fs.mkdirSync(ws, { recursive: true });
 const unknown = await dispatchAgent({ agent: "nope", prompt: "x", user_confirmed: true });
@@ -138,9 +139,40 @@ assert.equal(unknown.ok, false);
 assert.ok(unknown.available_agents.includes("agy"));
 const noConfirm = await dispatchAgent({ agent: "agy", prompt: "x", user_confirmed: false });
 assert.equal(noConfirm.error, "confirmation_required");
-const disabledNvm = await dispatchAgent({ agent: "codex", prompt: "x", workspace_dir: ws, user_confirmed: true });
-assert.equal(disabledNvm.ok, false);
-assert.ok(disabledNvm.error.includes("非当前 nvm"));
+
+// Way B: explicitly disable codex -> unconfirmed dispatch MUST stay disabled; confirmed dispatch auto-enables & runs
+setAgentEnabled("codex", false);
+const afterOff = await detectAgents({ force: true, ...isoScan });
+assert.equal(afterOff.find((a) => a.id === "codex").enabled, false);
+const noConfirmDisabled = await dispatchAgent({ agent: "codex", prompt: "x", workspace_dir: ws, user_confirmed: false });
+assert.equal(noConfirmDisabled.ok, false);
+assert.equal(noConfirmDisabled.error, "confirmation_required");
+const stillOff = await detectAgents({ force: true, ...isoScan });
+assert.equal(stillOff.find((a) => a.id === "codex").enabled, false, "unconfirmed dispatch must not auto-enable");
+
+const autoEnabledRun = await dispatchAgent({ agent: "codex", prompt: "x", workspace_dir: ws, user_confirmed: true });
+assert.equal(autoEnabledRun.ok, true, JSON.stringify(autoEnabledRun));
+assert.equal(autoEnabledRun.auto_enabled, true, "Way B: confirmed dispatch auto-enables toggled-off CLI");
+const autoEnabledDone = await waitAgentTask(autoEnabledRun.task_id, 15_000);
+assert.equal(autoEnabledDone.status, "completed");
+assert.ok(autoEnabledDone.output.includes("codex-out"));
+const nowOn = await detectAgents({ force: true, ...isoScan });
+assert.equal(nowOn.find((a) => a.id === "codex").enabled, true, "auto-enabled state persists");
+
+// 6b. Manual one-click CLI probe: probes only enabled CLI agents cleanly in tmpdir
+setAgentEnabled("claude", false);
+const probeRes = await probeEnabledCliAgents({ force: true, scanOpts: isoScan, timeoutMs: 10_000 });
+assert.equal(probeRes.ok, true);
+assert.equal(probeRes.total, 3, "only enabled CLIs (agy, gemini, codex) are probed");
+assert.equal(probeRes.passed, 3);
+assert.ok(!probeRes.results.some((r) => r.id === "claude"), "disabled claude must not be probed");
+for (const r of probeRes.results) {
+  assert.equal(r.ok, true);
+  assert.equal(typeof r.elapsed_ms, "number");
+  assert.ok(r.output.length > 0);
+}
+setAgentEnabled("claude", true);
+await detectAgents({ force: true, ...isoScan });
 
 // 7. Custom CLI registration + detection + removal
 const customBin = path.join(tmp, isWin ? "my-custom-agent.cmd" : "my-custom-agent");
@@ -156,6 +188,22 @@ const customDone = await waitAgentTask(customRun.task_id, 15_000);
 assert.equal(customDone.status, "completed");
 assert.ok(customDone.output.includes("custom:-p hello-custom"));
 removeCustomAgent("my-cli");
+
+// 7b. Simplified command-only custom CLI registration (auto PATH lookup, auto id, inline args)
+const shortCmdBin = path.join(binDir, isWin ? "quick-ai.cmd" : "quick-ai");
+fs.writeFileSync(shortCmdBin, isWin ? "@echo quick:%*\r\n" : "#!/bin/sh\necho \"quick:$*\"\n");
+fs.chmodSync(shortCmdBin, 0o755);
+const autoSaved = upsertCustomAgent({ command: "quick-ai --ask" }, isoScan);
+assert.equal(autoSaved.id, "quick-ai");
+assert.equal(autoSaved.binary, shortCmdBin);
+assert.deepEqual(autoSaved.args_template, ["--ask"]);
+await detectAgents({ force: true, ...isoScan });
+const quickRun = await dispatchAgent({ agent: "quick-ai", prompt: "hi-short", workspace_dir: ws, user_confirmed: true });
+assert.equal(quickRun.ok, true);
+const quickDone = await waitAgentTask(quickRun.task_id, 15_000);
+assert.equal(quickDone.status, "completed");
+assert.ok(quickDone.output.includes("quick:--ask hi-short"));
+removeCustomAgent("quick-ai");
 
 // 8. Async CLI job lifecycle (spawn -> taskId -> wait -> done + PATH check)
 await detectAgents({ force: true, ...isoScan });

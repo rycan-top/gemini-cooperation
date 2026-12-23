@@ -11,6 +11,7 @@
 import { spawn, execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
@@ -384,22 +385,82 @@ function getAllEntries(cfg) {
   return map;
 }
 
-export function upsertCustomAgent({ id, label, binary, args_template, timeout_ms } = {}) {
-  const cleanId = String(id || "").trim().toLowerCase();
+function parseCommandTokens(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return [];
+  const out = [];
+  let cur = "";
+  let quote = "";
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    if (quote) {
+      if (ch === quote) quote = "";
+      else cur += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (cur) { out.push(cur); cur = ""; }
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+export function upsertCustomAgent({ id, label, command, binary, args_template, timeout_ms } = {}, scanOpts) {
+  const rawInput = String(binary || command || "").trim();
+  if (!rawInput) throw new Error("请输入命令名或可执行路径，例如 kimi 或 my-cli -p");
+
+  let binToken = rawInput;
+  let inlineArgs = [];
+  let isDirectExec = false;
+  if (rawInput.includes("/") || rawInput.includes("\\") || rawInput.startsWith("~")) {
+    try {
+      fs.accessSync(resolvePath(rawInput), fs.constants.X_OK);
+      isDirectExec = true;
+    } catch {}
+  }
+  if (!isDirectExec) {
+    const tokens = parseCommandTokens(rawInput);
+    binToken = tokens[0] || "";
+    inlineArgs = tokens.slice(1);
+  }
+  if (!binToken) throw new Error("请输入命令名或可执行路径");
+
+  let cleanBin = "";
+  if (binToken.includes("/") || binToken.includes("\\") || binToken.startsWith("~")) {
+    cleanBin = resolvePath(binToken);
+    try {
+      fs.accessSync(cleanBin, fs.constants.X_OK);
+    } catch {
+      throw new Error(`可执行文件不存在或无执行权限：${cleanBin}`);
+    }
+  } else {
+    const found = findBinaryWithSource({ binNames: [binToken] }, scanOpts?.home || homeDir(), scanOpts?.platform || process.platform, scanOpts);
+    if (!found?.binary) {
+      throw new Error(`未在 PATH 或常用目录中找到命令「${binToken}」，请确认已安装或填完整路径`);
+    }
+    cleanBin = found.binary;
+  }
+
+  let cleanId = String(id || "").trim().toLowerCase();
+  if (!cleanId) {
+    const base = path.basename(cleanBin).replace(/\.(cmd|exe|bat|sh)$/i, "").toLowerCase();
+    cleanId = base.replace(/[^a-z0-9_-]+/g, "-").replace(/^[^a-z0-9]+|-+$/g, "").slice(0, 32) || "custom-cli";
+    if (DICT_BY_ID.has(cleanId)) cleanId = `${cleanId}-custom`;
+  }
   if (!CUSTOM_ID_RE.test(cleanId)) {
     throw new Error("id 格式无效：仅允许小写字母、数字、- 和 _，且以字母或数字开头");
   }
   if (DICT_BY_ID.has(cleanId)) {
     throw new Error(`id '${cleanId}' 与内置识别词典重名，请换一个自定义名称`);
   }
-  const cleanBin = resolvePath(String(binary || "").trim());
-  if (!cleanBin) throw new Error("请填写可执行文件路径");
-  try {
-    fs.accessSync(cleanBin, fs.constants.X_OK);
-  } catch {
-    throw new Error(`可执行文件不存在或无执行权限：${cleanBin}`);
-  }
-  const tpl = normalizeArgsTemplate(args_template);
+
+  const hasExplicitArgs = Array.isArray(args_template)
+    ? args_template.length > 0
+    : Boolean(String(args_template || "").trim());
+  const tpl = normalizeArgsTemplate(hasExplicitArgs ? args_template : (inlineArgs.length ? inlineArgs : undefined));
   const cfg = loadAgentsConfig();
   cfg.customAgents = cfg.customAgents || {};
   cfg.customAgents[cleanId] = {
@@ -439,15 +500,18 @@ export function setAgentEnabled(id, enabled) {
   cfg.agents = cfg.agents || {};
   cfg.agents[id] = { ...(cfg.agents[id] || {}), enabled: Boolean(enabled) };
   saveAgentsConfig(cfg);
+  if (detectCache && Array.isArray(detectCache.agents)) {
+    const hit = detectCache.agents.find((a) => a.id === id);
+    if (hit) hit.enabled = cfg.agents[id].enabled;
+  }
   return cfg.agents[id].enabled;
 }
 
-function defaultEnabled(channel, source) {
-  if (!isDispatchableChannel(channel)) return false;
-  // Binaries found only in an inactive nvm version default OFF so we
-  // never silently dispatch into a stale/unauthenticated runtime.
-  if (source === "nvm_fallback") return false;
-  return true;
+function defaultEnabled(channel) {
+  // Way A: every detected dispatchable CLI/desktop channel (including nvm_fallback)
+  // defaults ON so users do not have to toggle them manually; dispatch still
+  // requires explicit user_confirmed=true before running any task.
+  return isDispatchableChannel(channel);
 }
 
 function isEnabled(entry, source, cfg) {
@@ -806,6 +870,140 @@ export function spawnCliJob({ preset, binary, prompt, model, cwd, timeoutMs }) {
   return job;
 }
 
+// ---------------------------------------------------------- one-click probe
+const PROBE_PROMPT = "Reply with only OK. Do not modify any files or run any commands.";
+
+function compactProbeText(raw, maxLen = 180) {
+  // Strip ANSI escape codes and collapse whitespace for clean inline display
+  const cleaned = String(raw || "")
+    .replace(/\x1B\[[0-9;?]*[ -/]*[@-~]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return "";
+  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned;
+}
+
+function runSingleCliProbe({ info, preset, cwd, timeoutMs }) {
+  return new Promise((resolve) => {
+    const t0 = Date.now();
+    const args = preset.buildArgs(PROBE_PROMPT);
+    const isWinShim = process.platform === "win32" && /\.(cmd|bat)$/i.test(info.binary);
+    const spawnCmd = isWinShim ? (process.env.ComSpec || "cmd.exe") : info.binary;
+    const spawnArgs = isWinShim ? ["/d", "/s", "/c", info.binary, ...args] : args;
+
+    let stdoutBuf = "";
+    let stderrBuf = "";
+    let settled = false;
+    let timedOut = false;
+
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      resolve({
+        id: info.id,
+        label: info.label,
+        elapsed_ms: Date.now() - t0,
+        ...result,
+      });
+    };
+
+    let child;
+    try {
+      child = spawn(spawnCmd, spawnArgs, {
+        cwd,
+        shell: false,
+        detached: true,
+        stdio: ["ignore", "pipe", "pipe"],
+        env: buildChildEnvForBinary(info.binary, process.env),
+      });
+    } catch (err) {
+      finish({ ok: false, exit_code: null, output: "", error: compactProbeText(err?.message || err) });
+      return;
+    }
+
+    child.stdout?.on("data", (chunk) => {
+      if (stdoutBuf.length < 16 * 1024) stdoutBuf += chunk.toString();
+    });
+    child.stderr?.on("data", (chunk) => {
+      if (stderrBuf.length < 16 * 1024) stderrBuf += chunk.toString();
+    });
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try { if (process.platform !== "win32") process.kill(-child.pid, "SIGTERM"); else child.kill("SIGTERM"); } catch { try { child.kill("SIGTERM"); } catch {} }
+      setTimeout(() => {
+        try { if (process.platform !== "win32") process.kill(-child.pid, "SIGKILL"); else child.kill("SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch {} }
+      }, 2000).unref?.();
+    }, timeoutMs);
+    timer.unref?.();
+
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      finish({ ok: false, exit_code: null, output: "", error: compactProbeText(err?.message || err) });
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      const outText = compactProbeText(stdoutBuf);
+      const errText = compactProbeText(stderrBuf);
+      if (timedOut) {
+        finish({ ok: false, exit_code: code, output: outText, error: `探活超时（>${Math.round(timeoutMs / 1000)}s）` });
+        return;
+      }
+      if (code === 0) {
+        finish({ ok: true, exit_code: 0, output: outText || "OK", error: "" });
+        return;
+      }
+      finish({
+        ok: false,
+        exit_code: code,
+        output: outText,
+        error: errText || outText || `退出码 ${code}`,
+      });
+    });
+  });
+}
+
+// Manual-only connectivity probe: runs a harmless read-only "Reply with only OK"
+// prompt in os.tmpdir() against enabled CLI agents. Never invoked automatically
+// in the background so it does not consume model quota unexpectedly.
+export async function probeEnabledCliAgents({ ids = null, timeoutMs = 25_000, cwd = os.tmpdir(), force = true, scanOpts = null } = {}) {
+  const agents = await detectAgents({ force, ...(scanOpts || {}) });
+  const cfg = loadAgentsConfig();
+  const entries = getAllEntries(cfg);
+  const idFilter = Array.isArray(ids) && ids.length
+    ? new Set(ids.map((x) => String(x || "").trim()).filter(Boolean))
+    : null;
+  const targets = agents.filter((a) =>
+    a.channel === "cli"
+    && a.enabled
+    && a.binary
+    && (!idFilter || idFilter.has(a.id))
+  );
+  const clampedTimeout = Math.min(Math.max(Number(timeoutMs) || 25_000, 3_000), 60_000);
+  const results = await Promise.all(targets.map((info) => {
+    const preset = entries.get(info.id);
+    if (!preset || typeof preset.buildArgs !== "function") {
+      return Promise.resolve({
+        id: info.id,
+        label: info.label,
+        ok: false,
+        elapsed_ms: 0,
+        exit_code: null,
+        output: "",
+        error: "缺少命令参数模板",
+      });
+    }
+    return runSingleCliProbe({ info, preset, cwd, timeoutMs: clampedTimeout });
+  }));
+  return {
+    ok: true,
+    probed_at: new Date().toISOString(),
+    total: results.length,
+    passed: results.filter((r) => r.ok).length,
+    results,
+  };
+}
+
 // --------------------------------------------------------------- dispatch
 export async function dispatchAgent({ agent, prompt, workspace_dir, model, timeout_ms, user_confirmed }) {
   const agents = await detectAgents();
@@ -823,6 +1021,7 @@ export async function dispatchAgent({ agent, prompt, workspace_dir, model, timeo
   }
   const cleanPrompt = String(prompt || "").trim();
   if (!cleanPrompt) return { ok: false, error: "prompt is required for action='run'." };
+  // Gate 1 (always enforced first): explicit user confirmation before any enable or execution.
   if (!user_confirmed) {
     return {
       ok: false,
@@ -836,10 +1035,6 @@ export async function dispatchAgent({ agent, prompt, workspace_dir, model, timeo
   if (preset.channel === "queue") {
     return { ok: false, error: "Gemini 桌面版走合作队列派单：请用队列功能把任务发到目标会话，本工具不直接驱动 Gemini.app。" };
   }
-  if (!info.enabled) {
-    const extra = info.source === "nvm_fallback" ? "（该 CLI 位于非当前 nvm 目录，默认关闭）" : "";
-    return { ok: false, error: `${preset.label} 的派单开关未开启${extra}。请在设置页「本机多智能体派单」打开开关后再派单。` };
-  }
   if (getControlState().paused) {
     return { ok: false, error: "MCP 当前处于急停暂停状态，已拒绝派单。请先在协作面板恢复运行。" };
   }
@@ -849,6 +1044,14 @@ export async function dispatchAgent({ agent, prompt, workspace_dir, model, timeo
   });
   if (!pinRes.allowed) {
     return { ok: false, error: pinRes.message || "PIN 安全锁未通过，已拒绝派单。", pin: pinRes };
+  }
+
+  // Way B: once user explicitly confirmed (and E-Stop + PIN passed), auto-enable
+  // an installed dispatchable agent that was previously toggled off.
+  let autoEnabled = false;
+  if (!info.enabled) {
+    setAgentEnabled(agent, true);
+    autoEnabled = true;
   }
 
   const cwd = getEffectiveWorkspaceDir(workspace_dir || null);
@@ -885,6 +1088,7 @@ export async function dispatchAgent({ agent, prompt, workspace_dir, model, timeo
       task_id: taskId,
       status: "running",
       cwd,
+      ...(autoEnabled ? { auto_enabled: true } : {}),
       desktop: result,
       hint: "用 action='status' 查进度，action='wait' 同步等结果。",
     };
@@ -898,6 +1102,7 @@ export async function dispatchAgent({ agent, prompt, workspace_dir, model, timeo
     task_id: job.task_id,
     status: job.status,
     cwd,
+    ...(autoEnabled ? { auto_enabled: true } : {}),
     hint: "用 action='status' 查进度，action='wait' 同步等结果。",
   };
 }
@@ -906,7 +1111,7 @@ export async function dispatchAgent({ agent, prompt, workspace_dir, model, timeo
 export function registerLocalAgentTools(server) {
   server.tool(
     "dispatch_local_agent",
-    "Internal multi-agent dispatcher (fact-based). action='list' returns only agents actually detected on this machine (recognized CLI + desktop apps + user custom CLIs) with enabled/channel/source/model/quota and magpie-style display groups (first 2 pinned, rest folded). action='run' dispatches a scoped task to one installed & enabled agent and returns a task_id immediately; requires user_confirmed=true after explicit user approval. action='status' / 'wait' poll or block on a task_id (supports both CLI and Antigravity Desktop CDP tasks). action='refresh' forces re-detection.",
+    "Internal multi-agent dispatcher (fact-based). action='list' returns only agents actually detected on this machine (recognized CLI + desktop apps + user custom CLIs) with enabled/channel/source/model/quota and magpie-style display groups (first 2 pinned, rest folded). action='run' dispatches a scoped task to one installed agent and returns a task_id immediately; requires user_confirmed=true after explicit user approval (and auto-enables a toggled-off installed agent once confirmed). action='status' / 'wait' poll or block on a task_id (supports both CLI and Antigravity Desktop CDP tasks). action='refresh' forces re-detection.",
     {
       action: z.enum(["list", "run", "status", "wait", "refresh"]).describe("list installed agents | run a task | task status | wait for task | force re-detect"),
       agent: z.string().optional().describe("Target agent id from action='list' (required for action='run')"),

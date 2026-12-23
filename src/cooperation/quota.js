@@ -531,25 +531,36 @@ export function getWakeupStates() {
 
 function resolveWakeupTarget(pool = "") {
   const rawPool = String(pool || "").trim();
-  const isGeminiPool = /gemini/i.test(rawPool) && !/claude|oss/i.test(rawPool);
-  const poolKey = rawPool || (isGeminiPool ? "agy_gemini_weekly" : "agy_claude_5h");
+  const isClaudePool = /claude|oss/i.test(rawPool);
+  const isGeminiPool = !isClaudePool;
+  const poolKey = rawPool || "agy_gemini_weekly";
   const modelId = isGeminiPool ? "gemini-4-hydrogen-low" : "claude-sonnet-5-5-low";
-  const poolLabel = isGeminiPool ? "Gemini 4 双周期池" : "Claude 5.5 / OSS 池";
-  return { poolKey, isGeminiPool, modelId, poolLabel };
+  const poolLabel = isGeminiPool ? "Gemini 4 双周期池" : "AGY 内置 Claude 5.5 / OSS 池";
+  return { poolKey, isGeminiPool, isClaudePool, modelId, poolLabel };
 }
 
-async function runWakeupProbe({ poolKey, modelId, poolLabel }) {
+async function runWakeupProbe({ poolKey, isClaudePool, modelId, poolLabel }) {
   const startedMs = Date.now();
+  if (isClaudePool) {
+    return {
+      ok: false,
+      disabled: true,
+      pool: poolKey,
+      model: modelId,
+      elapsed_ms: 0,
+      message: "AGY 内置 Claude 额度较少，已关闭一键唤醒；请在实际需要使用时直接对话启动 5h 计时",
+    };
+  }
   const agyBin = resolveAgyBin();
   if (agyBin) {
     try {
+      // Note: agy model IDs like `gemini-4-hydrogen-low` already encode reasoning effort;
+      // passing `--effort none` alongside a `-low` model ID conflicts and fails in agy CLI.
       await execFileAsync(
         agyBin,
         [
           "--model",
           modelId,
-          "--effort",
-          "none",
           "--disable-slash-commands",
           "--print-timeout",
           "25s",
@@ -614,7 +625,20 @@ async function runWakeupProbe({ poolKey, modelId, poolLabel }) {
 
 export function startFleetWakeupAsync({ pool = "", onUpdate = null } = {}) {
   const target = resolveWakeupTarget(pool);
-  const { poolKey, modelId, poolLabel } = target;
+  const { poolKey, isClaudePool, modelId, poolLabel } = target;
+  if (isClaudePool) {
+    return {
+      ok: false,
+      accepted: false,
+      deduped: false,
+      disabled: true,
+      status: "disabled",
+      pool: poolKey,
+      model: modelId,
+      message: "AGY 内置 Claude 额度较少，已关闭一键唤醒；请在实际需要使用时直接对话启动 5h 计时",
+      wakeup_states: getWakeupStates(),
+    };
+  }
   const now = Date.now();
   const existing = wakeupStates.get(poolKey);
 
@@ -968,6 +992,7 @@ export function updateManualEntitlementUsage({
   used,
   remaining = undefined,
   cap = undefined,
+  reset_text = undefined,
   clear = false,
   period = "month",
   account_id = "",
@@ -991,6 +1016,9 @@ export function updateManualEntitlementUsage({
   const parsedCap = cap !== undefined && cap !== null && cap !== "" && Number.isFinite(Number(cap)) && Number(cap) > 0
     ? Math.round(Number(cap) * 100) / 100
     : null;
+  const cleanResetText = reset_text !== undefined && reset_text !== null
+    ? String(reset_text).trim().slice(0, 80)
+    : "";
   const hasRemaining = remaining !== undefined && remaining !== null && remaining !== "" && Number.isFinite(Number(remaining));
   let numUsed = Math.max(0, Math.round((Number(used) || 0) * 100) / 100);
   let numRemaining = null;
@@ -1007,6 +1035,7 @@ export function updateManualEntitlementUsage({
     used: numUsed,
     ...(numRemaining !== null ? { remaining: numRemaining } : {}),
     ...(parsedCap !== null ? { cap: parsedCap } : {}),
+    ...(cleanResetText ? { reset_text: cleanResetText } : {}),
     period: periodStamp,
     updated_at: new Date().toISOString(),
   };
@@ -1019,6 +1048,7 @@ export function updateManualEntitlementUsage({
     used: numUsed,
     remaining: numRemaining,
     cap: parsedCap,
+    reset_text: cleanResetText,
     period: periodStamp,
   };
 }
@@ -1035,6 +1065,7 @@ function getManualRecordForPeriod(manualMap, key, expectedPeriod) {
     used: Number.isFinite(usedVal) && usedVal >= 0 ? usedVal : 0,
     remaining: remVal !== null && Number.isFinite(remVal) && remVal >= 0 ? remVal : null,
     cap: capVal !== null && Number.isFinite(capVal) && capVal > 0 ? capVal : null,
+    reset_text: String(rec.reset_text || "").trim(),
     updated_at: String(rec.updated_at || ""),
   };
 }
@@ -1212,6 +1243,7 @@ export function saveWebQuotaTelemetry({
         remaining: v.remaining !== undefined && v.remaining !== null && Number.isFinite(Number(v.remaining)) ? Number(v.remaining) : null,
         cap: v.cap !== undefined && v.cap !== null && Number.isFinite(Number(v.cap)) ? Number(v.cap) : null,
         pct: pctNum,
+        reset_text: String(v.reset_text || "").trim().slice(0, 80),
         detail: String(v.detail || "").trim(),
         source: String(v.source || source || "web_auto"),
         synced_at: nowIso,
@@ -1722,7 +1754,7 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
       pct: aiStudioPct,
       primary: rawStudio?.primary && !aiStudioConfigured && !aiStudioHasBudget ? String(rawStudio.primary) : aiStudioPrimary,
       badge: aiStudioBadge,
-      reset: clocks.monthlyResetText,
+      reset: aiStudioMonSynced ? "太平洋午夜重置 · 账单按结算周期刷新" : "按订阅 / 结算周期刷新（以账单页为准）",
       detail: aiStudioDetail,
       trackable: true,
       configurable: true,
@@ -1775,11 +1807,12 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
             : (flowManual
                 ? `🔵 手动校准${flowManual.updated_at ? ` · ${formatShortCalibratedTime(flowManual.updated_at)}` : ""}`
                 : "⚪ 官网可看余量")),
-      reset: clocks.monthlyResetText,
+      reset: flowWeb?.reset_text || flowManual?.reset_text || "按订阅账单日每月重置（以 Flow 官网显示为准）",
+      reset_custom: flowWeb?.reset_text || flowManual?.reset_text || "",
       detail: flowWeb?.detail
         || (flowManual
-            ? "已按 Flow 官网剩余积分校准（跨月自动归零）"
-            : "Flow 官网可查剩余积分，查完后点「校准」记录"),
+            ? "已按 Flow 官网剩余积分校准（按订阅账单日重置）"
+            : "Flow 官网可查剩余积分与重置时间，查完后点「校准」记录"),
       trackable: true,
       url: "https://labs.google/fx/tools/flow",
     },
@@ -1812,11 +1845,12 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
             : (colabManual
                 ? `🔵 手动校准${colabManual.updated_at ? ` · ${formatShortCalibratedTime(colabManual.updated_at)}` : ""}`
                 : "⚪ 官网可看余量")),
-      reset: clocks.monthlyResetText,
+      reset: colabWeb?.reset_text || colabManual?.reset_text || "按订阅账单日发放（以 Colab 余额页为准）",
+      reset_custom: colabWeb?.reset_text || colabManual?.reset_text || "",
       detail: colabWeb?.detail
         || (colabManual
             ? "已按 Colab 余额页剩余 Compute Units 校准"
-            : "Colab 余额页可查剩余单元，查完后点「校准」记录"),
+            : "Colab 余额页可查剩余单元与发放周期，查完后点「校准」记录"),
       trackable: true,
       url: "https://colab.research.google.com/",
     },
@@ -1904,7 +1938,7 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
       pct: drPct,
       primary: `约 ${drEffCap} 份 / ${drPeriod === "month" ? "月" : "日"}`,
       badge: "⚪ 不显示精确余量",
-      reset: drPeriod === "month" ? clocks.monthlyResetText : clocks.dailyResetText,
+      reset: drPeriod === "month" ? "按订阅周期每月刷新" : clocks.dailyResetText,
       detail: "多步联网检索与结构化长报告生成",
       trackable: false,
       url: "https://gemini.google.com/",
@@ -2193,7 +2227,7 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
 function cleanShortTitle(poolId, rawTitle) {
   const id = String(poolId || "").toLowerCase();
   if (id === "agy_gemini_weekly") return "Gemini 4 双周期池";
-  if (id === "agy_claude_5h") return "Claude 5.5 / OSS 池";
+  if (id === "agy_claude_5h") return "AGY 内置 Claude 5.5 / OSS 池";
   if (id === "ai_studio_daily") return "AI Studio 每日池";
   if (id === "paid_gemini_api") return "Gemini 付费赠金池";
   if (id === "deepseek_api") return "DeepSeek API";

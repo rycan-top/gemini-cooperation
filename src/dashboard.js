@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { homeDir, openExternal, resolveGit } from "./platform.js";
-import { getControlState, setControlPaused } from "./control.js";
+import { getControlState, setControlPaused, setControlTransportTrace } from "./control.js";
 import { getSnapshotDir, listAllSnapshots } from "./snapshot.js";
 import { getAuditLogPath, getTransportTracePath, isTransportTraceEnabled } from "./audit.js";
 
@@ -1043,10 +1043,26 @@ function render() {
       rows.map(s => '<tr><td>' + esc((s.createdAt || '').replace('T', ' ').slice(0, 19)) + '</td><td><code>' + esc(s.id) + '</code></td><td><code>' + esc(s.targetPath) + '</code></td><td>' + esc(s.size) + ' B</td></tr>').join('') +
       '</tbody></table>';
   } else {
-    document.getElementById('pathLabel').textContent = '状态: ' + (traceData.enabled ? '已开启' : '未开启（设 MAC_MCP_TRACE_TRANSPORT=1 开启）') + ' · 文件: ' + (traceData.path || '');
+    const labelEl = document.getElementById('pathLabel');
+    labelEl.innerHTML = '<span>状态: <strong>' + (traceData.enabled ? '已开启' : '已关闭') + '</strong> · 文件: ' + esc(traceData.path || '') + '</span> ' +
+      '<button id="toggleTraceBtn" type="button" style="margin-left:8px;padding:2px 8px;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#e2e8f0;cursor:pointer;font-size:12px;">' + (traceData.enabled ? '关闭诊断' : '开启诊断') + '</button>';
+    const tBtn = document.getElementById('toggleTraceBtn');
+    if (tBtn) {
+      tBtn.onclick = async () => {
+        const res = await fetch('/api/dashboard/trace', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: !traceData.enabled }),
+        }).then(r => r.json()).catch(() => null);
+        if (res) {
+          traceData = res;
+          render();
+        }
+      };
+    }
     const rows = (traceData.entries || []).filter(e => !q || JSON.stringify(e).toLowerCase().includes(q));
     if (!rows.length) {
-      root.innerHTML = '<div class="empty">暂无传输层诊断记录</div>';
+      root.innerHTML = '<div class="empty">' + (traceData.enabled ? '已开启记录，等待新的 MCP 请求…' : '传输层诊断已关闭，排查连接异常时可点上方开启') + '</div>';
       return;
     }
     root.innerHTML = '<table><thead><tr><th>时间</th><th>HTTP</th><th>状态码</th><th>耗时</th><th>断流</th><th>RPC / 工具</th><th>错误</th></tr></thead><tbody>' +
@@ -1141,6 +1157,23 @@ export async function handleDashboardRequest(req, res, pathname, url) {
     const payload = await readRecentTraceEntries(limit);
     res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
     res.end(JSON.stringify(payload));
+    return true;
+  }
+
+  if (pathname === "/api/dashboard/trace" && req.method === "POST") {
+    const body = await readRequestJson(req);
+    const enabledParam = url.searchParams.get("enabled");
+    const enabled =
+      typeof body.enabled === "boolean"
+        ? body.enabled
+        : enabledParam !== null
+          ? enabledParam === "1" || enabledParam === "true"
+          : !isTransportTraceEnabled();
+    setControlTransportTrace(enabled);
+    const limit = Math.min(500, Math.max(1, Number(url.searchParams.get("limit") || 120)));
+    const payload = await readRecentTraceEntries(limit);
+    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+    res.end(JSON.stringify({ ok: true, ...payload }));
     return true;
   }
 

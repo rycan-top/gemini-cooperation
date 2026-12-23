@@ -7,8 +7,10 @@ import {
   buildSshCliCommand,
   deleteHost,
   getHostKeysDir,
+  isLocalOrPrivateHost,
   listHosts,
   parseRemoteProbeOutput,
+  parseScutilProxyOutput,
   probeHost,
   upsertHost,
   validateHostInput,
@@ -116,13 +118,19 @@ try {
   assert.equal(parsed.topProcesses.length, 2);
   assert.equal(parsed.topProcesses[0].command, "node");
 
-  // 4. Mocked probeHost (inline privateKey writes temp 0600 file and cleans up afterward)
+  // 4. Mocked probeHost (inline privateKey writes temp 0600 file and cleans up afterward;
+  // ControlPath must stay well under macOS 104-byte UNIX_PATH_MAX)
   let capturedKeyArg = "";
+  let capturedControlPath = "";
   const snap1 = await probeHost(added.host, {
     execFileFn: async (bin, args) => {
       assert.equal(bin, "ssh");
       assert.ok(args.includes("26332"));
       assert.ok(args.includes("root@us-lax01.altare.global"));
+      const ctlOpt = args.find((a) => typeof a === "string" && a.startsWith("ControlPath="));
+      assert.ok(ctlOpt, "ssh args should include ControlPath");
+      capturedControlPath = ctlOpt.slice("ControlPath=".length);
+      assert.ok(capturedControlPath.length < 80, `ControlPath must stay < 80 bytes (got ${capturedControlPath.length}: ${capturedControlPath})`);
       const iIdx = args.indexOf("-i");
       assert.ok(iIdx >= 0, "ssh args should include -i for inline privateKey");
       capturedKeyArg = args[iIdx + 1];
@@ -136,6 +144,57 @@ try {
   assert.equal(snap1.status, "online");
   assert.equal(snap1.metrics.cpuPercent, 30.0);
   await assert.rejects(() => fsp.access(capturedKeyArg), "temp key file should be removed after probe");
+
+  // 4b. System proxy parsing & auto ProxyCommand (non-TUN SSH) + LAN bypass + fallback to direct
+  assert.equal(isLocalOrPrivateHost("192.168.1.5"), true);
+  assert.equal(isLocalOrPrivateHost("10.0.0.2"), true);
+  assert.equal(isLocalOrPrivateHost("my-mac.local"), true);
+  assert.equal(isLocalOrPrivateHost("us-lax01.altare.global"), false);
+
+  const parsedProxy = parseScutilProxyOutput(`
+    <dictionary> {
+      ExceptionsList : <array> {
+        0 : 127.0.0.1
+        1 : *.local
+      }
+      SOCKSEnable : 1
+      SOCKSProxy : 127.0.0.1
+      SOCKSPort : 7897
+    }
+  `);
+  assert.deepEqual(parsedProxy, { type: "socks5", host: "127.0.0.1", port: 7897, exceptions: ["127.0.0.1", "*.local"] });
+
+  const callsWithProxy = [];
+  const snapProxy = await probeHost(added.host, {
+    detectProxyFn: async () => ({ type: "socks5", host: "127.0.0.1", port: 7897 }),
+    execFileFn: async (_bin, args) => {
+      callsWithProxy.push(args);
+      return { stdout: sampleOut, stderr: "" };
+    },
+  });
+  assert.equal(snapProxy.ok, true);
+  assert.ok(
+    callsWithProxy[0].some((a) => a === "ProxyCommand=/usr/bin/nc -X 5 -x 127.0.0.1:7897 %h %p"),
+    "public host should inject SOCKS5 ProxyCommand",
+  );
+
+  // Fallback to direct SSH if local proxy port refuses connection
+  let fallbackCalls = 0;
+  const snapFallback = await probeHost(added.host, {
+    detectProxyFn: async () => ({ type: "socks5", host: "127.0.0.1", port: 7897 }),
+    execFileFn: async (_bin, args) => {
+      fallbackCalls += 1;
+      if (fallbackCalls === 1) {
+        const e = new Error("proxy down");
+        e.stderr = "nc: connectx to 127.0.0.1 port 7897 (tcp) failed: Connection refused";
+        throw e;
+      }
+      assert.ok(!args.some((a) => String(a).startsWith("ProxyCommand=")), "fallback retry must be direct");
+      return { stdout: sampleOut, stderr: "" };
+    },
+  });
+  assert.equal(snapFallback.ok, true);
+  assert.equal(fallbackCalls, 2);
 
   // 5. HTTP routes & HUD static asset check
   const server = http.createServer(async (req, res) => {

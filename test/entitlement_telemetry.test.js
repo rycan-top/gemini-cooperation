@@ -197,19 +197,23 @@ test("entitlement cards honestly distinguish real/estimated/manual vs static ref
   assert.equal(flow1.data_mode, "reference");
   assert.equal(flow1.trackable, true);
   assert.match(flow1.primary, /套餐参考/);
+  assert.doesNotMatch(flow1.reset, /本月剩余.*清零/, "Flow credits reset on subscription billing date, not calendar month-end");
+  assert.doesNotMatch(colab1.reset, /本月剩余.*清零/, "Colab compute units do not reset on calendar month-end");
+  assert.doesNotMatch(ai1.reset, /本月剩余.*清零/, "AI Studio credits follow billing cycle, not calendar month-end");
   assert.equal(cli1, undefined, "deprecated personal Code Assist / gemini_cli card must be removed");
   assert.equal(ai1.data_mode, "manual");
   assert.match(ai1.primary, /\$37\.50/);
   assert.equal(q1.gcp_credits.budget_usd, 100);
 
-  // Calibrate Flow credits by entering remaining=750 directly
-  updateManualEntitlementUsage({ key: "flow_credits", remaining: 750, cap: 1000, period: "month" });
+  // Calibrate Flow credits by entering remaining=750 directly + custom subscription reset time
+  updateManualEntitlementUsage({ key: "flow_credits", remaining: 750, cap: 1000, reset_text: "重置时间：12月27日 00:16", period: "month" });
   const q2 = await getCooperationQuota({ force: false });
   const flow2 = q2.entitlements.find((e) => e.key === "flow_credits");
   assert.equal(flow2.data_mode, "manual");
   assert.equal(flow2.remaining, 750);
   assert.equal(flow2.used, 250);
   assert.equal(flow2.pct, 75);
+  assert.equal(flow2.reset, "重置时间：12月27日 00:16");
   assert.match(flow2.primary, /剩余 750 \/ 1,000 积分/);
 
   // Clear calibration reverts cleanly to reference

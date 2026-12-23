@@ -598,20 +598,25 @@ async function fetchQuotaFromOfficialAgyCli(timeoutMs = 8000) {
   }
 }
 
-function buildCardWindows(poolSnap) {
+function buildCardWindows(poolSnap, { hideWakeup = false } = {}) {
   const out = [];
   for (const [kind, w] of [
     ["5h", poolSnap?.window_5h],
     ["weekly", poolSnap?.window_weekly],
   ]) {
     if (!w || typeof w !== "object") continue;
+    const isIdle5h = Boolean(w.idle_unstarted && kind === "5h");
+    const rawReset = String(w.reset_text || "");
+    const reset = (hideWakeup && (isIdle5h || rawReset.includes("待唤醒")))
+      ? "5h 滚动周期（满额）"
+      : rawReset;
     out.push({
       kind,
       label: String(w.label || (kind === "5h" ? "5h 滚动额度" : "1周滚动额度")),
       pct: Math.round(Number(w.remaining_pct || 0) * 10) / 10,
-      reset: String(w.reset_text || ""),
+      reset,
       hours_left: w.hours_left ?? null,
-      idle_unstarted: Boolean(w.idle_unstarted),
+      idle_unstarted: hideWakeup ? false : Boolean(w.idle_unstarted),
     });
   }
   return out;
@@ -724,9 +729,8 @@ export function buildQuotaAdvisor(pools) {
 
   const idleNames = [];
   const gem5hIdle = Boolean(gemW5?.idle_unstarted || (gem5h !== null && gem5h >= 99.9 && gemReset.includes("待唤醒")));
-  const c5_5hIdle = Boolean(c5W5?.idle_unstarted || (c5_5h !== null && c5_5h >= 99.9 && c5Reset.includes("待唤醒")));
+  // Only suggest one-click wakeup for Gemini 4; AGY's built-in Claude pool is scarce and should not burn tokens on wakeup probes.
   if (gem5hIdle && (gemWk === null || gemWk >= 20.0)) idleNames.push("Gemini 4");
-  if (c5_5hIdle && (c5Wk === null || c5Wk >= 20.0)) idleNames.push("Claude 5.5");
   if (idleNames.length > 0) {
     advice.push({
       severity: "info",
@@ -790,18 +794,19 @@ function buildRawTelemetryFromSnap(snap, sourceMode) {
 
   const c5 = snap.claude_rolling_5h;
   if (c5 && typeof c5 === "object") {
-    const windows = buildCardWindows(c5);
+    const windows = buildCardWindows(c5, { hideWakeup: true });
     const famsTxt = (c5.families || []).slice(0, 3).join(", ");
+    const cleanClaudeReset = (txt) => (String(txt || "").includes("待唤醒") ? "5h 滚动周期（满额）" : String(txt || ""));
     if (c5.window_5h && c5.window_weekly) {
       const rem5 = Number(c5.window_5h.remaining_pct || 0);
       const remW = Number(c5.window_weekly.remaining_pct || 0);
       const eff = Math.min(rem5, remW);
       pools.push({
         pool: "agy_claude_5h",
-        title: "Antigravity · Claude 5.5 / OSS 双周期池",
+        title: "Antigravity 内置 · Claude 5.5 / OSS 双周期池",
         badge: sourceBadge,
         primary: `5h ${rem5.toFixed(1)}% · 周 ${remW.toFixed(1)}%`,
-        detail: `5h: ${c5.window_5h.reset_text} · 周: ${c5.window_weekly.reset_text}${famsTxt ? ` · ${famsTxt}` : ""}（独立 5h + 1周双池，与 Gemini 互不占用）`,
+        detail: `5h: ${cleanClaudeReset(c5.window_5h.reset_text)} · 周: ${c5.window_weekly.reset_text}${famsTxt ? ` · ${famsTxt}` : ""}（Antigravity 内置额度，非 Claude 官网订阅；独立 5h + 1周双池，与 Gemini 互不占用）`,
         pct: eff,
         pct_5h: rem5,
         pct_weekly: remW,
@@ -812,10 +817,10 @@ function buildRawTelemetryFromSnap(snap, sourceMode) {
       const rem = Number(c5.remaining_pct || 0);
       pools.push({
         pool: "agy_claude_5h",
-        title: "Antigravity · Claude 5.5 / OSS 5h 滚动池",
+        title: "Antigravity 内置 · Claude 5.5 / OSS 5h 滚动池",
         badge: sourceBadge,
         primary: `剩余 ${rem.toFixed(1)}%`,
-        detail: `${c5.reset_text || ""}${famsTxt ? ` · ${famsTxt}` : ""}（独立 5h 滚动池，与 Gemini 互不占用）`,
+        detail: `${cleanClaudeReset(c5.reset_text)}${famsTxt ? ` · ${famsTxt}` : ""}（Antigravity 内置额度，非 Claude 官网订阅；独立 5h 滚动池，与 Gemini 互不占用）`,
         pct: rem,
         pct_5h: c5.window_5h ? Number(c5.window_5h.remaining_pct) : null,
         pct_weekly: c5.window_weekly ? Number(c5.window_weekly.remaining_pct) : null,

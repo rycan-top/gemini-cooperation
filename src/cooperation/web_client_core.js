@@ -265,25 +265,51 @@ export const CLIENT_SCRIPT_PART = `(() => {
 
   function toast(msg) {
     const el = document.getElementById("toast");
+    if (!el) return;
     el.textContent = msg;
+    const canPopover = typeof el.showPopover === "function";
+    if (canPopover) {
+      if (!el.hasAttribute("popover")) el.setAttribute("popover", "manual");
+      if (el.parentElement !== document.body) document.body.appendChild(el);
+      try { if (el.matches(":popover-open")) el.hidePopover(); } catch {}
+      try { el.showPopover(); } catch {}
+    } else {
+      const openDialogs = Array.from(document.querySelectorAll("dialog[open]"));
+      const host = openDialogs[openDialogs.length - 1] || document.body;
+      if (el.parentElement !== host) host.appendChild(el);
+    }
     el.classList.add("show");
     clearTimeout(el._t);
-    el._t = setTimeout(() => el.classList.remove("show"), 2500);
+    clearTimeout(el._hidePopT);
+    el._t = setTimeout(() => {
+      el.classList.remove("show");
+      if (canPopover) {
+        el._hidePopT = setTimeout(() => {
+          if (!el.classList.contains("show")) {
+            try { if (el.matches(":popover-open")) el.hidePopover(); } catch {}
+          }
+        }, 220);
+      }
+    }, 2500);
   }
 
   function esc(str) {
     return String(str || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   }
 
-  async function copyText(text) {
+  async function copyText(text, okMsg = "") {
     const val = String(text ?? "");
+    let copied = false;
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(val);
-        return;
+        copied = true;
       }
     } catch {}
-    await api("/api/cooperation/clipboard", { method: "POST", body: JSON.stringify({ text: val }) });
+    if (!copied) {
+      await api("/api/cooperation/clipboard", { method: "POST", body: JSON.stringify({ text: val }) });
+    }
+    if (okMsg) toast(okMsg);
   }
 
   function extractConvIdClient(raw) {
