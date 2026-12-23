@@ -223,10 +223,15 @@ extension AppDelegate {
         }
     }
 
-    /// Paste images sequentially and VERIFY that the first image actually attached
-    /// (composer transitions to `hasUploading` or `sendEnabled` while text is still empty).
-    /// Retries up to 3 times with explicit composer focus + click fallback so a dropped
-    /// Cmd+V during app switch NEVER silently sends a text-only message without its image.
+    /// Paste images sequentially with rock-solid focus + 5-signal mount verification:
+    /// - Always clicks composer center before attempt 1 so SwiftUI's TextEditor holds
+    ///   real NSWindow firstResponder status (AXFocused alone can drop Cmd+V!).
+    /// - Verifies attachment via 5 independent signals:
+    ///     (1) attachmentCount increased, (2) upload spinner, (3) sendEnabled,
+    ///     (4) sendButton appeared (even while disabled during upload!),
+    ///     (5) mic_button disappeared (replaced by send_button on attach).
+    /// - Retries at most ONCE (attempt 2) if NONE of those 5 signals fired;
+    ///   never silently sends text-only without the image, and never pastes 3x duplicates.
     func pasteImagesSequentially(
         pb: NSPasteboard,
         imagePayloads: [(image: NSImage, pngData: Data)],
@@ -239,56 +244,99 @@ extension AppDelegate {
             return
         }
         let payload = imagePayloads[index]
-        writeImagePayloadToPasteboard(pb, payload: payload)
-        postKeyPress(keyCode: CGKeyCode(kVK_ANSI_V), flags: .maskCommand)
-        logPaste("posted image \(index + 1)/\(imagePayloads.count) Cmd+V attempt=\(attempt)")
 
-        // For the first image (when composer has no text yet), positively verify
-        // that Gemini mounted an attachment (upload spinner or enabled send_button).
-        if index == 0 {
-            DispatchQueue.global(qos: .userInteractive).async { [weak self] in
-                guard let self else {
-                    DispatchQueue.main.async { completion(false) }
-                    return
-                }
-                let verifyDeadline = CFAbsoluteTimeGetCurrent() + 0.85
-                var attached = false
-                while CFAbsoluteTimeGetCurrent() < verifyDeadline {
-                    Thread.sleep(forTimeInterval: 0.11)
-                    let st = self.inspectComposerUploadReadiness()
-                    if st.isGenerating && st.sendButton == nil {
-                        // Gemini started generating mid-paste; let caller handle busy cleanly
-                        DispatchQueue.main.async { completion(true) }
+        let doPasteNow: () -> Void = { [weak self] in
+            guard let self else {
+                completion(false)
+                return
+            }
+            let baselineAttCount: Int
+            let baselineSendBtnNil: Bool
+            let baselineHadMic: Bool
+            if index == 0 {
+                let base = self.inspectComposerUploadReadiness()
+                baselineAttCount = base.attachmentCount
+                baselineSendBtnNil = (base.sendButton == nil)
+                baselineHadMic = base.hasMicButton
+            } else {
+                baselineAttCount = 0
+                baselineSendBtnNil = false
+                baselineHadMic = false
+            }
+
+            self.writeImagePayloadToPasteboard(pb, payload: payload)
+            self.postKeyPress(keyCode: CGKeyCode(kVK_ANSI_V), flags: .maskCommand)
+            self.logPaste("posted image \(index + 1)/\(imagePayloads.count) Cmd+V attempt=\(attempt) baseAtt=\(baselineAttCount) baseSendNil=\(baselineSendBtnNil) baseMic=\(baselineHadMic)")
+
+            if index == 0 {
+                DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+                    guard let self else {
+                        DispatchQueue.main.async { completion(false) }
                         return
                     }
-                    if st.hasUploading || st.sendEnabled {
-                        attached = true
-                        break
-                    }
-                }
-                DispatchQueue.main.async {
-                    if attached {
-                        self.logPaste("verified image 1/\(imagePayloads.count) attached on attempt=\(attempt)")
-                        self.pasteImagesSequentially(pb: pb, imagePayloads: imagePayloads, index: index + 1, attempt: 1, completion: completion)
-                    } else if attempt < 3 {
-                        self.logPaste("image 1 Cmd+V not detected yet (attempt=\(attempt)); re-activating + clicking composer to retry")
-                        self.activateGeminiApp()
-                        _ = self.focusGeminiComposerIfNeeded()
-                        self.clickGeminiComposerCenter()
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
-                            self?.pasteImagesSequentially(pb: pb, imagePayloads: imagePayloads, index: index, attempt: attempt + 1, completion: completion)
+                    let verifyDeadline = CFAbsoluteTimeGetCurrent() + 1.35
+                    var attached = false
+                    var matchReason = ""
+                    while CFAbsoluteTimeGetCurrent() < verifyDeadline {
+                        Thread.sleep(forTimeInterval: 0.10)
+                        let st = self.inspectComposerUploadReadiness()
+                        if st.isGenerating && st.sendButton == nil {
+                            DispatchQueue.main.async { completion(true) }
+                            return
                         }
-                    } else {
-                        self.logPaste("image 1 Cmd+V FAILED after 3 attempts; aborting send to prevent image loss")
-                        completion(false)
+                        if st.attachmentCount > baselineAttCount {
+                            attached = true; matchReason = "att:\(st.attachmentCount)"; break
+                        }
+                        if st.hasUploading {
+                            attached = true; matchReason = "uploading"; break
+                        }
+                        if st.sendEnabled {
+                            attached = true; matchReason = "sendEnabled"; break
+                        }
+                        if baselineSendBtnNil && st.sendButton != nil {
+                            attached = true; matchReason = "sendBtnAppeared"; break
+                        }
+                        if baselineHadMic && !st.hasMicButton {
+                            attached = true; matchReason = "micReplaced"; break
+                        }
+                    }
+                    DispatchQueue.main.async {
+                        if attached {
+                            self.logPaste("verified image 1/\(imagePayloads.count) attached on attempt=\(attempt) reason=\(matchReason)")
+                            self.pasteImagesSequentially(pb: pb, imagePayloads: imagePayloads, index: index + 1, attempt: 1, completion: completion)
+                        } else if attempt < 2 {
+                            self.logPaste("image 1 Cmd+V not detected yet (attempt=\(attempt)); re-activating + clicking composer for 1 retry")
+                            self.activateGeminiApp()
+                            _ = self.focusGeminiComposerIfNeeded()
+                            self.clickGeminiComposerCenter()
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) { [weak self] in
+                                self?.pasteImagesSequentially(pb: pb, imagePayloads: imagePayloads, index: index, attempt: attempt + 1, completion: completion)
+                            }
+                        } else {
+                            self.logPaste("image 1 Cmd+V FAILED after 2 attempts; aborting send to prevent text-only loss")
+                            completion(false)
+                        }
                     }
                 }
+                return
             }
-            return
+
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                self?.pasteImagesSequentially(pb: pb, imagePayloads: imagePayloads, index: index + 1, attempt: 1, completion: completion)
+            }
         }
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { [weak self] in
-            self?.pasteImagesSequentially(pb: pb, imagePayloads: imagePayloads, index: index + 1, attempt: 1, completion: completion)
+        // Before the very first image paste (attempt 1), ALWAYS click the composer center
+        // after focusing so SwiftUI's TextEditor acquires real NSWindow firstResponder status.
+        if index == 0 && attempt == 1 {
+            self.activateGeminiApp()
+            _ = self.focusGeminiComposerIfNeeded()
+            self.clickGeminiComposerCenter()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) {
+                doPasteNow()
+            }
+        } else {
+            doPasteNow()
         }
     }
 
@@ -303,6 +351,7 @@ extension AppDelegate {
         var sendEnabled: Bool = false
         var sendButton: AXUIElement? = nil
         var hasMicButton: Bool = false
+        var attachmentCount: Int = 0
     }
 
     /// Forward-order DFS targeting Gemini.app's composer region (nodes ~20-35, depth <= 8),
@@ -375,10 +424,23 @@ extension AppDelegate {
                 } else if enabled && (id == "mic_button" || joined.contains("mic") || joined.contains("麦克风") || joined.contains("语音") || joined.contains("speak") || joined.contains("voice") || joined.contains("dictat") || joined.contains("live")) {
                     // Gemini.app only renders mic / "Speak to Window" / Live voice button while idle (replaced by stop_button during generation).
                     snap.hasMicButton = true
+                } else if !id.hasPrefix("sidebar") && (joined.contains("remove attachment") || joined.contains("remove image") || joined.contains("delete attachment") || joined.contains("移除附件") || joined.contains("删除附件") || joined.contains("移除图片")) {
+                    if let wf = winFrame, let bf = axFrame(el), bf.midX >= wf.minX + 120 {
+                        snap.attachmentCount += 1
+                    }
                 }
 
                 if depth <= 7, let f = axFrame(el), f.width > 12 && f.height > 12 {
                     composerButtons.append((el, f, labels, id, enabled))
+                }
+            } else if role == (kAXImageRole as String) {
+                // Detect pasted image thumbnail previews inside the composer (including centered New Chat composer)
+                if let wf = winFrame, let imf = axFrame(el),
+                   imf.midX >= wf.minX + 120,
+                   imf.minY >= wf.minY + wf.height * 0.20,
+                   imf.width >= 32, imf.height >= 32,
+                   imf.width <= 320, imf.height <= 320 {
+                    snap.attachmentCount += 1
                 }
             } else if role == (kAXTextAreaRole as String) || role == (kAXTextFieldRole as String) {
                 let enabled = axBoolAttr(el, kAXEnabledAttribute as String, defaultValue: true)
@@ -399,11 +461,11 @@ extension AppDelegate {
                 }
             } else if role == (kAXProgressIndicatorRole as String) || role == "AXBusyIndicator" {
                 if isVisibleProgressIndicator(el) {
-                    // Only treat progress indicators inside the composer region (lower half, right of sidebar)
+                    // Only treat progress indicators inside the composer region (including centered New Chat composer, right of sidebar)
                     // as image-upload spinners; spinners in the sidebar/header belong to other chats!
                     let inComposerArea: Bool = {
                         guard let wf = winFrame, let pf = axFrame(el) else { return true }
-                        return pf.minY >= wf.minY + wf.height * 0.45 && pf.midX >= wf.minX + 120
+                        return pf.minY >= wf.minY + wf.height * 0.22 && pf.midX >= wf.minX + 120
                     }()
                     if inComposerArea {
                         snap.hasUploading = true
@@ -550,16 +612,16 @@ extension AppDelegate {
         return nil
     }
 
-    func inspectComposerUploadReadiness() -> (busy: Bool, isGenerating: Bool, hasUploading: Bool, sendEnabled: Bool, sendButton: AXUIElement?) {
+    func inspectComposerUploadReadiness() -> (busy: Bool, isGenerating: Bool, hasUploading: Bool, sendEnabled: Bool, sendButton: AXUIElement?, attachmentCount: Int, hasMicButton: Bool) {
         guard AXIsProcessTrusted(),
               let geminiApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.GeminiMacOS").first else {
-            return (false, false, false, true, nil)
+            return (false, false, false, true, nil, 0, false)
         }
         let appEl = AXUIElementCreateApplication(geminiApp.processIdentifier)
         let (focused, all) = getGeminiWindows(appEl)
-        guard let win = focused ?? all.first else { return (false, false, false, true, nil) }
+        guard let win = focused ?? all.first else { return (false, false, false, true, nil, 0, false) }
         let snap = inspectComposerInWindow(win, checkApproval: false)
-        return (snap.busy, snap.isGenerating, snap.hasUploading, snap.sendEnabled, snap.sendButton)
+        return (snap.busy, snap.isGenerating, snap.hasUploading, snap.sendEnabled, snap.sendButton, snap.attachmentCount, snap.hasMicButton)
     }
 
     func waitForImagesReadyThenSend(maxWaitSeconds: TimeInterval, completion: @escaping (_ sendButton: AXUIElement?, _ waitedMs: Int) -> Void) {

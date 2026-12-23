@@ -312,7 +312,9 @@ private final class SectionHeaderAction: NSButton {
 }
 
 final class MenubarStatusPopoverViewController: NSViewController {
-    private static let popoverWidth: CGFloat = 332
+    private static let popoverWidth: CGFloat = 340
+    private static let contentInnerWidth: CGFloat = 340 - 28
+    private static let cardInnerWidth: CGFloat = 340 - 28 - 24
 
     private let basePortProvider: () -> Int
     private let onOpenApp: (_ tab: String?) -> Void
@@ -323,6 +325,8 @@ final class MenubarStatusPopoverViewController: NSViewController {
     private var alertCardView: SolidCardView?
     private let quotaStack = NSStackView()
     private let machineStack = NSStackView()
+    private var serverHeaderView: NSStackView?
+    private var serverCardView: SolidCardView?
     private let updatedLabel = NSTextField(labelWithString: "")
     private let refreshBtn = NSButton()
     private var isRefreshing = false
@@ -357,6 +361,7 @@ final class MenubarStatusPopoverViewController: NSViewController {
             rootStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
             rootStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
             rootStack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -11),
+            rootStack.widthAnchor.constraint(equalToConstant: Self.contentInnerWidth),
             container.widthAnchor.constraint(equalToConstant: Self.popoverWidth),
         ])
 
@@ -423,14 +428,16 @@ final class MenubarStatusPopoverViewController: NSViewController {
         rootStack.addArrangedSubview(quotaCard)
         quotaCard.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
-        // Section 2: Remote Servers ONLY
+        // Section 2: Remote Servers ONLY (auto-hidden when hosts_enabled is off in Settings)
         let serverHeader = makeSectionHeader(title: "远程服务器", actionTitle: "服务器 ›", action: #selector(handleOpenServersTab))
+        serverHeaderView = serverHeader
         rootStack.addArrangedSubview(serverHeader)
         serverHeader.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
         let serverCard = makeCardWrapper(stack: machineStack) { [weak self] in
             self?.onOpenApp("hosts")
         }
+        serverCardView = serverCard
         rootStack.addArrangedSubview(serverCard)
         serverCard.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
@@ -467,6 +474,7 @@ final class MenubarStatusPopoverViewController: NSViewController {
         footerRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
         self.view = container
+        preferredContentSize = NSSize(width: Self.popoverWidth, height: 320)
         renderLoadingPlaceholders()
     }
 
@@ -586,14 +594,18 @@ final class MenubarStatusPopoverViewController: NSViewController {
             var quotaError: String?
             var remoteHosts: [PopoverRemoteHostRow] = []
             var mcpEnabled = false
+            var hostsEnabled = true
             var schemaNeedsResync = false
             var tunnelAlertMsg: String?
 
-            // 1. Check whether MCP feature is enabled + lightweight schema & tunnel health probes
+            // 1. Check whether MCP / Hosts features are enabled + lightweight schema & tunnel health probes
             group.enter()
             self.fetchJSON(urlString: "http://127.0.0.1:\(port)/api/cooperation/settings", timeout: 1.8) { obj in
                 if let dict = obj {
                     mcpEnabled = (dict["mcp_enabled"] as? Bool) == true
+                    if let h = dict["hosts_enabled"] as? Bool {
+                        hostsEnabled = h
+                    }
                 }
                 group.leave()
             }
@@ -662,7 +674,11 @@ final class MenubarStatusPopoverViewController: NSViewController {
                     tunnelAlertMsg: mcpEnabled ? tunnelAlertMsg : nil
                 )
                 self.renderQuotas(rows: quotaRows, error: quotaError)
-                self.renderServers(remotes: remoteHosts)
+                self.serverHeaderView?.isHidden = !hostsEnabled
+                self.serverCardView?.isHidden = !hostsEnabled
+                if hostsEnabled {
+                    self.renderServers(remotes: remoteHosts)
+                }
                 self.updatePreferredSize()
             }
         }
@@ -687,7 +703,12 @@ final class MenubarStatusPopoverViewController: NSViewController {
             lbl.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
             lbl.textColor = .systemOrange
             lbl.lineBreakMode = .byTruncatingTail
+            lbl.maximumNumberOfLines = 2
+            lbl.preferredMaxLayoutWidth = Self.cardInnerWidth
+            lbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            lbl.toolTip = text
             alertStack.addArrangedSubview(lbl)
+            lbl.widthAnchor.constraint(equalTo: alertStack.widthAnchor).isActive = true
         }
     }
 
@@ -842,6 +863,9 @@ final class MenubarStatusPopoverViewController: NSViewController {
         leftLbl.font = NSFont.systemFont(ofSize: 12, weight: .medium)
         leftLbl.textColor = PopoverPalette.primaryText
         leftLbl.lineBreakMode = .byTruncatingTail
+        leftLbl.maximumNumberOfLines = 1
+        leftLbl.cell?.truncatesLastVisibleLine = true
+        leftLbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let sp = NSView()
         sp.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -871,7 +895,11 @@ final class MenubarStatusPopoverViewController: NSViewController {
             subLbl.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
             subLbl.textColor = PopoverPalette.tertiaryText
             subLbl.lineBreakMode = .byTruncatingTail
+            subLbl.maximumNumberOfLines = 1
+            subLbl.cell?.truncatesLastVisibleLine = true
+            subLbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             stack.addArrangedSubview(subLbl)
+            subLbl.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
 
         return stack
@@ -955,6 +983,9 @@ final class MenubarStatusPopoverViewController: NSViewController {
             nameLbl.font = NSFont.systemFont(ofSize: 12, weight: .medium)
             nameLbl.textColor = PopoverPalette.primaryText
             nameLbl.lineBreakMode = .byTruncatingTail
+            nameLbl.maximumNumberOfLines = 1
+            nameLbl.cell?.truncatesLastVisibleLine = true
+            nameLbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
             let sp = NSView()
             sp.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -1033,10 +1064,15 @@ final class MenubarStatusPopoverViewController: NSViewController {
                 block.addArrangedSubview(metricsRow)
                 metricsRow.widthAnchor.constraint(equalTo: block.widthAnchor).isActive = true
             } else if !server.pending && !server.error.isEmpty {
-                let errLbl = NSTextField(labelWithString: server.error)
+                let errLbl = NSTextField(wrappingLabelWithString: server.error)
                 errLbl.font = NSFont.systemFont(ofSize: 10.5)
                 errLbl.textColor = .systemRed
                 errLbl.lineBreakMode = .byTruncatingTail
+                errLbl.maximumNumberOfLines = 2
+                errLbl.cell?.truncatesLastVisibleLine = true
+                errLbl.preferredMaxLayoutWidth = Self.cardInnerWidth
+                errLbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+                errLbl.toolTip = server.error
                 block.addArrangedSubview(errLbl)
                 errLbl.widthAnchor.constraint(equalTo: block.widthAnchor).isActive = true
             }
@@ -1047,6 +1083,7 @@ final class MenubarStatusPopoverViewController: NSViewController {
     }
 
     private func updatePreferredSize() {
+        view.setFrameSize(NSSize(width: Self.popoverWidth, height: view.frame.height))
         view.layoutSubtreeIfNeeded()
         let fitting = view.fittingSize
         preferredContentSize = NSSize(width: Self.popoverWidth, height: max(220, min(560, fitting.height)))

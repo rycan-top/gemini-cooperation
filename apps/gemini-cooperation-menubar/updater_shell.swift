@@ -114,8 +114,14 @@ extension AppDelegate {
             sparkleUpdaterController = nil
             return
         }
-        let controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
-        controller.updater.automaticallyChecksForUpdates = autoCheckUpdatesEnabled
+        // Policy: ONLY hot updates auto-apply in background. Full .app shell upgrades must NEVER
+        // be auto-checked, auto-prompted, or auto-installed by Sparkle; users explicitly click
+        // "立即更新" in the in-app UI (which also strips com.apple.quarantine cleanly).
+        UserDefaults.standard.set(false, forKey: "SUEnableAutomaticChecks")
+        UserDefaults.standard.set(false, forKey: "SUAutomaticallyUpdate")
+        let controller = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: nil, userDriverDelegate: nil)
+        controller.updater.automaticallyChecksForUpdates = false
+        controller.updater.automaticallyDownloadsUpdates = false
         sparkleUpdaterController = controller
         #endif
     }
@@ -509,14 +515,15 @@ extension AppDelegate {
 
     func maybeAutoCheckForUpdates() {
         guard autoCheckUpdatesEnabled else { return }
-        #if SPARKLE_ENABLED
-        return // Sparkle manages scheduled checks automatically
-        #else
+        // Policy: only hot updates auto-apply silently; full .app shell updates are manual-click only.
+        // The WebView's checkUnifiedUpdates({ silent: true, autoApplyHot: true }) already handles
+        // silent hot-update auto-apply and passive blue-dot indicators for shell updates without
+        // ever popping blocking native alerts or forcing shell replacements.
+        if webView != nil { return }
         let lastTs = UserDefaults.standard.double(forKey: "lastUpdateCheckEpoch")
         let nowTs = Date().timeIntervalSince1970
         if nowTs - lastTs < 86400 { return }
         performFallbackUpdateCheck(interactive: false, reqId: "")
-        #endif
     }
 
     @objc func checkForUpdatesAction() {
@@ -594,8 +601,12 @@ extension AppDelegate {
                 return
             }
 
-            // 1. Shell upgrade required or newer release version -> prompt full .app upgrade
+            // 1. Shell upgrade required or newer release version -> NEVER auto-prompt or force-update
+            //    on background checks; only prompt when the user explicitly initiated an interactive check.
             if needsShellUpgrade || hasAppUpdate {
+                if !interactive {
+                    return
+                }
                 let latestVer = ((result["latest_version"] as? String) ?? (hotResult?["latest_version"] as? String) ?? "")
                     .replacingOccurrences(of: "^v", with: "", options: .regularExpression)
                 let msg = needsShellUpgrade
@@ -637,7 +648,8 @@ extension AppDelegate {
                     expectedSha256: sha256,
                     version: version,
                     build: build,
-                    signatureB64: sig
+                    signatureB64: sig,
+                    silent: !interactive
                 )
                 return
             }

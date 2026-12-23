@@ -85,32 +85,18 @@ extension AppDelegate {
                 autoCheckUpdatesEnabled = auto
                 UserDefaults.standard.set(auto, forKey: "autoCheckUpdatesEnabled")
                 #if SPARKLE_ENABLED
-                sparkleUpdaterController?.updater.automaticallyChecksForUpdates = auto
+                // Keep Sparkle automatic checks/downloads permanently off so full .app updates
+                // are strictly manual-click only (hot updates are handled by the in-app updater).
+                UserDefaults.standard.set(false, forKey: "SUEnableAutomaticChecks")
+                UserDefaults.standard.set(false, forKey: "SUAutomaticallyUpdate")
+                sparkleUpdaterController?.updater.automaticallyChecksForUpdates = false
+                sparkleUpdaterController?.updater.automaticallyDownloadsUpdates = false
                 #endif
                 return
             }
-            #if SPARKLE_ENABLED
-            if let controller = sparkleUpdaterController {
-                DispatchQueue.main.async {
-                    NSApp.activate(ignoringOtherApps: true)
-                    controller.checkForUpdates(nil)
-                }
-                if !reqId.isEmpty {
-                    sendNativeBridgeResult(
-                        callbackName: "__onNativeUpdateCheckResult",
-                        reqId: reqId,
-                        payload: [
-                            "ok": true,
-                            "status": "sparkle_opened",
-                            "sparkle_enabled": true,
-                            "current_version": appShortVersion(),
-                            "message": "已唤起 Sparkle 2 原生更新窗口",
-                        ]
-                    )
-                }
-                return
-            }
-            #endif
+            // Always route interactive update checks through the unified in-app flow
+            // (performShellAppUpdate strips com.apple.quarantine and only installs on click)
+            // instead of launching Sparkle's standalone SUUpdateAlert2 window.
             performFallbackUpdateCheck(interactive: true, reqId: reqId)
             return
         }

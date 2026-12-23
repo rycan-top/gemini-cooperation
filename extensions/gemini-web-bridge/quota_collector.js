@@ -48,14 +48,18 @@
 
     // 2. Flow / Whisk AI Credits (labs.google)
     if (host.includes("labs.google")) {
-      var mFlow = text.match(/(\d[\d,]*)\s*(?:AI\s*)?(?:credits?|积分)\s*(?:remaining|left|可用|剩余)?/i);
+      var mFlow = text.match(/(\d[\d,]*)\s*(?:个\s*)?(?:Google\s*Flow\s*)?(?:AI\s*)?(?:credits?|积分|点数)\s*(?:remaining|left|可用|剩余)?/i);
       if (mFlow) {
         var rem = Number(mFlow[1].replace(/,/g, ""));
         if (Number.isFinite(rem) && rem >= 0 && rem <= 100000) {
+          var mResetZh = text.match(/重置时间[：:\s]*(\d{1,2}月\d{1,2}日\s*\d{1,2}:\d{2})/);
+          var mResetEn = text.match(/Resets?\s*(?:on|at)?[：:\s]*([A-Za-z]{3,9}\s+\d{1,2}(?:,\s*\d{1,2}:\d{2}(?:\s*[AP]M)?)?)/i);
+          var resetText = mResetZh ? ("重置时间：" + mResetZh[1]) : (mResetEn ? ("重置时间：" + mResetEn[1]) : "");
           return {
             flow_credits: {
               remaining: rem,
               primary: "剩余 " + rem.toLocaleString() + " 积分",
+              ...(resetText ? { reset_text: resetText } : {}),
               detail: "自动采集自 labs.google",
             },
           };

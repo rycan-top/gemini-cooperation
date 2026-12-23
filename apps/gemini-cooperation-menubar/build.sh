@@ -230,7 +230,11 @@ cat > "${CONTENTS_DIR}/Info.plist" <<PLIST
   <key>SUFeedURL</key>
   <string>${SPARKLE_FEED_URL}</string>
   <key>SUEnableAutomaticChecks</key>
-  <true/>
+  <false/>
+  <key>SUAllowsAutomaticUpdates</key>
+  <false/>
+  <key>SUAutomaticallyUpdate</key>
+  <false/>
   <key>SUScheduledCheckInterval</key>
   <integer>86400</integer>
 ${SPARKLE_KEY_XML}
