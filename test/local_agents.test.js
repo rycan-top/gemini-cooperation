@@ -87,6 +87,11 @@ for (const name of ["agy", "gemini", "claude"]) {
   fs.writeFileSync(f, isWin ? "@echo fake-agent-output PATH=%PATH%\r\n" : "#!/bin/sh\necho \"fake-agent-output PATH=$PATH\"\n");
   fs.chmodSync(f, 0o755);
 }
+if (isWin) {
+  const f = path.join(binDir, "codex.cmd");
+  fs.writeFileSync(f, "@echo codex-out PATH=%PATH%\r\n");
+  fs.chmodSync(f, 0o755);
+}
 const nvmBinDir = path.join(home, ".nvm", "versions", "node", "v16.13.0", "bin");
 fs.mkdirSync(nvmBinDir, { recursive: true });
 const fakeCodex = path.join(nvmBinDir, isWin ? "codex.cmd" : "codex");
@@ -107,7 +112,7 @@ assert.equal(found.claude.installed, true);
 assert.equal(found.claude.model, "GLM-5.3");
 assert.equal(found.agy.quota.plan, "AI Pro");
 if (isWin) {
-  assert.equal(found.codex, undefined, "win32 does not scan nvm fallback dirs");
+  assert.equal(found.codex.installed, true, "win32 codex via primary dir"); assert.notEqual(found.codex.source, "nvm_fallback");
 } else {
   assert.equal(found.codex.installed, true);
   assert.equal(found.codex.source, "nvm_fallback");
@@ -119,7 +124,7 @@ assert.equal(found.aider, undefined, "uninstalled aider must not appear");
 
 const groups = displayGroups(agents);
 assert.equal(groups.pinned.length, 2, "first 2 installed pinned");
-assert.ok(groups.folded.length >= (isWin ? 1 : 2), "remaining installed folded");
+assert.ok(groups.folded.length >= 2, "remaining installed folded");
 assert.equal(groups.unset, undefined, "no unset section in fact-based display");
 
 // Child PATH prepends binary directory (critical for nvm-installed CLIs)
