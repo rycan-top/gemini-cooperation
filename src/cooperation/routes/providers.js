@@ -2,6 +2,7 @@ import { readJsonBody, sendJson } from "./helpers.js";
 import {
   loadProvidersConfig, saveProvidersConfig, publicProvidersView,
   setAccountSecret, fetchQuota, parseResetLabelToIso, scanInstalledProviders,
+  getQuotaHistory,
 } from "../providers.js";
 
 // Multi-provider quota panel API. Secrets are write-only (never returned).
@@ -13,6 +14,13 @@ export async function handleProvidersRoutes(req, res, pathname, url, ctx = {}) {
   }
   if (pathname === "/api/cooperation/providers/scan" && req.method === "GET") {
     sendJson(res, 200, { ok: true, items: scanInstalledProviders(), config: publicProvidersView(), scannedAt: new Date().toISOString() });
+    return true;
+  }
+  if (pathname === "/api/cooperation/providers/history" && req.method === "GET") {
+    const pid = String(url?.searchParams?.get("providerId") || "").trim();
+    const aid = String(url?.searchParams?.get("accountId") || "").trim();
+    const days = Number(url?.searchParams?.get("days") || 30);
+    sendJson(res, 200, { ok: true, history: pid && aid ? getQuotaHistory(pid, aid, days) : [] });
     return true;
   }
   if (req.method !== "POST") { sendJson(res, 405, { ok: false, error: "method not allowed" }); return true; }
@@ -88,7 +96,8 @@ export async function handleProvidersRoutes(req, res, pathname, url, ctx = {}) {
     const cfg = loadProvidersConfig();
     const p = cfg.providers.find((x) => x.id === body.providerId) || cfg.providers[0];
     const a = p.accounts.find((x) => x.id === body.accountId) || p.accounts[0];
-    sendJson(res, 200, { ok: true, snapshot: await fetchQuota(p, a) });
+    const snapshot = await fetchQuota(p, a);
+    sendJson(res, 200, { ok: true, snapshot, history: getQuotaHistory(p.id, a.id, 30) });
     return true;
   }
   if (pathname === "/api/cooperation/providers/import") {

@@ -787,7 +787,7 @@ function buildRawTelemetryFromSnap(snap, sourceMode) {
       const tail = [famsTxt, email].filter(Boolean).join(" · ");
       pools.push({
         pool: "agy_gemini_weekly",
-        title: `Antigravity · Gemini 4 双周期池${tierSuffix}`,
+        title: `Antigravity 额度${tierSuffix}`,
         badge: sourceBadge,
         primary: `5h ${rem5.toFixed(1)}% · 周 ${remW.toFixed(1)}%`,
         detail: `5h: ${gw.window_5h.reset_text} · 周: ${gw.window_weekly.reset_text}${tail ? ` · ${tail}` : ""}`,
@@ -802,7 +802,7 @@ function buildRawTelemetryFromSnap(snap, sourceMode) {
       const tail = [famsTxt, email].filter(Boolean).join(" · ");
       pools.push({
         pool: "agy_gemini_weekly",
-        title: `Antigravity · Gemini 4 双周期池${tierSuffix}`,
+        title: `Antigravity 额度${tierSuffix}`,
         badge: sourceBadge,
         primary: `剩余 ${rem.toFixed(1)}%`,
         detail: `${gw.reset_text || ""}${tail ? ` · ${tail}` : ""}`,

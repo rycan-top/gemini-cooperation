@@ -182,7 +182,8 @@
     "3. 低余量阈值（跌破即告警）": "3. Low-quota threshold",
     "3. 剩余额度告警阈值（各池独立设置）": "3. Low-Quota Alert Threshold (per pool)",
     "同步三池": "Sync All",
-    "Gemini 4 双周期池": "Gemini 4 Dual Pool",
+    "Antigravity 额度": "Antigravity Quota",
+    "Gemini 4 双周期池": "Antigravity Quota",
     "AGY 内置 Claude 5.5 / OSS 池": "AGY Built-in Claude 5.5 / OSS",
     "Antigravity 额度 · 非 Claude 官网": "Antigravity pool · Not Claude.ai",
     "客户端 / 网页": "App / Web",
@@ -699,12 +700,181 @@
     "导入本机 IDE": "Import Local IDEs",
     "添加外部服务": "Add External Server",
     "名称与鉴权 ▸": "Name & Auth ▸",
+    "鉴权 ▸": "Auth ▸",
+    "鉴权 ▾": "Auth ▾",
     "多行 JSON ▸": "Raw JSON ▸",
+    "JSON ▸": "JSON ▸",
+    "JSON ▾": "JSON ▾",
     "多智能体协同": "Multi-Agent Orchestration",
     "派单 & 反向调研": "Dispatch & Research Bridge",
     "本机派单（Gemini → 其他 AI）": "Local Dispatch (Gemini → Other AIs)",
+    "派单 · Gemini → 其他 AI": "Dispatch · Gemini → Other AIs",
+    "接单 · 其他 AI → Gemini 调研（省额度）": "Receive · Other AIs → Gemini Research",
     "一键探活": "Ping CLIs",
     "重新检测": "Re-scan",
+    "↻ 重新检测": "↻ Re-scan",
+    "↻ 刷新": "↻ Refresh",
+    "刷新调研状态": "Refresh research bridge status",
+    "＋ 添加外部 MCP": "+ Add External MCP",
+    "扫描并导入 Antigravity、Claude Desktop、Cursor、Codex 本机已配置的 MCP": "Scan & import MCP servers from Antigravity, Claude Desktop, Cursor, and Codex",
+    "导入本机来源：Antigravity / Claude Desktop / Cursor / Codex 配置。添加后无需重连，在 Gemini 对话中直接提服务名或相关能力即可自动按需调用。": "Imports from Antigravity / Claude Desktop / Cursor / Codex configs. Hot-reloads immediately — just mention the server or capability in Gemini.",
+    "方向一 · Gemini 派单给其他 AI 干活": "Direction 1 · Gemini Dispatches Tasks to Other AIs",
+    "开启开关后，在 Gemini 对话里说「让 Codex / Claude Code / agy 帮我做 …」即可派单（执行前会先弹确认）。": "Once enabled, ask Gemini to delegate tasks to Codex / Claude Code / agy (always asks confirmation first).",
+    "方向二 · 其他 AI 委派 Gemini 调研（省额度）": "Direction 2 · Other AIs Delegate Research to Gemini",
+    "反向协同：在 agy / Claude Code / Muse 里说「让 Gemini 调研 …」，查资料不耗它们的额度，结论自动回传。": "Reverse collab: ask agy / Claude Code / Muse to have Gemini research a topic without spending their quota.",
+    "添加外部 MCP 服务": "Add External MCP Server",
+    "传输方式": "Transport",
+    "服务名称（可选，如 context7）": "Server Name (optional, e.g. context7)",
+    "留空则按链接或命令自动命名": "Leave blank to auto-name from URL or command",
+    "服务地址 URL": "Server URL",
+    "Authorization 鉴权头（可选）": "Authorization Header (optional)",
+    "Bearer xxx 或 ${API_TOKEN}": "Bearer xxx or ${API_TOKEN}",
+    "启动命令（Command）": "Command",
+    "例如：npx 或 uvx": "e.g. npx or uvx",
+    "命令参数（Args，空格分隔）": "Arguments (space-separated)",
+    "例如：-y @modelcontextprotocol/server-filesystem ~": "e.g. -y @modelcontextprotocol/server-filesystem ~",
+    "添加后写入": "Saved to",
+    "，热生效免重连；在 Gemini 中直接描述需求或点名服务名即可按需调用。": ", hot-reloads without reconnecting; mention the server or task in Gemini to invoke on demand.",
+    "安装 Gemini Web 浏览器扩展": "Install Gemini Web Extension",
+    "安装后可将网页版 Gemini 直连到本机协作面板，反向调研速度更快（不装也会自动走 Gemini.app 队列）。": "Connects Gemini Web directly to the local panel for faster research (falls back to Gemini.app queue if not installed).",
+    "在 Chrome / Edge / Arc 地址栏打开": "Open in Chrome / Edge / Arc:",
+    "打开右上角的「开发者模式」开关": "Enable Developer Mode (top right)",
+    "点击左上角「加载已解压的扩展程序」，选择本项目的": "Click Load unpacked and select",
+    "目录": "folder",
+    "打开": "Open",
+    "刷新一次页面，回到这里状态会自动变为「在线」": "and refresh — status here will automatically switch to Online",
+    "复制 chrome://extensions": "Copy chrome://extensions",
+    "在 Finder 打开插件目录": "Open Extension Folder",
+    "本机 AI 派单 & 省额度查资料": "Local AI Dispatch & Gemini Research",
+    "派单给本机 AI（Gemini → 其他 AI）": "Dispatch to Local AIs (Gemini → Others)",
+    "省额度 · 交给 Gemini 查资料（其他 AI → Gemini）": "Save Quota · Research via Gemini (Others → Gemini)",
+    "外部扩展": "Extensions",
+    "执行过程": "Execution",
+    "工具目录": "Tool Catalog",
+    "接入与安全": "Network & Security",
+    "服务与安全配置": "Server & Security Config",
+    "协同与扩展": "Collaboration & Extensions",
+    "协同与运行": "Collaboration & Runtime",
+    "派单 & 省额度查资料": "Dispatch & Offload Research",
+    "派单给本机 AI（Gemini → 其他 AI）": "Dispatch to Local AI (Gemini → Other AI)",
+    "省额度 · 交给 Gemini 查资料（其他 AI → Gemini）": "Save Quota · Offload Research to Gemini (Other AI → Gemini)",
+    "Gemini.app 队列": "Gemini.app Queue",
+    "Web 浏览器扩展": "Web Browser Extension",
+    "就绪": "Ready",
+    "在线": "Online",
+    "未连接": "Offline",
+    "安装引导": "Install Guide",
+    "试发一条任务": "Send Test Task",
+    "把本机 MCP 接入其他 AI": "Connect Local MCP to Other AI",
+    "只需配一次，让 Claude Code / Cursor / Antigravity 认识本机 Gemini 通道：": "One-time setup so Claude Code / Cursor / Antigravity can use your local Gemini bridge:",
+    "复制 Claude Code 命令": "Copy Claude Code Cmd",
+    "复制 MCP JSON": "Copy MCP JSON",
+    "写代码时一句话委派": "Delegate in One Sentence",
+    "遇到要大范围读代码或看图/PDF 时，在原 AI 对话里直接说：": "For heavy codebase reads or image/PDF analysis, just tell your coding AI:",
+    "复制触发话术": "Copy Sample Prompt",
+    "Gemini 跑完回传结论": "Gemini Runs & Returns Summary",
+    "Web 扩展已在线：任务会自动在 gemini.google.com 跑完并把结果传回原 AI，全程免手动。": "Web extension is online: tasks run automatically on gemini.google.com and return results.",
+    "装好上方 Web 扩展可全自动；不装时任务会出现在下方列表，点「复制给 Gemini」贴进 Gemini.app，再点「粘贴结论回传」。": "Install the Web extension above for full automation; otherwise copy the prompt below into Gemini.app and paste the summary back.",
+    "还没有任务记录 · 点右上角「试发一条任务」可以立刻体验完整流程": "No research jobs yet — click 'Send Test Task' above to try the full workflow",
+    "复制给 Gemini": "Copy for Gemini",
+    "粘贴结论回传": "Paste Result Back",
+    "面板手动": "Panel Manual",
+    "看结论": "View Result",
+    "个人号不可用": "Personal Acct Unsupported",
+    "仅 API Key / 企业号": "API Key / Enterprise Only",
+    "可派活": "Active",
+    "已关闭": "Off",
+    "走队列": "Queue",
+    "不支持": "Unsupported",
+    "自定义": "Custom",
+    "命令行": "CLI",
+    "桌面直达": "Desktop CDP",
+    "合作队列": "Coop Queue",
+    "仅检测": "Detected Only",
+    "展开后自动检测本机已安装的 AI 工具…": "Auto-detecting installed local AI tools…",
+    "读取调研状态…": "Loading research status…",
+    "刷新调研状态": "Refresh research status",
+    "点击展开进度条详情 · 拖拽可调整顺序": "Click to expand progress bars · Drag to reorder",
+    "拖拽调整顺序": "Drag to reorder",
+    "Antigravity 额度": "Antigravity Quota",
+    "模型额度总览": "Model Quotas",
+    "＋ 管理模型": "+ Manage Models",
+    "+ 管理模型": "+ Manage Models",
+    "5 小时窗口": "5h Window",
+    "周限额": "Weekly Limit",
+    "官方直连": "Direct",
+    "剩余额度走势": "Remaining Quota Trend",
+    "悬停查看各时刻剩余详情": "Hover to inspect remaining % over time",
+    "悬停查看各时刻详情": "Hover for details",
+    "悬停查看历史详情": "Hover for history",
+    "Antigravity IDE / CLI（含内置 Claude）": "Antigravity IDE / CLI (incl. built-in Claude)",
+    "Antigravity IDE / CLI (含内置 Claude)": "Antigravity IDE / CLI (incl. built-in Claude)",
+    "余额": "Balance",
+    "余额走势": "Balance Trend",
+    "近期消耗平稳": "Steady usage",
+    "按当前进度，能撑到重置": "On pace to last until reset",
+    "按此速度，能撑到重置": "On pace to last until reset",
+    "按当前速度，预计提前用完": "At current pace, may exhaust before reset",
+    "＋ 添加自定义 CLI": "+ Add Custom CLI",
+    "+ 添加自定义 CLI": "+ Add Custom CLI",
+    "Web 扩展": "Web Extension",
+    "周期开始 (100%)": "Cycle Start (100%)",
+    "周期开始": "Cycle Start",
+    "档位 / 账号": "Plan / Account",
+    "剩余 / 余额": "Remaining / Balance",
+    "配速": "Pace",
+    "更新": "Updated",
+    "已到重置": "Reset due",
+    "现在": "Now",
+    "下次重置": "Next Reset",
+    "按量计费": "Pay-as-you-go",
+    "按量": "Pay-as-you-go",
+    "无配额窗口": "No quota windows",
+    "环形": "Rings",
+    "进度条": "Bars",
+    "本周期": "Current",
+    "7天": "7d",
+    "30天": "30d",
+    "账号打码": "Mask Accounts",
+    "卡片": "Cards",
+    "表格": "Table",
+    "模型": "Model",
+    "档位": "Plan",
+    "窗口进度": "Windows",
+    "重置时间": "Resets",
+    "状态": "Status",
+    "操作": "Actions",
+    "国外模型": "Global Labs",
+    "国产模型": "Chinese Labs",
+    "全部国外": "All Global",
+    "全部国产": "All Chinese",
+    "其他国外": "Other Global",
+    "其他国产": "Other Chinese",
+    "Qwen 千问": "Qwen",
+    "GLM 智谱": "GLM (Zhipu)",
+    "Seed 豆包": "Seed (ByteDance)",
+    "展开 ▾": "Expand ▾",
+    "收起 ▴": "Collapse ▴",
+    "任务队列": "Task Queue",
+    "在「队列」标签给 Gemini.app 排队派发多条任务；不用可关，关后隐藏该标签。": "Queue and dispatch tasks to Gemini.app in the Queue tab; turn off to hide it.",
+    "安装引导": "Install Guide",
+    "核心配置 · 接入与安全": "Core · Network & Security",
+    "协同与扩展": "Agents & Extensions",
+    "运行记录与工具目录": "Activity & Tool Catalog",
+    "知道了": "Got it",
+    "如何安装": "How to install",
+    "设置分类": "Settings Categories",
+    "通用与外观": "General & Appearance",
+    "通知与提醒": "Notifications",
+    "功能与自动化": "Features & Automation",
+    "备份与数据": "Backup & Data",
+    "关于与更新": "About & Updates",
+    "宋代美学与水墨风自由切换。": "Switch freely between Song and Ink-Wash styles.",
+    "在浅色与深色之间切换。": "Switch between Light and Dark appearance.",
+    "深色模式下显示水墨 / 宋韵背景画卷。": "Show Ink-Wash / Song background art in Dark mode.",
+    "默认走原生 App 图标通知，低额度告警请在左侧「用量告警」配置。": "Uses native App icon notifications; configure low-quota alerts in Quota Alerts on the left.",
+    "粘贴 MCP 链接（如 https://mcp.example.com/mcp）或 JSON，自动识别": "Paste MCP URL (e.g. https://mcp.example.com/mcp) or JSON",
+    "仅手动点击触发：对已开启的命令行 AI 跑一条无害的「只回复 OK」连通性测试": "Manual only: sends a harmless 'reply OK' ping to enabled CLI agents",
     "展开后自动检测本机已安装的 AI 工具…": "Expand to detect installed local AI tools…",
     "命令行": "CLI",
     "桌面直达": "Desktop",
@@ -760,6 +930,8 @@
     "状态": "Status",
     "返回体积": "Size",
     "耗时": "Duration",
+    "参数摘要": "Args Summary",
+    "错误原因 / 参数摘要": "Error / Args",
     "参数摘要（点行展开并复制）": "Args Summary (click to expand & copy)",
     "错误原因 / 参数摘要（点行展开并复制）": "Error / Args (click to expand & copy)",
     "暂无匹配的审计记录": "No matching audit records",
@@ -1388,7 +1560,9 @@
     "用户名": "Username",
     "服务器地址": "Host / IP",
     "端口": "Port",
-    "SSH 私钥（直接粘贴，留空走 ssh-agent）": "SSH Private Key (paste here, or leave blank for ssh-agent)",
+    "服务器地址（可直接粘贴 ssh 命令）": "Host / IP (or paste ssh command)",
+    "us-lax01.altare.global 或粘贴 ssh root@host -p 22": "us-lax01.altare.global or paste ssh root@host -p 22",
+    "SSH 私钥（可选，留空直接用本机 ssh / ssh-agent）": "SSH Private Key (optional — leave blank to use local ssh / ssh-agent)",
     "已填私钥": "Inline Key",
     "默认 ssh-agent": "ssh-agent",
     "尚未添加服务器": "No servers added yet",
@@ -1595,7 +1769,15 @@
       .replace(/^(\d+)分钟后重置$/, "Resets in $1m")
       .replace(/^(.+)\s*后每日重置$/, "Daily reset in $1")
       .replace(/^(.+)\s*后重置$/, "Resets in $1")
-      .replace(/^(\d{1,2})月(\d{1,2})日(.*)$/, (_, m, d, rest) => fmtCnDate(m, d) + rest)
+      .replace(/^(\d{1,2})月(\d{1,2})日(.*)$/, (_, m, d, rest) => {
+        const sep = rest && /^\d/.test(rest) ? " " : "";
+        return fmtCnDate(m, d) + sep + rest;
+      })
+      .replace(/还剩\s*(\d+)\s*天\s*(\d+)\s*小时/g, "$1d $2h left")
+      .replace(/还剩\s*(\d+)\s*小时\s*(\d+)\s*分钟/g, "$1h $2m left")
+      .replace(/还剩\s*(\d+)\s*分钟/g, "$1m left")
+      .replace(/还剩\s*(\d+)\s*天/g, "$1d left")
+      .replace(/还剩\s*(\d+)\s*小时/g, "$1h left")
       .replace(/（满额）/g, " (full)")
       .replace(/滚动周期/g, " rolling")
       .replace(/天/g, "d")
@@ -1698,8 +1880,29 @@
     [/^当前触发 (\d+) 项告警$/, "$1 active alert(s)"],
     [/^Google 生态余额与福利（当前：(.+)）$/, "Google Ecosystem Credits & Perks ($1)"],
     [/^(\d+) 项可查余额（已接 (\d+) 项） · (\d+) 项其他福利$/, "$1 tracked credits ($2 linked) · $3 perks"],
-    [/^Antigravity · Gemini 4 双周期池(.*)$/, "Antigravity · Gemini 4 Dual Pool$1"],
-    [/^通道 ([AB]) · (.+)$/, "Channel $1 · $2"],
+    [/^Antigravity 额度(.*)$/, "Antigravity Quota$1"],
+    [/^Antigravity · Gemini 4 双周期池(.*)$/, "Antigravity Quota$1"],
+    [/^通道 ([AB]) · (.+)$/, (_, ch, rest) => {
+      const cleaned = rest
+        .replace(/客户端后台窗口无感同步/g, "Desktop App Background Sync")
+        .replace(/桌面端后台同步/g, "Desktop App Sync")
+        .replace(/浏览器扩展同步/g, "Browser Extension Sync")
+        .replace(/扩展实时同步/g, "Extension Live Sync")
+        .replace(/手动校准/g, "Manual Calibration");
+      return `Channel ${ch} · ${cleaned}`;
+    }],
+    [/^更新时间[:：]\s*刚刚(.*)$/, "Updated: just now$1"],
+    [/^更新时间[:：]\s*(\d+)\s*分钟前$/, "Updated: $1m ago"],
+    [/^更新时间[:：]\s*(\d+)\s*小时前$/, "Updated: $1h ago"],
+    [/^更新时间[:：]\s*(\d+)\s*天前$/, "Updated: $1d ago"],
+    [/^更新时间[:：]\s*(.+)$/, "Updated: $1"],
+    [/^日志文件[:：]\s*(.+)$/, "Log file: $1"],
+    [/^([\d.]+k?)\s*字\s*·\s*(.+)$/, "$1 chars · $2"],
+    [/^([\d.]+k?)\s*字$/, "$1 chars"],
+    [/^错误[:：]\s*(.+)$/, "Error: $1"],
+    [/^还剩\s*(\d+)\s*天\s*(\d+)\s*小时$/, "$1d $2h left"],
+    [/^还剩\s*(\d+)\s*小时\s*(\d+)\s*分钟$/, "$1h $2m left"],
+    [/^还剩\s*(\d+)\s*分钟$/, "$1m left"],
     [/^自动刷新 · 5s \/ App 15s(.*)$/, "Auto-refresh · 5s / App 15s$1"],
     [/^剩余 ([\d.]+)%$/, "$1% left"],
     [/^剩余 ([\d.,]+) 积分$/, "$1 credits left"],
@@ -1756,6 +1959,46 @@
     [/^(\d+) 小时前$/, "$1h ago"],
     [/^(\d+) 天前$/, "$1d ago"],
     [/^(\d+) 条未读资讯$/, "$1 unread items"],
+    [/^(\d+) 条要点$/, "$1 highlights"],
+    [/^(.+?)（共\s*(\d+)\s*项）$/, "$1 ($2 total)"],
+    [/^更新于\s*(.+)$/, "Updated $1"],
+    [/^5\s*小时窗口\s*·\s*(.+)$/, "5h Window · $1"],
+    [/^周限额\s*·\s*(.+)$/, "Weekly Limit · $1"],
+    [/^今日\s*(\d+)\s*·\s*5h\s*(\d+)\s*·\s*7天\s*(\d+)\s*·\s*30天\s*(\d+)$/, "Today $1 · 5h $2 · 7d $3 · 30d $4"],
+    [/^配速\s*([+-]?\d+%)$/, "Pace $1"],
+    [/^Muse\.app 同步\s*·\s*(.+)$/, "Muse.app Sync · $1"],
+    [/^Muse\.app 同步$/, "Muse.app Sync"],
+    [/^命令行\s*·\s*仅 API Key \/ 企业号$/, "CLI · API Key / Enterprise only"],
+    [/^命令行\s*·\s*(.+)$/, "CLI · $1"],
+    [/^桌面直达\s*·\s*(.+)$/, "Desktop · $1"],
+    [/^另有\s*(\d+)\s*个不支持派单的已折叠\s*([▾▴])?$/, (_, n, c) => n + " non-dispatchable hidden" + (c ? " " + c : "")],
+    [/^([\d,]+)\s*积分\s*\/\s*月$/, "$1 credits / mo"],
+    [/^([\d,]+)\s*单元\s*\/\s*月$/, "$1 units / mo"],
+    [/^([\d.]+\s*[TGM]B)\s*云存储$/, "$1 Cloud Storage"],
+    [/^(\d{1,2})月(\d{1,2})日(?:\s+(\d{1,2}:\d{2}))?$/, (_, m, d, t) => {
+      const mons = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+      const mon = mons[Math.max(0, Math.min(11, Number(m) - 1))];
+      return mon + " " + Number(d) + (t ? " " + t : "");
+    }],
+    [/^剩余\s*([\d.]+%)$/, "$1 left"],
+    [/^(.+?)\s+剩余\s*([\d.]+%)$/, "$1 · $2 left"],
+    [/^按量余额\s*·\s*(.+)$/, "Pay-as-you-go · $1"],
+    [/^重置于\s*(.+)$/, "Resets $1"],
+    [/^.*后重置.*$/, (s) => {
+      const parts = s.split(/\s*·\s*/).map((seg) =>
+        seg
+          .replace(/\s*天\s*/g, "d ")
+          .replace(/\s*小时\s*/g, "h ")
+          .replace(/\s*分钟\s*/g, "m ")
+          .replace(/\s*分\s*/g, "m ")
+          .replace(/\s*后重置\s*/g, "")
+          .replace(/\s+/g, " ")
+          .trim()
+      ).filter(Boolean);
+      return parts.length ? ("Resets in " + parts.join(" · ")) : s;
+    }],
+    [/^包含模型：(.+?)\s*等\s*(\d+)\s*个$/, "Models: $1 (+$2)"],
+    [/^检测完成\s*·\s*已装\s*(\d+)\s*个（(.+)）$/, "Scan complete · $1 installed ($2)"],
     [/^(\d+)\/(\d+) 源在线$/, "$1/$2 sources online"],
     [/^(\d+) 源在线$/, "$1 sources online"],
     [/^补译 \((\d+)\)$/, "Translate ($1)"],
@@ -1922,6 +2165,19 @@
       } else if (lang === "zh" && catEl.value.trim() === "General") {
         catEl.value = "通用";
       }
+    }
+    const pfForm = document.getElementById("promptForm");
+    if (pfForm) {
+      pfForm.querySelectorAll("code").forEach((el) => {
+        const t = el.textContent;
+        if (lang === "en") {
+          if (t === "{{变量名}}") el.textContent = "{{name}}";
+          else if (t === "{{变量名:默认值}}") el.textContent = "{{name:default}}";
+        } else {
+          if (t === "{{name}}") el.textContent = "{{变量名}}";
+          else if (t === "{{name:default}}") el.textContent = "{{变量名:默认值}}";
+        }
+      });
     }
   }
 

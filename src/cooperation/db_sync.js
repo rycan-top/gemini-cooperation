@@ -376,6 +376,7 @@ export function getAllSettings() {
     sync_path: map.sync_path || "",
     effective_sync_path: getDefaultSyncPath(),
     mcp_enabled: map.mcp_enabled === "1",
+    queue_enabled: map.queue_enabled !== "0",
     // News defaults ON but lazy-loads on first 热点 tab open; explicit "0" hides the tab and stops fetching.
     news_enabled: map.news_enabled !== "0",
     // Extra noisy feeds (GitHub Trending + Developer Forums) default OFF; user opts in when needed.

@@ -334,140 +334,115 @@ flowchart LR
       </div>
     </div>
 
-    <details class="settings-advanced-details mcp-run-card" id="mcpFoldTools">
-      <summary class="settings-advanced-summary mcp-run-head">
-        <div class="mcp-status-strip-main">
-          <span class="mcp-exec-label">运行状态 · MCP 执行过程</span>
-          <span id="hudStatusDot" class="hud-dot"></span>
-          <span id="hudTickerText" class="hud-ticker-text">MCP 工具空闲</span>
-        </div>
-        <span style="display:flex; align-items:center; gap:8px; margin-left:auto; flex-shrink:0;">
-          <span id="mcpToolsCountMeta" class="card-meta" style="white-space:nowrap;font-variant-numeric:tabular-nums;">近 5 分钟 · 0 条</span>
-          <button id="btnOpenAuditModal" class="btn xs" type="button" title="查看 AI 调用工具的完整记录">审计台</button>
-        </span>
-      </summary>
-      <div class="settings-advanced-body" style="padding:10px 14px 12px;">
-        <div class="card-meta" style="margin-bottom:8px;">什么时候看：想知道 AI 刚刚在这台 Mac 上做了什么、是谁调用的，看这里的实时记录。</div>
-        <div id="hudDrawerTools" class="mcp-tools-list"></div>
-      </div>
-    </details>
+    <!-- 1. 协同与扩展 -->
+    <div class="mcp-section-eyebrow" style="margin-top:12px;">协同与扩展</div>
+    <div class="mcp-group">
+      <details class="settings-advanced-details mcp-fold" id="mcpFoldLocalAgents" open>
+        <summary class="settings-advanced-summary"><span class="mcp-row-title">多智能体协同</span><span id="localAgentsSummaryMeta" class="card-meta mcp-row-meta">派单 &amp; 省额度查资料</span></summary>
+        <div class="settings-advanced-body mcp-fold-inner">
+          <div class="agent-list-bar">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;">
+              <span class="agent-list-eyebrow">派单给本机 AI（Gemini → 其他 AI）</span>
+              <span id="localAgentsScanStatus" class="card-meta"></span>
+            </div>
+            <div class="mcp-subcard-actions">
+              <button id="btnLocalAgentsProbe" class="btn xs" type="button" title="仅手动点击触发：对已开启的命令行 AI 跑一条无害的「只回复 OK」连通性测试">一键探活</button>
+              <button id="btnLocalAgentsRefresh" class="btn xs ghost" type="button">↻ 重新检测</button>
+            </div>
+          </div>
+          <div id="localAgentsRoot"><div class="card-meta">展开后自动检测本机已安装的 AI 工具…</div></div>
 
-    <details class="settings-advanced-details mcp-fold" id="mcpAdvancedConfigFold" style="margin-top:10px;">
-      <summary class="settings-advanced-summary"><span class="mcp-row-title">高级配置</span><span class="card-meta mcp-row-meta">扩展与协同 · 网络与安全（一次性配置，平时不用管）</span></summary>
-      <div class="settings-advanced-body mcp-adv-body">
-        <div class="mcp-section-eyebrow">扩展与协同</div>
-        <div class="mcp-group">
-          <details class="settings-advanced-details mcp-fold" id="mcpFoldToolsAbility">
-            <summary class="settings-advanced-summary"><span class="mcp-row-title">工具与能力</span><span id="toolProfileSummaryMeta" class="card-meta mcp-row-meta">模型按需选组 · 工具加载中</span><span id="mcpCatalogCountMeta" class="card-meta mcp-row-meta"></span></summary>
-            <div class="settings-advanced-body mcp-fold-inner">
-              <div class="mcp-subcard">
-                <div class="mcp-groups-overview">
-                  <div class="card-meta" style="margin-bottom:8px;">远程模式默认冻结 15 核心门面工具以省 Token 并锁死授权；其余工具与外部 MCP 均通过 <code>do_all_process</code> / <code>invoke_tool</code> 按需调用。点击下方分组卡片可仅展示对应工具。</div>
-                  <div id="mcpScenarioGroupsRoot" class="mcp-scenario-groups"></div>
-                </div>
-                <div class="mcp-subsection-title">全部工具目录</div>
-                <div id="mcpToolCatalogRoot"><div class="card-meta">正在读取已注册 MCP 工具分类…</div></div>
-              </div>
+          <div class="agent-list-bar" style="margin-top:10px;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;">
+              <span class="agent-list-eyebrow">省额度 · 交给 Gemini 查资料（其他 AI → Gemini）</span>
+              <span id="researchScanStatus" class="card-meta"></span>
             </div>
-          </details>
-          <details class="settings-advanced-details mcp-fold" id="mcpFoldExternalHub">
-            <summary class="settings-advanced-summary"><span class="mcp-row-title">外部 MCP 代理</span><span id="mcpHubSummaryMeta" class="card-meta mcp-row-meta">未配置</span></summary>
-            <div class="settings-advanced-body mcp-fold-inner">
-              <div class="mcp-subcard">
-                <div class="mcp-subcard-head">
-                  <strong class="mcp-subcard-title">已接入服务</strong>
-                  <div class="mcp-subcard-actions">
-                    <button id="btnMcpHubScanImport" class="btn xs" type="button" title="从本机 Codex / Antigravity / Claude / Cursor 自动扫描并导入">导入本机 IDE</button>
-                    <button id="btnMcpHubRefresh" class="btn xs ghost" type="button" title="刷新配置（保存于 ~/.gemini-cooperation/mcp-hub.json，热生效免重连）">刷新</button>
-                  </div>
-                </div>
-                <div id="mcpHubServersList" style="display:flex;flex-direction:column;gap:6px;">
-                  <div class="card-meta">展开后读取已配置的外部服务…</div>
-                </div>
-              </div>
-              <div class="mcp-subcard">
-                <div class="mcp-subcard-head">
-                  <strong class="mcp-subcard-title">添加外部服务</strong>
-                  <div class="mcp-subcard-actions">
-                    <button id="btnMcpHubToggleOpts" class="btn xs ghost" type="button">名称与鉴权 ▸</button>
-                    <button id="btnMcpHubToggleJson" class="btn xs ghost" type="button">多行 JSON ▸</button>
-                  </div>
-                </div>
-                <div style="display:flex;gap:6px;align-items:center;">
-                  <input id="inpMcpHubUrl" type="text" placeholder="粘贴 MCP 链接（如 https://mcp.example.com/mcp）或 JSON" style="flex:1;min-width:0;" />
-                  <button id="btnMcpHubSaveHttp" class="btn xs primary" type="button" style="flex-shrink:0;">添加</button>
-                </div>
-                <div id="mcpHubAdvOpts" style="display:none;flex-direction:column;gap:6px;margin-top:8px;">
-                  <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-                    <input id="inpMcpHubName" type="text" placeholder="自定义名称（可留空，如 context7）" style="flex:1;min-width:140px;" />
-                    <div class="style-seg" role="group" aria-label="传输协议" style="flex-shrink:0;">
-                      <button type="button" class="style-seg-btn active" data-hub-transport="auto" style="padding:3px 8px;font-size:11.5px;">自动</button>
-                      <button type="button" class="style-seg-btn" data-hub-transport="streamable_http" style="padding:3px 8px;font-size:11.5px;">Streamable</button>
-                      <button type="button" class="style-seg-btn" data-hub-transport="sse" style="padding:3px 8px;font-size:11.5px;">SSE</button>
-                    </div>
-                  </div>
-                  <input id="inpMcpHubAuth" type="text" placeholder="Authorization（可选，如 Bearer xxx 或 \${API_TOKEN}）" style="width:100%;" />
-                </div>
-                <div id="mcpHubJsonForm" style="display:none;flex-direction:column;gap:6px;margin-top:8px;">
-                  <textarea id="txtMcpHubRawJson" rows="4" placeholder='粘贴 {"mcpServers": {"context7": {"url": "https://mcp.example.com/mcp"}}}' style="width:100%;font-family:var(--mono);font-size:11.5px;padding:7px 9px;border-radius:var(--r-md);border:1px solid var(--border-strong);background:var(--panel-solid);color:var(--text);resize:vertical;"></textarea>
-                  <div style="display:flex;justify-content:flex-end;">
-                    <button id="btnMcpHubSaveJson" class="btn xs primary" type="button">导入 JSON</button>
-                  </div>
-                </div>
-              </div>
+            <div class="mcp-subcard-actions">
+              <button id="btnRefreshResearchBridge" class="btn xs ghost" type="button" title="刷新调研状态">↻ 刷新</button>
             </div>
-          </details>
-          <details class="settings-advanced-details mcp-fold" id="mcpFoldLocalAgents">
-            <summary class="settings-advanced-summary"><span class="mcp-row-title">多智能体协同</span><span id="localAgentsSummaryMeta" class="card-meta mcp-row-meta">派单 &amp; 反向调研</span></summary>
-            <div class="settings-advanced-body mcp-fold-inner">
-              <div class="mcp-subcard">
-                <div class="mcp-subcard-head">
-                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;">
-                    <strong class="mcp-subcard-title">本机派单（Gemini → 其他 AI）</strong>
-                    <span id="localAgentsScanStatus" class="card-meta"></span>
-                  </div>
-                  <div class="mcp-subcard-actions">
-                    <button id="btnLocalAgentsProbe" class="btn xs" type="button" title="仅手动点击触发：对已开启的命令行 AI 跑一条无害的「只回复 OK」连通性测试（不改文件，不后台自动跑）">一键探活</button>
-                    <button id="btnLocalAgentsRefresh" class="btn xs" type="button">重新检测</button>
-                  </div>
-                </div>
-                <div id="localAgentsRoot"><div class="card-meta">展开后自动检测本机已安装的 AI 工具…</div></div>
-              </div>
-              <div class="mcp-subcard">
-                <div class="mcp-subcard-head">
-                  <strong class="mcp-subcard-title">委派 Gemini 调研（其他 AI → Gemini · 省额度）</strong>
-                  <span id="researchScanStatus" class="card-meta"></span>
-                </div>
-                <div class="card-meta" style="margin-bottom:8px;">在 agy / Claude Code / Muse 里说「让 Gemini 调研 …」即可自动交由 Gemini 查资料并回传结论（未装扩展时自动走 Gemini.app 队列）。</div>
-                <div id="researchBridgeRoot"><div class="card-meta">读取调研状态…</div></div>
-              </div>
-            </div>
-          </details>
+          </div>
+          <div id="researchBridgeRoot"><div class="card-meta">读取调研状态…</div></div>
         </div>
+      </details>
 
-        <div class="mcp-section-eyebrow">网络与安全</div>
-        <div class="mcp-group">
-          <details class="settings-advanced-details mcp-fold" id="mcpFoldTunnel">
-            <summary class="settings-advanced-summary"><span class="mcp-row-title">网络连接</span><span id="mcpTunnelSummaryMeta" class="card-meta mcp-row-meta">检测中…</span></summary>
-            <div class="settings-advanced-body mcp-fold-inner">
-              <div class="mcp-subcard">
-                <div class="card-meta" style="margin-bottom:8px;">第一次接入或换域名时选隧道；状态条「公网隧道」连通后通常无需再改。</div>
-                <div id="tunnelSelectorRoot"><div class="card-meta">切换到 MCP 标签时自动检测隧道状态…</div></div>
+      <details class="settings-advanced-details mcp-fold" id="mcpFoldExternalHub">
+        <summary class="settings-advanced-summary"><span class="mcp-row-title">外部 MCP 代理</span><span id="mcpHubSummaryMeta" class="card-meta mcp-row-meta">未配置</span></summary>
+        <div class="settings-advanced-body mcp-fold-inner">
+          <div class="mcp-flat-card">
+            <div class="mcp-flat-head">
+              <strong class="mcp-subcard-title">已接入服务</strong>
+              <div class="mcp-subcard-actions">
+                <button id="btnOpenMcpHubAddModal" class="btn xs primary" type="button">＋ 添加外部 MCP</button>
+                <button id="btnMcpHubScanImport" class="btn xs" type="button" title="扫描并导入 Antigravity、Claude Desktop、Cursor、Codex 本机已配置的 MCP">导入本机 IDE</button>
+                <button id="btnMcpHubRefresh" class="btn xs ghost" type="button" title="刷新配置（保存于 ~/.gemini-cooperation/mcp-hub.json，热生效免重连）">↻</button>
               </div>
             </div>
-          </details>
-          <details class="settings-advanced-details mcp-fold" id="mcpFoldPin">
-            <summary class="settings-advanced-summary"><span class="mcp-row-title">写入安全锁</span><span id="mcpPinSummaryMeta" class="card-meta mcp-row-meta">首次写入需 PIN</span></summary>
-            <div class="settings-advanced-body mcp-fold-inner">
-              <div class="mcp-subcard">
-                <div class="card-meta" style="margin-bottom:8px;">AI 首次修改文件或执行命令时需在本机输入 PIN 确认，防误操作。</div>
-                <div id="pinGateSettingsRoot"><div class="card-meta">读取 PIN 门禁配置…</div></div>
-              </div>
+            <div class="mcp-flat-hint">导入本机来源：Antigravity / Claude Desktop / Cursor / Codex 配置。添加后无需重连，在 Gemini 对话中直接提服务名或相关能力即可自动按需调用。</div>
+            <div id="mcpHubServersList" class="mcp-flat-list">
+              <div class="mcp-flat-empty">展开后读取已配置的外部服务…</div>
             </div>
-          </details>
+          </div>
         </div>
-      </div>
-    </details>
+      </details>
+    </div>
+
+    <!-- 2. 执行过程（独立分组） -->
+    <div class="mcp-section-eyebrow" style="margin-top:12px;">执行过程</div>
+    <div class="mcp-group">
+      <details class="settings-advanced-details mcp-fold mcp-run-card" id="mcpFoldTools">
+        <summary class="settings-advanced-summary mcp-run-head">
+          <div class="mcp-status-strip-main">
+            <span class="mcp-exec-label">运行状态 · MCP 执行过程</span>
+            <span id="hudStatusDot" class="hud-dot"></span>
+            <span id="hudTickerText" class="hud-ticker-text">MCP 工具空闲</span>
+          </div>
+          <span style="display:flex; align-items:center; gap:8px; margin-left:auto; flex-shrink:0;">
+            <span id="mcpToolsCountMeta" class="card-meta" style="white-space:nowrap;font-variant-numeric:tabular-nums;">近 5 分钟 · 0 条</span>
+            <button id="btnOpenAuditModal" class="btn xs" type="button" title="查看 AI 调用工具的完整记录">审计台</button>
+          </span>
+        </summary>
+        <div class="settings-advanced-body mcp-fold-inner">
+          <div class="card-meta" style="margin-bottom:4px;">什么时候看：想知道 AI 刚刚在这台 Mac 上做了什么、是谁调用的，看这里的实时记录。</div>
+          <div id="hudDrawerTools" class="mcp-tools-list"></div>
+        </div>
+      </details>
+    </div>
+
+    <!-- 3. 服务与安全配置（工具与能力 + 网络连接 + 写入安全锁） -->
+    <div class="mcp-section-eyebrow" style="margin-top:14px;">服务与安全配置</div>
+    <div class="mcp-group">
+      <details class="settings-advanced-details mcp-fold" id="mcpFoldToolsAbility">
+        <summary class="settings-advanced-summary"><span class="mcp-row-title">工具与能力</span><span id="toolProfileSummaryMeta" class="card-meta mcp-row-meta">模型按需选组 · 工具加载中</span><span id="mcpCatalogCountMeta" class="card-meta mcp-row-meta"></span></summary>
+        <div class="settings-advanced-body mcp-fold-inner">
+          <div class="mcp-subcard">
+            <div class="mcp-groups-overview">
+              <div class="card-meta" style="margin-bottom:8px;">远程模式默认冻结 15 核心门面工具以省 Token 并锁死授权；其余工具与外部 MCP 均通过 <code>do_all_process</code> / <code>invoke_tool</code> 按需调用。点击下方分组卡片可仅展示对应工具。</div>
+              <div id="mcpScenarioGroupsRoot" class="mcp-scenario-groups"></div>
+            </div>
+            <div class="mcp-subsection-title">全部工具目录</div>
+            <div id="mcpToolCatalogRoot"><div class="card-meta">正在读取已注册 MCP 工具分类…</div></div>
+          </div>
+        </div>
+      </details>
+      <details class="settings-advanced-details mcp-fold" id="mcpFoldTunnel">
+        <summary class="settings-advanced-summary"><span class="mcp-row-title">网络连接</span><span id="mcpTunnelSummaryMeta" class="card-meta mcp-row-meta">检测中…</span></summary>
+        <div class="settings-advanced-body mcp-fold-inner">
+          <div class="mcp-subcard">
+            <div class="card-meta" style="margin-bottom:8px;">第一次接入或换域名时选隧道；状态条「公网隧道」连通后通常无需再改。</div>
+            <div id="tunnelSelectorRoot"><div class="card-meta">切换到 MCP 标签时自动检测隧道状态…</div></div>
+          </div>
+        </div>
+      </details>
+      <details class="settings-advanced-details mcp-fold" id="mcpFoldPin">
+        <summary class="settings-advanced-summary"><span class="mcp-row-title">写入安全锁</span><span id="mcpPinSummaryMeta" class="card-meta mcp-row-meta">首次写入需 PIN</span></summary>
+        <div class="settings-advanced-body mcp-fold-inner">
+          <div class="mcp-subcard">
+            <div class="card-meta" style="margin-bottom:8px;">AI 首次修改文件或执行命令时需在本机输入 PIN 确认，防误操作。</div>
+            <div id="pinGateSettingsRoot"><div class="card-meta">读取 PIN 门禁配置…</div></div>
+          </div>
+        </div>
+      </details>
+    </div>
   </section>
 </main>
 
@@ -762,394 +737,427 @@ flowchart LR
   </div>
 </dialog>
 
-<!-- SYNC / IMPORT / SETTINGS DIALOG -->
-<dialog id="syncDialog" class="sheet-dialog">
+<!-- SYNC / IMPORT / SETTINGS DIALOG (LEFT SIDEBAR + RIGHT PANE) -->
+<dialog id="syncDialog" class="sheet-dialog settings-split-dialog">
   <div class="dialog-sticky-head">
     <h3 style="margin:0;">设置与同步</h3>
     <button type="button" class="btn xs primary" onclick="document.getElementById('syncDialog').close()">完成</button>
   </div>
-  <div class="dialog-scroll-body">
-
-  <div id="syncStatusLine" class="card-meta" style="display:none;padding:2px 4px 10px;">
-    <span id="syncLiveAlert" style="display:none;"><span id="syncLiveDot" class="dot"></span> <span id="syncLiveStatusVal">连接中断，正在重连…</span></span>
-    <span id="syncCloudLine" style="display:none;"><span id="syncCloudStatusVal"></span> · <span id="syncStatusText"></span></span>
-  </div>
-
-  <div class="settings-section-title">常用设置</div>
-  <div id="settingsNativeDesktopSection" style="display:none;">
-    <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;padding-right:4px;">
-      <span>窗口与系统</span>
-      <span id="settingsNativeServerBadge" class="tag-quiet">协作 + Mac MCP</span>
-    </div>
-    <div class="settings-group">
-      <div class="settings-row">
-        <div class="settings-row-info">
-          <div class="settings-row-label">窗口始终置顶</div>
-          <div class="settings-row-desc">让协作浮窗保持在其他应用窗口上方，方便边写边发。</div>
-        </div>
-        <div class="settings-row-actions">
-          <label class="hig-switch" aria-label="窗口始终置顶">
-            <input id="chkNativePinOnTop" type="checkbox" />
-            <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
-          </label>
-        </div>
-      </div>
-      <div class="settings-row">
-        <div class="settings-row-info">
-          <div class="settings-row-label">在 Dock 中显示图标</div>
-          <div class="settings-row-desc">关闭时仅常驻顶部菜单栏，界面更简洁。</div>
-        </div>
-        <div class="settings-row-actions">
-          <label class="hig-switch" aria-label="在 Dock 中显示图标">
-            <input id="chkNativeShowDock" type="checkbox" />
-            <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
-          </label>
-        </div>
-      </div>
-      <div class="settings-row">
-        <div class="settings-row-info">
-          <div class="settings-row-label">开机自动启动</div>
-          <div class="settings-row-desc">登录 macOS 时自动在后台启动菜单栏服务。</div>
-        </div>
-        <div class="settings-row-actions">
-          <label class="hig-switch" aria-label="开机自动启动">
-            <input id="chkNativeLaunchAtLogin" type="checkbox" />
-            <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
-          </label>
-        </div>
-      </div>
-      <div class="settings-row">
-        <div class="settings-row-info">
-          <div class="settings-row-label" style="display:inline-flex;align-items:center;gap:6px;">
-            <span>辅助功能权限</span>
-            <span id="settingsNativeAxBadge" class="tag-quiet">检测中…</span>
-          </div>
-          <div class="settings-row-desc">用于自动同步 Gemini 会话列表、读取官方额度与后台静默发送。</div>
-        </div>
-        <div class="settings-row-actions">
-          <button id="btnSettingsOpenAx" class="btn xs" type="button">权限设置</button>
-        </div>
-      </div>
-    </div>
-  </div>
-  <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;padding-right:4px;">
-    <span>桌面通知</span>
-    <span id="mcpNotifyStateBadge" class="tag-quiet">已开启 · 前台免打扰</span>
-  </div>
-  <div class="settings-group">
-    <div class="settings-row">
-      <div class="settings-row-info">
-        <div class="settings-row-label">回复完成时弹出桌面通知（使用 App 图标）</div>
-        <div class="settings-row-desc">Gemini 后台生成完毕时通过原生 App 图标推送系统横幅提醒。</div>
-      </div>
-      <div class="settings-row-actions">
-        <label class="hig-switch" aria-label="回复完成时弹出桌面通知">
-          <input id="chkReplyNotifyEnabled" type="checkbox" checked />
-          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
-        </label>
-      </div>
-    </div>
-    <div class="settings-row">
-      <div class="settings-row-info">
-        <div class="settings-row-label">Gemini.app 已在前台时免打扰</div>
-        <div class="settings-row-desc">当前正在查看 Gemini.app 窗口时静默跳过横幅提醒。</div>
-      </div>
-      <div class="settings-row-actions">
-        <label class="hig-switch" id="wrapReplyNotifySkipFront" aria-label="Gemini.app 已在前台时免打扰">
-          <input id="chkReplyNotifySkipFront" type="checkbox" checked />
-          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
-        </label>
-      </div>
-    </div>
-    <div class="settings-row">
-      <div class="settings-row-info">
-        <div class="settings-row-label">长会话切换提醒（省 Token 防膨胀）</div>
-        <div class="settings-row-desc">单会话达到设定轮数时轻提示，支持一键压缩交接并新开会话；修改轮数后按 <kbd class="settings-kbd">Enter</kbd> 保存。</div>
-      </div>
-      <div class="settings-row-actions" style="gap:8px;flex-wrap:wrap;justify-content:flex-end;">
-        <label class="settings-inline-num" title="触发提醒的对话轮数（默认 20，修改后按 Enter 保存）">
-          <span>轮数</span>
-          <input id="inpLongSessionTurns" class="quota-alert-pct-input" type="number" min="5" max="200" step="1" value="20" aria-label="长会话提醒轮数阈值" />
-          <span>轮</span>
-          <kbd class="settings-kbd settings-inline-kbd" aria-hidden="true">↵</kbd>
-        </label>
-        <label class="hig-switch" aria-label="长会话切换提醒">
-          <input id="chkLongSessionRemindEnabled" type="checkbox" checked />
-          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
-        </label>
-      </div>
-    </div>
-    <div class="settings-row">
-      <div class="settings-row-info">
-        <div class="settings-row-label">通知通路检测</div>
-        <div class="settings-row-desc">默认走原生 App 图标通知，不再使用脚本编辑器图标；低额度告警请在下方「用量告警」统一配置。</div>
-      </div>
-      <div class="settings-row-actions">
-        <button id="btnTestReplyNotify" class="btn xs" type="button">测试通知</button>
-      </div>
-    </div>
-  </div>
-
-  <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;padding-right:4px;">
-    <span>用量告警</span>
-    <span id="quotaAlertSettingsStatus" class="tag-quiet">读取中…</span>
-  </div>
-  <div class="settings-group">
-    <div id="quotaAlertsSettingsRoot" style="padding:10px 12px;">
-      <div class="card-meta">正在读取用量告警配置…</div>
-    </div>
-  </div>
-
-  <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;padding-right:4px;">
-    <span>可选功能</span>
-    <span id="mcpFeatureStateBadge" class="tag-quiet">已关闭</span>
-  </div>
-  <div class="settings-group">
-    <div class="settings-row has-visible-sub" id="rowNewsEnabled">
-      <div class="settings-row-info">
-        <div class="settings-row-label">资讯热点</div>
-        <div class="settings-row-desc">在「热点」标签看今日 AI 精华与大厂动态；不用可关，关后隐藏该标签、不再抓取。</div>
-      </div>
-      <div class="settings-row-actions">
-        <label class="hig-switch" aria-label="资讯热点">
-          <input id="chkNewsEnabled" type="checkbox" checked />
-          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
-        </label>
-      </div>
-    </div>
-    <div class="settings-row settings-sub-row" id="rowNewsExtraSources">
-      <div class="settings-row-info">
-        <div class="settings-row-label">GitHub 与开发者论坛</div>
-        <div class="settings-row-desc">默认关闭以减少噪音；开启后在「热点」中显示 GitHub 仓库与开发者论坛标签。</div>
-      </div>
-      <div class="settings-row-actions">
-        <label class="hig-switch" aria-label="GitHub 与开发者论坛">
-          <input id="chkNewsExtraSources" type="checkbox" />
-          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
-        </label>
-      </div>
-    </div>
-    <div class="settings-row">
-      <div class="settings-row-info">
-        <div class="settings-row-label">远程服务器</div>
-        <div class="settings-row-desc">在「更多 → 服务器」监控远程 SSH 服务器状态；不用可关，关后隐藏该标签。</div>
-      </div>
-      <div class="settings-row-actions">
-        <label class="hig-switch" aria-label="远程服务器">
-          <input id="chkHostsEnabled" type="checkbox" checked />
-          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
-        </label>
-      </div>
-    </div>
-    <div class="settings-row">
-      <div class="settings-row-info">
-        <div class="settings-row-label">启用 Mac MCP Server</div>
-        <div class="settings-row-desc">让 AI 工具（Gemini、Muse 等）能操作这台 Mac：读写文件、跑命令。开启后显示「MCP」标签页。</div>
-      </div>
-      <div class="settings-row-actions">
-        <button id="btnOpenMcpGuide" class="btn xs" type="button" title="把这台 Mac 接入 AI 工具的步骤，可一键复制提示词发给 AI 照着配">接入说明</button>
-        <label class="hig-switch" aria-label="启用 Mac MCP Server 扩展">
-          <input id="chkMcpFeatureEnabled" type="checkbox" />
-          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
-        </label>
-      </div>
-    </div>
-  </div>
-
-  <div class="settings-group-title">队列自动化</div>
-  <div class="settings-group">
-    <div class="settings-row">
-      <div class="settings-row-info">
-        <div class="settings-row-label">答完自动跑测试校验</div>
-        <div class="settings-row-desc">识别到编码任务且有代码改动时，回复结束后自动运行项目校验命令，失败时自动排队修复。</div>
-      </div>
-      <div class="settings-row-actions">
-        <label class="hig-switch" aria-label="答完自动跑测试校验">
-          <input id="chkAutoVerifyGate" type="checkbox" checked />
-          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
-        </label>
-      </div>
-    </div>
-    <div class="settings-row">
-      <div class="settings-row-info">
-        <div class="settings-row-label">自动写交接进度</div>
-        <div class="settings-row-desc">任务完成且有代码改动时，自动把进度追加进交接文件，下次新会话接着做。</div>
-      </div>
-      <div class="settings-row-actions">
-        <label class="hig-switch" aria-label="自动写交接进度">
-          <input id="chkAutoWriteHandoff" type="checkbox" checked />
-          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
-        </label>
-      </div>
-    </div>
-  </div>
-
-  <div class="settings-group-title">外观与视图</div>
-  <div class="settings-group">
-    <div class="settings-row">
-      <div class="settings-row-info">
-        <div class="settings-row-label">界面语言</div>
-        <div class="settings-row-desc">在简体中文与 English 之间实时切换界面文案。</div>
-      </div>
-      <div class="settings-row-actions">
-        <div class="style-seg" role="group" aria-label="界面语言">
-          <button id="btnLangZh" class="style-seg-btn active" type="button">中文</button>
-          <button id="btnLangEn" class="style-seg-btn" type="button">English</button>
-        </div>
-      </div>
-    </div>
-    <div class="settings-row">
-      <div class="settings-row-info">
-        <div class="settings-row-label">美学风格</div>
-        <div class="settings-row-desc">宋代工笔（暖米白宣纸 · 描金石青 · 四角梅兰竹菊）与水墨风（纯墨五色 · 双态山水画卷）自由切换。</div>
-      </div>
-      <div class="settings-row-actions">
-        <div class="style-seg" role="group" aria-label="美学风格选择">
-          <button id="btnStyleSong" class="style-seg-btn" type="button">宋代美学</button>
-          <button id="btnStyleInk" class="style-seg-btn" type="button">水墨风</button>
-        </div>
-      </div>
-    </div>
-    <div class="settings-row">
-      <div class="settings-row-info">
-        <div class="settings-row-label">明暗外观</div>
-        <div class="settings-row-desc" id="themeModeDesc">在天青月白（浅色）与玄瓷茶夜（深色）之间切换。</div>
-      </div>
-      <div class="settings-row-actions">
-        <button id="btnToggleTheme" class="btn" type="button" aria-label="切换明暗外观">切换明暗</button>
-      </div>
-    </div>
-    <div class="settings-row">
-      <div class="settings-row-info">
-        <div class="settings-row-label">背景意境画卷</div>
-        <div class="settings-row-desc" id="ornamentDesc">宋韵显示四角梅兰竹菊工笔描金画卷，水墨风显示墨韵山水画卷。</div>
-      </div>
-      <div class="settings-row-actions">
-        <button id="btnToggleMountain" class="btn" type="button">当前：已开启</button>
-      </div>
-    </div>
-    <div class="settings-row">
-      <div class="settings-row-info">
-        <div class="settings-row-label">列表密度</div>
-        <div class="settings-row-desc">卡片模式或紧凑单行模式。</div>
-      </div>
-      <div class="settings-row-actions">
-        <button id="btnToggleCompact" class="btn" type="button">切换为紧凑单行</button>
-      </div>
-    </div>
-  </div>
-
-  <div class="settings-section-title">高级与更新</div>
-  <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;padding-right:4px;">
-    <span>应用更新与引导</span>
-    <span id="appVersionBadge" class="tag-quiet"${(() => {
-      const rt = getHotUpdateRuntimeInfo();
-      const ver = rt.current_version || getCurrentAppVersion();
-      const tip = rt.hot_active && rt.shell_version && rt.shell_version !== ver
-        ? ` title="当前版本 v${ver}（底层壳 v${rt.shell_version}）"`
-        : "";
-      return `${tip}>当前 v${ver}`;
-    })()}</span>
-  </div>
-  <div class="settings-group">
-    <div class="settings-row">
-      <div class="settings-row-info">
-        <div class="settings-row-label" style="display:inline-flex;align-items:center;gap:6px;">
-          <span>应用更新</span>
-          <span id="settingsUpdateDot" class="update-blue-dot" style="display:none;" title="有新版本可更新" aria-label="有新版本可更新"></span>
-        </div>
-        <div class="settings-row-desc">热更新默认自动静默完成；发现新版安装包时自动亮灯提醒，点击即可原地更新。</div>
-      </div>
-      <div class="settings-row-actions">
-        <button id="btnCheckAppUpdates" class="btn xs" type="button">检查更新</button>
-      </div>
-    </div>
-    <div id="appUpdateStatusBanner" class="update-status-banner" style="display:none;">
-      <div class="update-status-head">
-        <span id="appUpdateStatusText">尚未检查更新</span>
-      </div>
-      <p id="appUpdateStatusNotes" class="update-status-notes" style="display:none;"></p>
-    </div>
-    <div class="settings-row">
-      <div class="settings-row-info">
-        <div class="settings-row-label">首次启动引导弹窗预览</div>
-        <div class="settings-row-desc">查看或重新核对「概览」「辅助功能」「额度通道」「通知与合规」「接入 AI 工具」五步。</div>
-      </div>
-      <div class="settings-row-actions">
-        <button id="btnReopenOnboarding" class="btn xs" type="button">预览引导弹窗</button>
-        <button id="btnFeedbackReport" class="btn xs" type="button">反馈/报告问题</button>
-      </div>
-    </div>
-  </div>
-
-  <details class="settings-advanced-details" id="settingsAdvancedDetails">
-    <summary class="settings-advanced-summary">数据备份与导入（GitHub / Gitee 快照、JSON 备份、本地目录与历史导入）</summary>
-    <div class="settings-advanced-body">
-      <div class="settings-group-title">跨设备快照与备份（GitHub / Gitee）</div>
-      <div class="settings-group">
-        <div class="settings-row" style="flex-direction:column; align-items:stretch; gap:8px;">
-          <div class="settings-row-info">
-            <div class="settings-row-label">Git 仓库地址（GitHub / Gitee）</div>
-            <div class="settings-row-desc">填写私有或公开 GitHub / Gitee 仓库地址（HTTPS / SSH），通过本机 git 自动推送或拉取 cooperation-snapshot.json。</div>
-          </div>
-          <input id="syncPathInput" type="text" placeholder="https://github.com/owner/repo.git 或 https://gitee.com/owner/repo.git" />
-          <div class="settings-row-actions">
-            <button id="btnSyncPush" class="btn primary" type="button">推送到 Git 仓库 (Push)</button>
-            <button id="btnSyncPull" class="btn" type="button">从 Git 仓库拉取 (Pull)</button>
-          </div>
-        </div>
-        <div class="settings-row">
-          <div class="settings-row-info">
-            <div class="settings-row-label">JSON 全量备份</div>
-            <div class="settings-row-desc">导出或导入提示词、文件夹与会话元数据（兼容 Voyager 格式）。</div>
-          </div>
-          <div class="settings-row-actions">
-            <button id="btnExportJson" class="btn" type="button">导出 JSON</button>
-            <label class="btn" style="display:inline-flex; align-items:center; gap:5px;">
-              导入 JSON
-              <input id="importJsonFile" type="file" accept=".json,application/json" style="display:none;" />
-            </label>
-          </div>
-        </div>
+  <div class="settings-split-shell">
+    <nav class="settings-sidebar" role="tablist" aria-label="设置分类">
+      <button type="button" class="settings-nav-item active" data-settings-tab="general" role="tab" aria-selected="true">通用与外观</button>
+      <button type="button" class="settings-nav-item" data-settings-tab="notify" role="tab" aria-selected="false">通知与提醒</button>
+      <button type="button" class="settings-nav-item" data-settings-tab="alerts" role="tab" aria-selected="false">用量告警</button>
+      <button type="button" class="settings-nav-item" data-settings-tab="features" role="tab" aria-selected="false">功能与自动化</button>
+      <button type="button" class="settings-nav-item" data-settings-tab="backup" role="tab" aria-selected="false">备份与数据</button>
+      <button type="button" class="settings-nav-item" data-settings-tab="about" role="tab" aria-selected="false">关于与更新</button>
+    </nav>
+    <div class="settings-pane-scroll">
+      <div id="syncStatusLine" class="card-meta" style="display:none;padding:2px 4px 10px;">
+        <span id="syncLiveAlert" style="display:none;"><span id="syncLiveDot" class="dot"></span> <span id="syncLiveStatusVal">连接中断，正在重连…</span></span>
+        <span id="syncCloudLine" style="display:none;"><span id="syncCloudStatusVal"></span> · <span id="syncStatusText"></span></span>
       </div>
 
-      <div class="settings-group-title">本地目录、索引与历史导入</div>
-      <div class="settings-group">
-        <div class="settings-row" style="flex-direction:column; align-items:stretch; gap:8px;">
-          <div class="settings-row-info">
-            <div class="settings-row-label">Markdown 默认导出目录</div>
-            <div class="settings-row-desc">留空默认 ~/Documents/GeminiExports，可直接指向 Obsidian Vault。</div>
+      <!-- TAB 1: GENERAL & APPEARANCE -->
+      <section class="settings-pane active" data-settings-pane="general" role="tabpanel">
+        <div id="settingsNativeDesktopSection" style="display:none;">
+          <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;padding-right:4px;">
+            <span>窗口与系统</span>
+            <span id="settingsNativeServerBadge" class="tag-quiet">协作 + Mac MCP</span>
           </div>
-          <div style="display:flex; gap:6px;">
-            <input id="exportDirInput" type="text" class="grow" placeholder="~/Documents/ObsidianVault/Gemini" />
-            <button id="btnSaveExportDir" class="btn primary" type="button">保存</button>
+          <div class="settings-group">
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <div class="settings-row-label">窗口始终置顶</div>
+                <div class="settings-row-desc">让协作浮窗保持在其他应用窗口上方，方便边写边发。</div>
+              </div>
+              <div class="settings-row-actions">
+                <label class="hig-switch" aria-label="窗口始终置顶">
+                  <input id="chkNativePinOnTop" type="checkbox" />
+                  <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+                </label>
+              </div>
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <div class="settings-row-label">在 Dock 中显示图标</div>
+                <div class="settings-row-desc">关闭时仅常驻顶部菜单栏，界面更简洁。</div>
+              </div>
+              <div class="settings-row-actions">
+                <label class="hig-switch" aria-label="在 Dock 中显示图标">
+                  <input id="chkNativeShowDock" type="checkbox" />
+                  <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+                </label>
+              </div>
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <div class="settings-row-label">开机自动启动</div>
+                <div class="settings-row-desc">登录 macOS 时自动在后台启动菜单栏服务。</div>
+              </div>
+              <div class="settings-row-actions">
+                <label class="hig-switch" aria-label="开机自动启动">
+                  <input id="chkNativeLaunchAtLogin" type="checkbox" />
+                  <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+                </label>
+              </div>
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <div class="settings-row-label" style="display:inline-flex;align-items:center;gap:6px;">
+                  <span>辅助功能权限</span>
+                  <span id="settingsNativeAxBadge" class="tag-quiet">检测中…</span>
+                </div>
+                <div class="settings-row-desc">用于自动同步 Gemini 会话列表、读取官方额度与后台静默发送。</div>
+              </div>
+              <div class="settings-row-actions">
+                <button id="btnSettingsOpenAx" class="btn xs" type="button">权限设置</button>
+              </div>
+            </div>
           </div>
         </div>
-        <div class="settings-row">
-          <div class="settings-row-info">
-            <div class="settings-row-label">Google Takeout 官方历史导入</div>
-            <div class="settings-row-desc">导入后就能全文搜索这些历史对话。</div>
+
+        <div class="settings-group-title">外观与视图</div>
+        <div class="settings-group">
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <div class="settings-row-label">界面语言</div>
+              <div class="settings-row-desc">在简体中文与 English 之间实时切换界面文案。</div>
+            </div>
+            <div class="settings-row-actions">
+              <div class="style-seg" role="group" aria-label="界面语言">
+                <button id="btnLangZh" class="style-seg-btn active" type="button">中文</button>
+                <button id="btnLangEn" class="style-seg-btn" type="button">English</button>
+              </div>
+            </div>
           </div>
-          <div class="settings-row-actions">
-            <label class="btn" style="display:inline-flex; align-items:center; gap:5px;">
-              选择文件导入
-              <input id="importTakeoutFile" type="file" accept=".json,.html,.htm" style="display:none;" />
-            </label>
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <div class="settings-row-label">美学风格</div>
+              <div class="settings-row-desc">宋代美学与水墨风自由切换。</div>
+            </div>
+            <div class="settings-row-actions">
+              <div class="style-seg" role="group" aria-label="美学风格选择">
+                <button id="btnStyleSong" class="style-seg-btn" type="button">宋代美学</button>
+                <button id="btnStyleInk" class="style-seg-btn" type="button">水墨风</button>
+              </div>
+            </div>
+          </div>
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <div class="settings-row-label">明暗外观</div>
+              <div class="settings-row-desc" id="themeModeDesc">在浅色与深色之间切换。</div>
+            </div>
+            <div class="settings-row-actions">
+              <button id="btnToggleTheme" class="btn" type="button" aria-label="切换明暗外观">切换明暗</button>
+            </div>
+          </div>
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <div class="settings-row-label">背景意境画卷</div>
+              <div class="settings-row-desc" id="ornamentDesc">深色模式下显示水墨 / 宋韵背景画卷。</div>
+            </div>
+            <div class="settings-row-actions">
+              <button id="btnToggleMountain" class="btn" type="button">当前：已开启</button>
+            </div>
+          </div>
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <div class="settings-row-label">列表密度</div>
+              <div class="settings-row-desc">卡片模式或紧凑单行模式。</div>
+            </div>
+            <div class="settings-row-actions">
+              <button id="btnToggleCompact" class="btn" type="button">切换为紧凑单行</button>
+            </div>
           </div>
         </div>
-        <div class="settings-row">
-          <div class="settings-row-info">
-            <div class="settings-row-label">维护与本地数据</div>
-            <div class="settings-row-desc">搜不到旧会话时可重建搜索索引，或在 Finder 中打开本地数据文件夹。</div>
+      </section>
+
+      <!-- TAB 2: NOTIFICATIONS -->
+      <section class="settings-pane" data-settings-pane="notify" role="tabpanel">
+        <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;padding-right:4px;">
+          <span>桌面通知</span>
+          <span id="mcpNotifyStateBadge" class="tag-quiet">已开启 · 前台免打扰</span>
+        </div>
+        <div class="settings-group">
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <div class="settings-row-label">回复完成时弹出桌面通知（使用 App 图标）</div>
+              <div class="settings-row-desc">Gemini 后台生成完毕时通过原生 App 图标推送系统横幅提醒。</div>
+            </div>
+            <div class="settings-row-actions">
+              <label class="hig-switch" aria-label="回复完成时弹出桌面通知">
+                <input id="chkReplyNotifyEnabled" type="checkbox" checked />
+                <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+              </label>
+            </div>
           </div>
-          <div class="settings-row-actions">
-            <button id="btnRebuildFts" class="btn" type="button">重建搜索索引</button>
-            <button id="btnOpenDataDir" class="btn" type="button">打开数据目录</button>
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <div class="settings-row-label">Gemini.app 已在前台时免打扰</div>
+              <div class="settings-row-desc">当前正在查看 Gemini.app 窗口时静默跳过横幅提醒。</div>
+            </div>
+            <div class="settings-row-actions">
+              <label class="hig-switch" id="wrapReplyNotifySkipFront" aria-label="Gemini.app 已在前台时免打扰">
+                <input id="chkReplyNotifySkipFront" type="checkbox" checked />
+                <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+              </label>
+            </div>
+          </div>
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <div class="settings-row-label">长会话切换提醒（省 Token 防膨胀）</div>
+              <div class="settings-row-desc">单会话达到设定轮数时轻提示，支持一键压缩交接并新开会话；修改轮数后按 <kbd class="settings-kbd">Enter</kbd> 保存。</div>
+            </div>
+            <div class="settings-row-actions" style="gap:8px;flex-wrap:wrap;justify-content:flex-end;">
+              <label class="settings-inline-num" title="触发提醒的对话轮数（默认 20，修改后按 Enter 保存）">
+                <span>轮数</span>
+                <input id="inpLongSessionTurns" class="quota-alert-pct-input" type="number" min="5" max="200" step="1" value="20" aria-label="长会话提醒轮数阈值" />
+                <span>轮</span>
+                <kbd class="settings-kbd settings-inline-kbd" aria-hidden="true">↵</kbd>
+              </label>
+              <label class="hig-switch" aria-label="长会话切换提醒">
+                <input id="chkLongSessionRemindEnabled" type="checkbox" checked />
+                <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+              </label>
+            </div>
+          </div>
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <div class="settings-row-label">通知通路检测</div>
+              <div class="settings-row-desc">默认走原生 App 图标通知，低额度告警请在左侧「用量告警」配置。</div>
+            </div>
+            <div class="settings-row-actions">
+              <button id="btnTestReplyNotify" class="btn xs" type="button">测试通知</button>
+            </div>
           </div>
         </div>
-      </div>
+      </section>
+
+      <!-- TAB 3: QUOTA ALERTS -->
+      <section class="settings-pane" data-settings-pane="alerts" role="tabpanel">
+        <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;padding-right:4px;">
+          <span>用量告警</span>
+          <span id="quotaAlertSettingsStatus" class="tag-quiet">读取中…</span>
+        </div>
+        <div class="settings-group">
+          <div id="quotaAlertsSettingsRoot" style="padding:10px 12px;">
+            <div class="card-meta">正在读取用量告警配置…</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: FEATURES & AUTOMATION -->
+      <section class="settings-pane" data-settings-pane="features" role="tabpanel">
+        <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;padding-right:4px;">
+          <span>可选功能</span>
+          <span id="mcpFeatureStateBadge" class="tag-quiet">已关闭</span>
+        </div>
+        <div class="settings-group">
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <div class="settings-row-label">任务队列</div>
+              <div class="settings-row-desc">在「队列」标签给 Gemini.app 排队派发多条任务；不用可关，关后隐藏该标签。</div>
+            </div>
+            <div class="settings-row-actions">
+              <label class="hig-switch" aria-label="任务队列">
+                <input id="chkQueueEnabled" type="checkbox" checked />
+                <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+              </label>
+            </div>
+          </div>
+          <div class="settings-row has-visible-sub" id="rowNewsEnabled">
+            <div class="settings-row-info">
+              <div class="settings-row-label">资讯热点</div>
+              <div class="settings-row-desc">在「热点」标签看今日 AI 精华与大厂动态；不用可关，关后隐藏该标签、不再抓取。</div>
+            </div>
+            <div class="settings-row-actions">
+              <label class="hig-switch" aria-label="资讯热点">
+                <input id="chkNewsEnabled" type="checkbox" checked />
+                <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+              </label>
+            </div>
+          </div>
+          <div class="settings-row settings-sub-row" id="rowNewsExtraSources">
+            <div class="settings-row-info">
+              <div class="settings-row-label">GitHub 与开发者论坛</div>
+              <div class="settings-row-desc">默认关闭以减少噪音；开启后在「热点」中显示 GitHub 仓库与开发者论坛标签。</div>
+            </div>
+            <div class="settings-row-actions">
+              <label class="hig-switch" aria-label="GitHub 与开发者论坛">
+                <input id="chkNewsExtraSources" type="checkbox" />
+                <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+              </label>
+            </div>
+          </div>
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <div class="settings-row-label">远程服务器</div>
+              <div class="settings-row-desc">在「更多 → 服务器」监控远程 SSH 服务器状态；不用可关，关后隐藏该标签。</div>
+            </div>
+            <div class="settings-row-actions">
+              <label class="hig-switch" aria-label="远程服务器">
+                <input id="chkHostsEnabled" type="checkbox" checked />
+                <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+              </label>
+            </div>
+          </div>
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <div class="settings-row-label">启用 Mac MCP Server</div>
+              <div class="settings-row-desc">让 AI 工具（Gemini、Muse 等）能操作这台 Mac：读写文件、跑命令。开启后显示「MCP」标签页。</div>
+            </div>
+            <div class="settings-row-actions">
+              <button id="btnOpenMcpGuide" class="btn xs" type="button" title="把这台 Mac 接入 AI 工具的步骤，可一键复制提示词发给 AI 照着配">接入说明</button>
+              <label class="hig-switch" aria-label="启用 Mac MCP Server 扩展">
+                <input id="chkMcpFeatureEnabled" type="checkbox" />
+                <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-group-title">队列自动化</div>
+        <div class="settings-group">
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <div class="settings-row-label">答完自动跑测试校验</div>
+              <div class="settings-row-desc">识别到编码任务且有代码改动时，回复结束后自动运行项目校验命令，失败时自动排队修复。</div>
+            </div>
+            <div class="settings-row-actions">
+              <label class="hig-switch" aria-label="答完自动跑测试校验">
+                <input id="chkAutoVerifyGate" type="checkbox" checked />
+                <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+              </label>
+            </div>
+          </div>
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <div class="settings-row-label">自动写交接进度</div>
+              <div class="settings-row-desc">任务完成且有代码改动时，自动把进度追加进交接文件，下次新会话接着做。</div>
+            </div>
+            <div class="settings-row-actions">
+              <label class="hig-switch" aria-label="自动写交接进度">
+                <input id="chkAutoWriteHandoff" type="checkbox" checked />
+                <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+              </label>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: BACKUP & DATA -->
+      <section class="settings-pane" data-settings-pane="backup" role="tabpanel">
+        <div class="settings-group-title">跨设备快照与备份（GitHub / Gitee）</div>
+        <div class="settings-group">
+          <div class="settings-row" style="flex-direction:column; align-items:stretch; gap:8px;">
+            <div class="settings-row-info">
+              <div class="settings-row-label">Git 仓库地址（GitHub / Gitee）</div>
+              <div class="settings-row-desc">填写私有或公开 GitHub / Gitee 仓库地址（HTTPS / SSH），通过本机 git 自动推送或拉取 cooperation-snapshot.json。</div>
+            </div>
+            <input id="syncPathInput" type="text" placeholder="https://github.com/owner/repo.git 或 https://gitee.com/owner/repo.git" />
+            <div class="settings-row-actions">
+              <button id="btnSyncPush" class="btn primary" type="button">推送到 Git 仓库 (Push)</button>
+              <button id="btnSyncPull" class="btn" type="button">从 Git 仓库拉取 (Pull)</button>
+            </div>
+          </div>
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <div class="settings-row-label">JSON 全量备份</div>
+              <div class="settings-row-desc">导出或导入提示词、文件夹与会话元数据（兼容 Voyager 格式）。</div>
+            </div>
+            <div class="settings-row-actions">
+              <button id="btnExportJson" class="btn" type="button">导出 JSON</button>
+              <label class="btn" style="display:inline-flex; align-items:center; gap:5px;">
+                导入 JSON
+                <input id="importJsonFile" type="file" accept=".json,application/json" style="display:none;" />
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-group-title">本地目录、索引与历史导入</div>
+        <div class="settings-group">
+          <div class="settings-row" style="flex-direction:column; align-items:stretch; gap:8px;">
+            <div class="settings-row-info">
+              <div class="settings-row-label">Markdown 默认导出目录</div>
+              <div class="settings-row-desc">留空默认 ~/Documents/GeminiExports，可直接指向 Obsidian Vault。</div>
+            </div>
+            <div style="display:flex; gap:6px;">
+              <input id="exportDirInput" type="text" class="grow" placeholder="~/Documents/ObsidianVault/Gemini" />
+              <button id="btnSaveExportDir" class="btn primary" type="button">保存</button>
+            </div>
+          </div>
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <div class="settings-row-label">Google Takeout 官方历史导入</div>
+              <div class="settings-row-desc">导入后就能全文搜索这些历史对话。</div>
+            </div>
+            <div class="settings-row-actions">
+              <label class="btn" style="display:inline-flex; align-items:center; gap:5px;">
+                选择文件导入
+                <input id="importTakeoutFile" type="file" accept=".json,.html,.htm" style="display:none;" />
+              </label>
+            </div>
+          </div>
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <div class="settings-row-label">维护与本地数据</div>
+              <div class="settings-row-desc">搜不到旧会话时可重建搜索索引，或在 Finder 中打开本地数据文件夹。</div>
+            </div>
+            <div class="settings-row-actions">
+              <button id="btnRebuildFts" class="btn" type="button">重建搜索索引</button>
+              <button id="btnOpenDataDir" class="btn" type="button">打开数据目录</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 6: ABOUT & UPDATES -->
+      <section class="settings-pane" data-settings-pane="about" role="tabpanel">
+        <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;padding-right:4px;">
+          <span>应用更新与引导</span>
+          <span id="appVersionBadge" class="tag-quiet"${(() => {
+            const rt = getHotUpdateRuntimeInfo();
+            const ver = rt.current_version || getCurrentAppVersion();
+            const tip = rt.hot_active && rt.shell_version && rt.shell_version !== ver
+              ? ` title="当前版本 v${ver}（底层壳 v${rt.shell_version}）"`
+              : "";
+            return `${tip}>当前 v${ver}`;
+          })()}</span>
+        </div>
+        <div class="settings-group">
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <div class="settings-row-label" style="display:inline-flex;align-items:center;gap:6px;">
+                <span>应用更新</span>
+                <span id="settingsUpdateDot" class="update-blue-dot" style="display:none;" title="有新版本可更新" aria-label="有新版本可更新"></span>
+              </div>
+              <div class="settings-row-desc">热更新默认自动静默完成；发现新版安装包时自动亮灯提醒，点击即可原地更新。</div>
+            </div>
+            <div class="settings-row-actions">
+              <button id="btnCheckAppUpdates" class="btn xs" type="button">检查更新</button>
+            </div>
+          </div>
+          <div id="appUpdateStatusBanner" class="update-status-banner" style="display:none;">
+            <div class="update-status-head">
+              <span id="appUpdateStatusText">尚未检查更新</span>
+            </div>
+            <p id="appUpdateStatusNotes" class="update-status-notes" style="display:none;"></p>
+          </div>
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <div class="settings-row-label">首次启动引导弹窗预览</div>
+              <div class="settings-row-desc">查看或重新核对「概览」「辅助功能」「额度通道」「通知与合规」「接入 AI 工具」五步。</div>
+            </div>
+            <div class="settings-row-actions">
+              <button id="btnReopenOnboarding" class="btn xs" type="button">预览引导弹窗</button>
+              <button id="btnFeedbackReport" class="btn xs" type="button">反馈/报告问题</button>
+            </div>
+          </div>
+        </div>
+      </section>
     </div>
-  </details>
   </div>
 </dialog>
 
@@ -1471,6 +1479,76 @@ flowchart LR
   </div>
 </dialog>
 
+<!-- EXTERNAL MCP ADD MODAL (Streamable HTTP / SSE / stdio) -->
+<dialog id="mcpHubAddDialog" class="update-result-dialog" style="width:min(480px,92vw);" aria-labelledby="mcpHubAddTitle">
+  <form id="mcpHubAddForm" method="dialog">
+    <div class="update-result-head">
+      <h3 id="mcpHubAddTitle" class="update-result-title">添加外部 MCP 服务</h3>
+      <button type="button" id="btnCloseMcpHubAdd" class="btn xs" aria-label="关闭弹窗">✕</button>
+    </div>
+    <div class="update-result-body" style="display:flex;flex-direction:column;gap:10px;">
+      <div class="style-seg" role="group" aria-label="传输方式" style="align-self:flex-start;">
+        <button type="button" class="style-seg-btn active" data-hub-transport="streamable_http">Streamable HTTP</button>
+        <button type="button" class="style-seg-btn" data-hub-transport="sse">SSE</button>
+        <button type="button" class="style-seg-btn" data-hub-transport="stdio">stdio</button>
+      </div>
+      <label class="host-field">
+        <span class="host-field-label">服务名称（可选，如 context7）</span>
+        <input id="inpMcpHubName" type="text" placeholder="留空则按链接或命令自动命名" />
+      </label>
+      <div id="mcpHubHttpFields" style="display:flex;flex-direction:column;gap:10px;">
+        <label class="host-field">
+          <span class="host-field-label">服务地址 URL</span>
+          <input id="inpMcpHubUrl" type="text" placeholder="https://mcp.example.com/mcp" />
+        </label>
+        <label class="host-field">
+          <span class="host-field-label">Authorization 鉴权头（可选）</span>
+          <input id="inpMcpHubAuth" type="text" placeholder="Bearer xxx 或 \${API_TOKEN}" />
+        </label>
+      </div>
+      <div id="mcpHubStdioFields" style="display:none;flex-direction:column;gap:10px;">
+        <label class="host-field">
+          <span class="host-field-label">启动命令（Command）</span>
+          <input id="inpMcpHubCmd" type="text" placeholder="例如：npx 或 uvx" />
+        </label>
+        <label class="host-field">
+          <span class="host-field-label">命令参数（Args，空格分隔）</span>
+          <input id="inpMcpHubArgs" type="text" placeholder="例如：-y @modelcontextprotocol/server-filesystem ~" />
+        </label>
+      </div>
+      <div class="card-meta">添加后写入 <code>~/.gemini-cooperation/mcp-hub.json</code>，热生效免重连；在 Gemini 中直接描述需求或点名服务名即可按需调用。</div>
+    </div>
+    <div class="update-result-foot">
+      <div style="flex:1;"></div>
+      <button type="button" id="btnCancelMcpHubAdd" class="btn xs">取消</button>
+      <button type="submit" id="btnMcpHubSaveHttp" class="btn xs primary">添加</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- WEB EXTENSION INSTALL GUIDE MODAL -->
+<dialog id="webExtGuideDialog" class="update-result-dialog" style="width:min(480px,92vw);" aria-labelledby="webExtGuideTitle">
+  <div class="update-result-head">
+    <h3 id="webExtGuideTitle" class="update-result-title">安装 Gemini Web 浏览器扩展</h3>
+    <button type="button" id="btnCloseWebExtGuide" class="btn xs" aria-label="关闭弹窗">✕</button>
+  </div>
+  <div class="update-result-body" style="display:flex;flex-direction:column;gap:10px;font-size:13px;line-height:1.6;">
+    <div>安装后可将网页版 Gemini 直连到本机协作面板，反向调研速度更快（不装也会自动走 Gemini.app 队列）。</div>
+    <ol style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;">
+      <li>在 Chrome / Edge / Arc 地址栏打开 <code>chrome://extensions</code></li>
+      <li>打开右上角的「开发者模式」开关</li>
+      <li>点击左上角「加载已解压的扩展程序」，选择本项目的 <code>extensions/gemini-web-bridge</code> 目录</li>
+      <li>打开 <code>gemini.google.com</code> 刷新一次页面，回到这里状态会自动变为「在线」</li>
+    </ol>
+  </div>
+  <div class="update-result-foot">
+    <button type="button" id="btnOpenWebExtDir" class="btn xs">在 Finder 打开插件目录</button>
+    <button type="button" id="btnCopyChromeExtUrl" class="btn xs">复制 chrome://extensions</button>
+    <div style="flex:1;"></div>
+    <button type="button" id="btnDoneWebExtGuide" class="btn xs primary">知道了</button>
+  </div>
+</dialog>
+
 <!-- REMOTE SSH HOST ADD/EDIT MODAL -->
 <dialog id="hostModalDialog" class="update-result-dialog host-modal-dialog" aria-labelledby="hostModalTitle">
   <form id="hostModalForm" method="dialog">
@@ -1491,8 +1569,8 @@ flowchart LR
       </div>
       <div class="host-field-row">
         <label class="host-field" style="flex:1;">
-          <span class="host-field-label">服务器地址</span>
-          <input id="hostAddrInput" type="text" required placeholder="us-lax01.altare.global" />
+          <span class="host-field-label">服务器地址（可直接粘贴 ssh 命令）</span>
+          <input id="hostAddrInput" type="text" required placeholder="us-lax01.altare.global 或粘贴 ssh root@host -p 22" />
         </label>
         <label class="host-field" style="width:96px;">
           <span class="host-field-label">端口</span>
@@ -1500,7 +1578,7 @@ flowchart LR
         </label>
       </div>
       <label class="host-field">
-        <span class="host-field-label">SSH 私钥（直接粘贴，留空走 ssh-agent）</span>
+        <span class="host-field-label">SSH 私钥（可选，留空直接用本机 ssh / ssh-agent）</span>
         <textarea id="hostKeyInput" rows="5" spellcheck="false" autocomplete="off" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----&#10;...&#10;-----END OPENSSH PRIVATE KEY-----"></textarea>
       </label>
       <div id="hostTestResult" class="host-test-result" style="display:none;"></div>

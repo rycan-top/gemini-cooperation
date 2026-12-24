@@ -328,6 +328,13 @@ export function listIntelFeed({
     }
   }
 
+  const CN_LEGACY_MATCHERS = {
+    glm: ["%GLM%", "%智谱%", "%zai-org%"],
+    minimax: ["%MiniMax%"],
+    kimi: ["%Kimi%", "%moonshot%", "%月之暗面%"],
+    seed: ["%Seed%", "%豆包%", "%ByteDance%"],
+  };
+
   const sub = String(subGroup || "").trim();
   if (sub && sub !== "all") {
     const subParts = sub
@@ -335,8 +342,16 @@ export function listIntelFeed({
       .map((s) => s.trim())
       .filter(Boolean);
     if (subParts.length === 1) {
-      clauses.push("sub_group = ?");
-      params.push(subParts[0]);
+      const legacyPats = CN_LEGACY_MATCHERS[subParts[0]];
+      if (legacyPats) {
+        const orClauses = legacyPats.map(() => "(source_label LIKE ? OR url LIKE ? OR title LIKE ?)").join(" OR ");
+        clauses.push(`(sub_group = ? OR (sub_group = 'cn_models' AND (${orClauses})))`);
+        params.push(subParts[0]);
+        for (const p of legacyPats) params.push(p, p, p);
+      } else {
+        clauses.push("sub_group = ?");
+        params.push(subParts[0]);
+      }
     } else if (subParts.length > 1) {
       clauses.push(`sub_group IN (${subParts.map(() => "?").join(", ")})`);
       params.push(...subParts);

@@ -343,13 +343,47 @@
     try { dlg.showModal(); } catch { dlg.setAttribute("open", "open"); }
   }
 
+  function parseSshCommandInput(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return null;
+    if (!/^ssh\s+/i.test(s) && !s.includes("@") && !/\s-p\s+\d+/.test(s)) return null;
+    const tokens = s.replace(/^ssh\s+/i, "").split(/\s+/).filter(Boolean);
+    let user = "", host = "", port = "";
+    for (let i = 0; i < tokens.length; i += 1) {
+      const tk = tokens[i];
+      if ((tk === "-p" || tk === "-P") && tokens[i + 1]) {
+        port = tokens[++i];
+      } else if (/^-p(\d+)$/.test(tk)) {
+        port = tk.slice(2);
+      } else if (tk === "-l" && tokens[i + 1]) {
+        user = tokens[++i];
+      } else if (/^-[iIoFJbBcDEeLmOQRSWw]$/.test(tk) && tokens[i + 1]) {
+        i += 1; // skip value of other ssh flags
+      } else if (tk.startsWith("-")) {
+        continue;
+      } else if (!host) {
+        if (tk.includes("@")) {
+          const idx = tk.lastIndexOf("@");
+          if (!user) user = tk.slice(0, idx);
+          host = tk.slice(idx + 1);
+        } else {
+          host = tk;
+        }
+      }
+    }
+    if (!host) return null;
+    return { user, host, port: port && /^\d+$/.test(port) ? Number(port) : null };
+  }
+
   function readModalForm() {
+    const rawAddr = document.getElementById("hostAddrInput")?.value?.trim() || "";
+    const parsed = parseSshCommandInput(rawAddr);
     return {
       ...(editingHostId ? { id: editingHostId } : {}),
       name: document.getElementById("hostNameInput")?.value?.trim() || "",
-      host: document.getElementById("hostAddrInput")?.value?.trim() || "",
-      port: Number(document.getElementById("hostPortInput")?.value || 22),
-      user: document.getElementById("hostUserInput")?.value?.trim() || "root",
+      host: parsed?.host || rawAddr,
+      port: parsed?.port || Number(document.getElementById("hostPortInput")?.value || 22),
+      user: parsed?.user || document.getElementById("hostUserInput")?.value?.trim() || "root",
       privateKey: document.getElementById("hostKeyInput")?.value?.trim() || "",
       keyPath: "",
     };
@@ -360,6 +394,14 @@
     if (!dlg) return;
     document.getElementById("btnCloseHostModal")?.addEventListener("click", () => dlg.close());
     document.getElementById("btnCancelHostModal")?.addEventListener("click", () => dlg.close());
+    const addrInput = document.getElementById("hostAddrInput");
+    addrInput?.addEventListener("input", () => {
+      const parsed = parseSshCommandInput(addrInput.value);
+      if (!parsed) return;
+      addrInput.value = parsed.host;
+      if (parsed.user) document.getElementById("hostUserInput").value = parsed.user;
+      if (parsed.port) document.getElementById("hostPortInput").value = parsed.port;
+    });
 
     document.getElementById("btnTestHostConn")?.addEventListener("click", async () => {
       const btn = document.getElementById("btnTestHostConn");

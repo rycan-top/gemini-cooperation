@@ -67,6 +67,10 @@ const URLS = {
   claudeChangelogRss: `${RSS_MIRROR_BASE}/feed_claude_changelog.xml`,
   claudeCodeReleases: `${GH_REPOS_BASE}/anthropics/claude-code/releases?per_page=5`,
   deepseekUpdatesHtml: `${httpsHost("api-docs", "deepseek", "com")}/zh-cn/updates/`,
+  kimiBlogHtml: `${httpsHost("www", "kimi", "com")}/blog`,
+  zhipuReleasesHtml: `${httpsHost("docs", "z", "ai")}/release-notes/new-released`,
+  minimaxReleasesHtml: `${httpsHost("platform", "minimax", "io")}/docs/release-notes/models`,
+  seedBlogHtml: `${httpsHost("seed", "bytedance", "com")}/en/blog_list/foundation`,
   qwenBlogRss: `${httpsHost("qwenlm", "github", "io")}/blog/index.xml`,
   xaiNewsRss: `${RSS_MIRROR_BASE}/feed_xainews.xml`,
   metaAiBlogRss: `${RSS_MIRROR_BASE}/feed_meta_ai.xml`,
@@ -94,10 +98,10 @@ const HF_OFFICIAL_ORGS = [
   { key: "hf_org_google", author: "google", subGroup: "google_blog", sourceName: "Google / Gemma · HF 首发", label: "Google HF 权重库" },
   { key: "hf_org_deepseek", author: "deepseek-ai", subGroup: "deepseek", sourceName: "DeepSeek · HF 模型首发", label: "DeepSeek HF 权重库" },
   { key: "hf_org_qwen", author: "Qwen", subGroup: "qwen", sourceName: "Qwen 通义 · HF 模型首发", label: "Qwen HF 权重库" },
-  { key: "hf_org_moonshot", author: "moonshotai", subGroup: "cn_models", sourceName: "Kimi (月之暗面) · HF 首发", label: "Kimi HF 权重库" },
-  { key: "hf_org_zai", author: "zai-org", subGroup: "cn_models", sourceName: "智谱 GLM · HF 模型首发", label: "智谱 GLM HF 权重库" },
-  { key: "hf_org_minimax", author: "MiniMaxAI", subGroup: "cn_models", sourceName: "MiniMax · HF 模型首发", label: "MiniMax HF 权重库" },
-  { key: "hf_org_bytedance", author: "ByteDance-Seed", subGroup: "cn_models", sourceName: "豆包 Seed · HF 模型首发", label: "豆包 Seed HF 权重库" },
+  { key: "hf_org_moonshot", author: "moonshotai", subGroup: "kimi", sourceName: "Kimi (月之暗面) · HF 首发", label: "Kimi HF 权重库" },
+  { key: "hf_org_zai", author: "zai-org", subGroup: "glm", sourceName: "智谱 GLM · HF 模型首发", label: "智谱 GLM HF 权重库" },
+  { key: "hf_org_minimax", author: "MiniMaxAI", subGroup: "minimax", sourceName: "MiniMax · HF 模型首发", label: "MiniMax HF 权重库" },
+  { key: "hf_org_bytedance", author: "ByteDance-Seed", subGroup: "seed", sourceName: "豆包 Seed · HF 模型首发", label: "豆包 Seed HF 权重库" },
   { key: "hf_org_tencent", author: "tencent", subGroup: "cn_models", sourceName: "腾讯混元 · HF 模型首发", label: "腾讯 HF 权重库" },
   { key: "hf_org_baidu", author: "baidu", subGroup: "cn_models", sourceName: "百度文心 · HF 模型首发", label: "百度 HF 权重库" },
   { key: "hf_org_meituan", author: "meituan-longcat", subGroup: "cn_models", sourceName: "美团 LongCat · HF 首发", label: "美团 LongCat HF 库" },
@@ -461,6 +465,133 @@ export function parseGeminiApiChangelogMd(md, { maxItems = 18 } = {}) {
 }
 
 /**
+ * Parse Kimi official research blog HTML (www.kimi.com/blog).
+ */
+export function parseKimiBlogHtml(html, { maxItems = 10 } = {}) {
+  const src = String(html || "");
+  const items = [];
+  const seen = new Set();
+  const baseUrl = `${httpsHost("www", "kimi", "com")}`;
+  // Collect title -> href mapping from blog links
+  const hrefByTitle = new Map();
+  const linkRe = /<a\b[^>]*href="(\/(?:zh-cn|en)?\/?blog\/[a-zA-Z0-9_-]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+  let lm;
+  while ((lm = linkRe.exec(src)) !== null) {
+    const href = lm[1].startsWith("http") ? lm[1] : `${baseUrl}${lm[1]}`;
+    const txt = stripHtml(lm[2]).replace(/\s+/g, " ").trim();
+    if (txt && !hrefByTitle.has(txt.toLowerCase())) {
+      hrefByTitle.set(txt.toLowerCase(), href);
+    }
+  }
+  const cardRe = /<h2[^>]*card-title[^>]*>([\s\S]*?)<\/h2>[\s\S]{0,240}?<p[^>]*card-date[^>]*>([\s\S]*?)<\/p>/gi;
+  let cm;
+  while ((cm = cardRe.exec(src)) !== null) {
+    const title = stripHtml(cm[1]).replace(/\s+/g, " ").trim();
+    const dateStr = stripHtml(cm[2]).replace(/\s+/g, " ").trim();
+    if (!title || seen.has(title.toLowerCase())) continue;
+    seen.add(title.toLowerCase());
+    const url = hrefByTitle.get(title.toLowerCase()) || `${baseUrl}/blog`;
+    items.push({
+      source: "Kimi 官方博客",
+      date: dateStr,
+      published_at: parsePublishedIso(dateStr),
+      title,
+      summary: "",
+      url,
+    });
+    if (items.length >= maxItems) break;
+  }
+  return items;
+}
+
+/**
+ * Parse Zhipu Z.AI official release notes HTML (docs.z.ai/release-notes/new-released).
+ */
+export function parseZhipuReleasesHtml(html, { maxItems = 10 } = {}) {
+  const src = String(html || "");
+  const items = [];
+  const baseUrl = `${httpsHost("docs", "z", "ai")}/release-notes/new-released`;
+  const labels = [...src.matchAll(/data-component-part="update-label"[^>]*>([\s\S]*?)<\//gi)].map((m) => stripHtml(m[1]).trim());
+  const descs = [...src.matchAll(/data-component-part="update-description"[^>]*>([\s\S]*?)<\/div>/gi)].map((m) => stripHtml(m[1]).replace(/\s+/g, " ").trim());
+  const count = Math.min(labels.length, descs.length);
+  for (let i = 0; i < count && items.length < maxItems; i++) {
+    const dateStr = labels[i];
+    const title = descs[i];
+    if (!title) continue;
+    items.push({
+      source: "智谱 GLM 官方更新",
+      date: dateStr,
+      published_at: parsePublishedIso(dateStr),
+      title: /^GLM/i.test(title) ? `${title} 发布` : title,
+      summary: "",
+      url: `${baseUrl}#${encodeURIComponent(title.toLowerCase().replace(/\s+/g, "-"))}`,
+    });
+  }
+  return items;
+}
+
+/**
+ * Parse MiniMax official model release notes HTML (platform.minimax.io/docs/release-notes/models).
+ */
+export function parseMiniMaxReleasesHtml(html, { maxItems = 10 } = {}) {
+  const src = String(html || "");
+  const items = [];
+  const seen = new Set();
+  const baseUrl = `${httpsHost("platform", "minimax", "io")}/docs/release-notes/models`;
+  const hRe = /<h([23])\b[^>]*?(?:id="([^"]+)")?[^>]*>([\s\S]*?)<\/h\1>([\s\S]{0,600})/gi;
+  let m;
+  while ((m = hRe.exec(src)) !== null) {
+    const anchor = (m[2] || "").trim();
+    const title = stripHtml(m[3]).replace(/\s+/g, " ").trim();
+    if (!title || /^(Documentation Index|On this page|Overview|Models)$/i.test(title)) continue;
+    if (seen.has(title.toLowerCase())) continue;
+    seen.add(title.toLowerCase());
+    const afterText = stripHtml(m[4]).replace(/\s+/g, " ").trim();
+    const dateMatch = afterText.match(/(20\d{2}[-/.]\d{1,2}[-/.]\d{1,2}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2},?\s+20\d{2})/i);
+    const dateStr = dateMatch ? dateMatch[1] : "";
+    items.push({
+      source: "MiniMax 官方发布",
+      date: dateStr,
+      published_at: dateStr ? parsePublishedIso(dateStr) : undefined,
+      title,
+      summary: truncate(afterText, 200),
+      url: anchor ? `${baseUrl}#${anchor}` : baseUrl,
+    });
+    if (items.length >= maxItems) break;
+  }
+  return items;
+}
+
+/**
+ * Parse ByteDance Seed official blog list HTML (seed.bytedance.com/en/blog_list/foundation).
+ */
+export function parseSeedBlogHtml(html, { maxItems = 10 } = {}) {
+  const src = String(html || "");
+  const items = [];
+  const seen = new Set();
+  const baseUrl = `${httpsHost("seed", "bytedance", "com")}/en/blog_list/foundation`;
+  const rowRe = /((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2},\s+20\d{2})<\/span>[\s\S]{0,360}?<div[^>]*flex min-w-0 flex-col[^>]*><span[^>]*>([\s\S]*?)<\/span>(?:<span[^>]*>([\s\S]*?)<\/span>)?/gi;
+  let m;
+  while ((m = rowRe.exec(src)) !== null) {
+    const dateStr = stripHtml(m[1]).trim();
+    const title = stripHtml(m[2]).replace(/\s+/g, " ").trim();
+    const summary = truncate(stripHtml(m[3] || "").replace(/\s+/g, " ").trim(), 220);
+    if (!title || seen.has(title.toLowerCase())) continue;
+    seen.add(title.toLowerCase());
+    items.push({
+      source: "豆包 Seed 官方博客",
+      date: dateStr,
+      published_at: parsePublishedIso(dateStr),
+      title,
+      summary,
+      url: baseUrl,
+    });
+    if (items.length >= maxItems) break;
+  }
+  return items;
+}
+
+/**
  * Parse https://gemini.google/us/release-notes/?hl=en HTML into Gemini App release cards.
  */
 export function parseGeminiAppReleaseNotesHtml(html, { maxItems = 14 } = {}) {
@@ -516,6 +647,8 @@ export function parseGeminiAppReleaseNotesHtml(html, { maxItems = 14 } = {}) {
 
   return items.slice(0, maxItems);
 }
+
+
 
 /**
  * Parse standard RSS 2.0 / Atom XML feeds (Google AI Blog, DeepMind, OpenAI, HF Blog, Lobsters, Simon Willison).
@@ -623,6 +756,8 @@ export function parseDeepSeekUpdatesHtml(html, { maxItems = 10 } = {}) {
 
   return items.slice(0, maxItems);
 }
+
+
 
 /**
  * Parse GitHub Releases API JSON array (e.g. openai/codex, anthropics/claude-code).
@@ -905,6 +1040,10 @@ async function fetchReleasesSection({ fetchFn }) {
     openaiRes,
     hfBlogRes,
     deepseekRes,
+    kimiBlogRes,
+    zhipuRelRes,
+    minimaxRelRes,
+    seedBlogRes,
     codexRelRes,
     claudeCodeRelRes,
     ...restRes
@@ -917,6 +1056,10 @@ async function fetchReleasesSection({ fetchFn }) {
     fetchText(URLS.openaiNewsRss, { fetchFn, retries: 0 }),
     fetchText(URLS.hfBlogRss, { fetchFn, retries: 0 }),
     fetchText(URLS.deepseekUpdatesHtml, { fetchFn, headers: { "User-Agent": BROWSER_UA }, retries: 0 }),
+    fetchText(URLS.kimiBlogHtml, { fetchFn, headers: { "User-Agent": BROWSER_UA }, retries: 0 }),
+    fetchText(URLS.zhipuReleasesHtml, { fetchFn, headers: { "User-Agent": BROWSER_UA }, retries: 0 }),
+    fetchText(URLS.minimaxReleasesHtml, { fetchFn, headers: { "User-Agent": BROWSER_UA }, retries: 0 }),
+    fetchText(URLS.seedBlogHtml, { fetchFn, headers: { "User-Agent": BROWSER_UA }, retries: 0 }),
     fetchJson(URLS.openaiCodexReleases, { fetchFn, headers: ghHeaders, retries: 0 }),
     fetchJson(URLS.claudeCodeReleases, { fetchFn, headers: ghHeaders, retries: 0 }),
     ...rssOfficialSpecs.map((spec) => fetchText(spec.url, { fetchFn, retries: 0 })),
@@ -998,6 +1141,38 @@ async function fetchReleasesSection({ fetchFn }) {
     status.deepseek_updates = { ok: true, count: dsItems.length, tab: "official", label: "DeepSeek 官方更新" };
   } else {
     status.deepseek_updates = { ok: false, tab: "official", label: "DeepSeek 官方更新", error: deepseekRes.reason?.message || "Failed to fetch DeepSeek updates" };
+  }
+
+  if (kimiBlogRes.status === "fulfilled") {
+    const kItems = parseKimiBlogHtml(kimiBlogRes.value, { maxItems: 10 });
+    for (const it of kItems) officialFeeds.push({ ...it, sub_group: "kimi" });
+    status.kimi_official_blog = { ok: true, count: kItems.length, tab: "official", label: "Kimi 官方博客" };
+  } else {
+    status.kimi_official_blog = { ok: false, tab: "official", label: "Kimi 官方博客", error: kimiBlogRes.reason?.message || "Failed to fetch Kimi blog" };
+  }
+
+  if (zhipuRelRes.status === "fulfilled") {
+    const zItems = parseZhipuReleasesHtml(zhipuRelRes.value, { maxItems: 10 });
+    for (const it of zItems) officialFeeds.push({ ...it, sub_group: "glm" });
+    status.zhipu_official_releases = { ok: true, count: zItems.length, tab: "official", label: "智谱 GLM 官方更新" };
+  } else {
+    status.zhipu_official_releases = { ok: false, tab: "official", label: "智谱 GLM 官方更新", error: zhipuRelRes.reason?.message || "Failed to fetch Zhipu releases" };
+  }
+
+  if (minimaxRelRes.status === "fulfilled") {
+    const mItems = parseMiniMaxReleasesHtml(minimaxRelRes.value, { maxItems: 10 });
+    for (const it of mItems) officialFeeds.push({ ...it, sub_group: "minimax" });
+    status.minimax_official_releases = { ok: true, count: mItems.length, tab: "official", label: "MiniMax 官方发布" };
+  } else {
+    status.minimax_official_releases = { ok: false, tab: "official", label: "MiniMax 官方发布", error: minimaxRelRes.reason?.message || "Failed to fetch MiniMax releases" };
+  }
+
+  if (seedBlogRes.status === "fulfilled") {
+    const sItems = parseSeedBlogHtml(seedBlogRes.value, { maxItems: 10 });
+    for (const it of sItems) officialFeeds.push({ ...it, sub_group: "seed" });
+    status.seed_official_blog = { ok: true, count: sItems.length, tab: "official", label: "豆包 Seed 官方博客" };
+  } else {
+    status.seed_official_blog = { ok: false, tab: "official", label: "豆包 Seed 官方博客", error: seedBlogRes.reason?.message || "Failed to fetch Seed blog" };
   }
 
   if (codexRelRes.status === "fulfilled") {
@@ -1458,8 +1633,8 @@ export function syncNewsPayloadToDb(payload) {
     const officialFeeds = Array.isArray(rel.official_feeds) ? rel.official_feeds : [];
     officialFeeds.forEach((it, idx) => {
       const publishedAt = parsePublishedIso(it.published_at || it.date, new Date(nowMs - idx * 1000).toISOString());
-      const canonical = it.sub_group === "deepseek"
-        ? `urn:official:deepseek:${toLocalDayKey(publishedAt)}:${String(it.title || "").toLowerCase().slice(0, 64)}`
+      const canonical = (it.sub_group === "deepseek" || it.sub_group === "glm" || it.sub_group === "minimax" || it.sub_group === "seed")
+        ? `urn:official:${it.sub_group}:${toLocalDayKey(publishedAt)}:${String(it.title || "").toLowerCase().slice(0, 64)}`
         : normalizeCanonicalUrl(it.url, `off-${it.sub_group || "lab"}-${idx}`);
       if (!canonical || !it.title) return;
       batch.push({

@@ -120,6 +120,20 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     if (chk) chk.checked = newsExtraSourcesEnabled;
   }
 
+  let queueFeatureEnabled = true;
+
+  function applyQueueFeatureUi(enabled) {
+    queueFeatureEnabled = enabled !== false;
+    window.__QUEUE_ENABLED__ = queueFeatureEnabled;
+    const queueTabBtn = document.querySelector('.tab-btn[data-tab="queue"]');
+    if (queueTabBtn) queueTabBtn.style.display = queueFeatureEnabled ? "" : "none";
+    const chk = document.getElementById("chkQueueEnabled");
+    if (chk) chk.checked = queueFeatureEnabled;
+    if (!queueFeatureEnabled && document.getElementById("view-queue")?.classList.contains("active")) {
+      document.querySelector('.tab-btn[data-tab="quota"]')?.click();
+    }
+  }
+
   let hostsFeatureEnabled = true;
 
   function applyHostsFeatureUi(enabled) {
@@ -136,6 +150,27 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       }
     }
   }
+
+  // Settings left-sidebar category tab switching
+  (function bindSettingsSidebarNav() {
+    const dlg = document.getElementById("syncDialog");
+    if (!dlg) return;
+    dlg.querySelectorAll(".settings-nav-item[data-settings-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const target = btn.dataset.settingsTab;
+        dlg.querySelectorAll(".settings-nav-item[data-settings-tab]").forEach((b) => {
+          const on = b.dataset.settingsTab === target;
+          b.classList.toggle("active", on);
+          b.setAttribute("aria-selected", on ? "true" : "false");
+        });
+        dlg.querySelectorAll(".settings-pane[data-settings-pane]").forEach((pane) => {
+          pane.classList.toggle("active", pane.dataset.settingsPane === target);
+        });
+        const scroller = dlg.querySelector(".settings-pane-scroll");
+        if (scroller) scroller.scrollTop = 0;
+      });
+    });
+  })();
 
   // Low-quota alert config lives inside Settings (用量告警).
   function applyQuotaAlertSettingsUi(notifyCfg) {
@@ -231,6 +266,22 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       }
     });
   }
+
+  document.getElementById("chkQueueEnabled")?.addEventListener("change", async (e) => {
+    const on = Boolean(e.target.checked);
+    applyQueueFeatureUi(on);
+    try {
+      const res = await api("/api/cooperation/settings", {
+        method: "POST",
+        body: JSON.stringify({ queue_enabled: on }),
+      });
+      applyQueueFeatureUi(res?.settings?.queue_enabled !== false);
+      toast(on ? "✓ 已开启任务队列标签" : "✓ 已关闭任务队列，标签已隐藏");
+    } catch (err) {
+      applyQueueFeatureUi(!on);
+      toast("保存队列开关失败：" + (err?.message || err));
+    }
+  });
 
   document.getElementById("chkNewsEnabled")?.addEventListener("change", async (e) => {
     const on = Boolean(e.target.checked);
@@ -1746,6 +1797,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         api("/api/cooperation/settings"),
       ]);
       applyMcpFeatureUi(Boolean(settings.mcp_enabled));
+      applyQueueFeatureUi(settings.queue_enabled !== false);
       applyNewsFeatureUi(settings.news_enabled !== false);
       applyNewsExtraSourcesUi(Boolean(settings.news_extra_sources_enabled));
       applyHostsFeatureUi(settings.hosts_enabled !== false);
@@ -2341,8 +2393,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     // 1. Minimalist Hero Strip: Current Account + Auto-Refresh Status (zero manual sync / config buttons)
     const acctDisplay = acct.label || acct.email || "当前登录账号";
     const accountChipHtml = accountsSummary.length >= 2
-      ? '<select id="quotaAccountSelect" class="quota-account-select" aria-label="切换查看账号">' + accountOptionsHtml + '</select>'
-      : '<span class="card-meta" style="font-weight:500;color:var(--text);">' + esc(acctDisplay) + '</span>';
+      ? '<select id="quotaAccountSelect" class="quota-account-select acct-maskable" aria-label="切换查看账号">' + accountOptionsHtml + '</select>'
+      : '<span class="card-meta acct-maskable" style="font-weight:500;color:var(--text);">' + esc(acctDisplay) + '</span>';
 
     const tierChipHtml = acct.tier_detected
       ? '<span class="quota-tier-badge" title="根据当前登录账号自动识别">' + esc(acct.tier) + '</span>'
@@ -2633,7 +2685,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     const activeLowAlerts = Array.isArray(data.low_alerts) ? data.low_alerts : [];
 
     const modelOptions = [
-      { id: "agy_gemini_weekly", title: "Gemini 4 双周期池", short: "Gemini 4", sub: "Neon / Carbon / Hydrogen" },
+      { id: "agy_gemini_weekly", title: "Antigravity 额度", short: "Antigravity", sub: "Neon / Carbon / Hydrogen" },
       { id: "agy_claude_5h", title: "AGY 内置 Claude 5.5 / OSS 池", short: "AGY Claude", sub: "Antigravity 额度 · 非 Claude 官网" },
       { id: "gemini_app", title: "Gemini App", short: "Gemini App", sub: "客户端 / 网页" },
     ];
@@ -2844,19 +2896,54 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     const otherBenefits = commonList.filter((x) => x.has_visible_balance === false);
     const benefitsMoreUrl = data.benefits_more_url || "https://one.google.com/benefits?g1_landing_page=2";
     const realBackedCount = balanceCards.filter((x) => x.data_mode && x.data_mode !== "reference").length;
+    const entIconHtml = (item) => {
+      const k = (String(item.key || "") + " " + String(item.card_kind || "") + " " + String(item.title || "")).toLowerCase();
+      if (k.includes("ai_studio") || k.includes("studio")) {
+        return '<span class="prov-brand-svg"><img src="/cooperation/hud/assets/icons/gemini-color.svg" alt="" loading="lazy" /></span>';
+      }
+      if (k.includes("flow") || k.includes("veo")) {
+        // Google Flow / Veo stylized wave + sparkle emblem
+        return '<span class="ent-ico" style="background:linear-gradient(135deg,rgba(124,58,237,0.14),rgba(37,99,235,0.14));color:#7c3aed;">' +
+          '<svg width="16" height="16" viewBox="0 0 24 24" fill="none">' +
+            '<path d="M4 15.5C6.5 11.5 9.5 11.5 12 15.5C14.5 19.5 17.5 19.5 20 15.5" stroke="#7C3AED" stroke-width="2.2" stroke-linecap="round"/>' +
+            '<path d="M4 9.5C6.5 5.5 9.5 5.5 12 9.5C14.5 13.5 17.5 13.5 20 9.5" stroke="#2563EB" stroke-width="2.2" stroke-linecap="round"/>' +
+          '</svg>' +
+        '</span>';
+      }
+      if (k.includes("colab")) {
+        // Official Google Colab interlocking gold/orange infinity CO rings
+        return '<span class="ent-ico" style="background:rgba(249,171,0,0.12);">' +
+          '<svg width="17" height="17" viewBox="0 0 24 24" fill="none">' +
+            '<path d="M9.6 8.3A4.7 4.7 0 1 0 9.6 15.7" stroke="#E37400" stroke-width="2.6" stroke-linecap="round"/>' +
+            '<path d="M14.4 15.7A4.7 4.7 0 1 0 14.4 8.3" stroke="#F9AB00" stroke-width="2.6" stroke-linecap="round"/>' +
+            '<path d="M11.6 14.7A4.7 4.7 0 0 1 9.6 8.3" stroke="#F9AB00" stroke-width="2.6" stroke-linecap="round"/>' +
+            '<path d="M12.4 9.3A4.7 4.7 0 0 1 14.4 15.7" stroke="#E37400" stroke-width="2.6" stroke-linecap="round"/>' +
+          '</svg>' +
+        '</span>';
+      }
+      // Google One 4-color "1" emblem
+      return '<span class="ent-ico" style="background:rgba(66,133,244,0.10);">' +
+        '<svg width="15" height="15" viewBox="0 0 24 24" fill="none">' +
+          '<path d="M13 4v16" stroke="#4285F4" stroke-width="3.2" stroke-linecap="round"/>' +
+          '<path d="M8.5 8.5L13 4" stroke="#EA4335" stroke-width="3.2" stroke-linecap="round"/>' +
+          '<path d="M13 13v7" stroke="#34A853" stroke-width="3.2" stroke-linecap="round"/>' +
+          '<circle cx="8.5" cy="8.5" r="1.6" fill="#FBBC05"/>' +
+        '</svg>' +
+      '</span>';
+    };
     const commonCardsHtml = balanceCards.map((item) => {
       const hasPct = item.pct !== null && item.pct !== undefined && Number.isFinite(Number(item.pct));
       const isRefOnly = item.data_mode === "reference";
       const actions = [];
       if (item.card_kind === "ai_studio") {
-        actions.push('<button class="btn xs" type="button" data-ai-studio-refresh="1" title="0-Token 检测 API Key 连通性">探测</button>');
-        actions.push('<button class="btn xs" type="button" data-ai-studio-config="1">配置/校准</button>');
-        if (item.url) actions.push('<a class="btn xs" href="' + esc(item.url) + '" target="_blank" rel="noopener">账单 ↗</a>');
-        if (item.usage_url) actions.push('<a class="btn xs" href="' + esc(item.usage_url) + '" target="_blank" rel="noopener">用量 ↗</a>');
+        actions.push('<button class="btn xs ghost" type="button" data-ai-studio-refresh="1" title="0-Token 检测 API Key 连通性">探测</button>');
+        actions.push('<button class="btn xs ghost" type="button" data-ai-studio-config="1">配置/校准</button>');
+        if (item.url) actions.push('<a class="btn xs ghost" href="' + esc(item.url) + '" target="_blank" rel="noopener">账单 ↗</a>');
+        if (item.usage_url) actions.push('<a class="btn xs ghost" href="' + esc(item.usage_url) + '" target="_blank" rel="noopener">用量 ↗</a>');
       } else {
         if (item.trackable) {
           actions.push(
-            '<button class="btn xs" type="button" data-track-ent="' + esc(item.key) + '"' +
+            '<button class="btn xs ghost" type="button" data-track-ent="' + esc(item.key) + '"' +
               ' data-ent-title="' + esc(item.title || item.key) + '"' +
               ' data-ent-unit="' + esc(item.unit || "") + '"' +
               ' data-ent-period="' + esc(item.period || "month") + '"' +
@@ -2869,21 +2956,23 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
               '>校准</button>'
           );
         }
-        if (item.url) actions.push('<a class="btn xs" href="' + esc(item.url) + '" target="_blank" rel="noopener">官网 ↗</a>');
+        if (item.url) actions.push('<a class="btn xs ghost" href="' + esc(item.url) + '" target="_blank" rel="noopener">官网 ↗</a>');
       }
+      const rawPrimary = String(item.primary || "").replace(/^套餐参考[:：]\s*/, "");
       return (
-        '<div class="quota-card quota-ent-card' + (isRefOnly ? ' is-reference' : '') + '">' +
-          '<div class="quota-card-head">' +
-            '<span class="quota-card-title">' + esc(item.title) + '</span>' +
-            '<span class="tag-quiet">' + fmtInkBadge(item.badge || "") + '</span>' +
+        '<div class="ent-card-v2' + (isRefOnly ? ' is-reference' : '') + '"' + (item.detail ? (' title="' + esc(item.detail) + '"') : '') + '>' +
+          '<div class="ent-card-head">' +
+            entIconHtml(item) +
+            '<span class="ent-card-title">' + esc(item.title) + '</span>' +
+            '<span class="prov-head-spacer"></span>' +
+            '<span class="prov-plan-pill">' + fmtInkBadge(item.badge || "") + '</span>' +
           '</div>' +
-          '<div class="quota-ent-primary">' + esc(item.primary || "") + '</div>' +
-          (hasPct ? renderBar(Number(item.pct)) : '') +
-          '<div class="quota-ent-meta">' +
-            '<span>' + esc(item.reset || "") + '</span>' +
-            (actions.length ? '<span class="quota-ent-actions">' + actions.join("") + '</span>' : '') +
+          '<div class="ent-card-hero">' + esc(rawPrimary) + '</div>' +
+          (hasPct ? ('<div class="prov-bar-track"><div class="prov-bar-fill" style="width:' + Math.max(0, Math.min(100, Number(item.pct))) + '%;background:var(--q-ok,#2563eb);"></div></div>') : '') +
+          '<div class="ent-card-foot">' +
+            '<span class="ent-card-reset">' + esc(item.reset || item.detail || "") + '</span>' +
+            (actions.length ? '<span class="ent-card-actions">' + actions.join("") + '</span>' : '') +
           '</div>' +
-          (item.detail ? '<div class="quota-card-foot">' + esc(item.detail) + '</div>' : '') +
         '</div>'
       );
     }).join("");
@@ -2932,14 +3021,28 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         '<div class="quota-section-fold-body"><div class="quota-grid-2">' + agyCardsHtml + '</div></div>' +
       '</details>';
 
+    // Preserve #providersRoot before replacing root.innerHTML (prevents 5s auto-refresh from detaching it!)
+    const provEl = document.getElementById("providersRoot");
+    if (provEl && root.contains(provEl) && root.parentElement) {
+      root.parentElement.appendChild(provEl);
+    }
+
     root.innerHTML =
       heroHtml +
       compareHtml +
-      agySectionHtml +
-      gemAppHtml +
+      '<div id="unifiedProvidersMount"></div>' +
       externalApiHtml +
       commonSectionHtml;
+    const mount = document.getElementById("unifiedProvidersMount");
+    if (mount && provEl) {
+      provEl.style.marginTop = "0";
+      provEl.style.display = "block";
+      mount.appendChild(provEl);
+    }
     revealQuotaProvidersRoot();
+    if (typeof provRender === "function") {
+      try { provRender(); } catch {}
+    }
 
     const alertSettingsRoot = document.getElementById("quotaAlertsSettingsRoot");
     if (alertSettingsRoot) {
@@ -4308,6 +4411,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
   //   (2) Passive zero-focus AXPress when Gemini.app's Usage window is already open/minimized in background.
   loadState().then(() => {
     if (state?.settings) {
+      applyQueueFeatureUi(state.settings.queue_enabled !== false);
       applyNewsFeatureUi(state.settings.news_enabled !== false);
       applyNewsExtraSourcesUi(Boolean(state.settings.news_extra_sources_enabled));
       applyHostsFeatureUi(state.settings.hosts_enabled !== false);

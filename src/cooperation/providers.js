@@ -28,7 +28,7 @@ export const PRESET_PROVIDERS = [
 const AUTH_TYPES = new Set(["api_key", "oauth_cli", "session_ref", "manual"]);
 function defaultAuthType(adapter) {
   if (adapter === "gemini_existing") return "oauth_cli";
-  if (adapter === "balance_api") return "api_key";
+  if (adapter === "balance_api" || adapter === "opencode_go") return "api_key";
   return "manual";
 }
 
@@ -38,6 +38,7 @@ function dataDir() {
 export function providersConfigPath() { return path.join(dataDir(), "providers.json"); }
 function secretsPath() { return path.join(dataDir(), "provider-secrets.json"); }
 function keychainIndexPath() { return path.join(dataDir(), "provider-keychain-index.json"); }
+function quotaHistoryPath() { return path.join(dataDir(), "provider-quota-history.json"); }
 
 function shouldUseKeychain() {
   if (process.platform !== "darwin") return false;
@@ -127,7 +128,7 @@ export function sanitizeConfig(raw) {
     seen.add(id);
     const adapter = p.adapter === "oauth_quota" && id === "gemini"
       ? "gemini_existing"
-      : (["gemini_existing", "balance_api", "manual", "muse_app"].includes(p.adapter) ? p.adapter : "manual");
+      : (["gemini_existing", "balance_api", "manual", "muse_app", "opencode_go"].includes(p.adapter) ? p.adapter : "manual");
     const accounts = (Array.isArray(p.accounts) ? p.accounts : []).map((a) => {
       const cal = sanitizeCalibration(a?.calibration);
       return {
@@ -262,11 +263,17 @@ function getAccountSecret(authRef) {
 }
 
 export const EXTRA_DETECTABLE_PROVIDERS = [
+  { id: "kimi-code", name: "Kimi Code", adapter: "balance_api", baseUrl: "https://api.kimi.com/coding/v1" },
+  { id: "minimax", name: "MiniMax", adapter: "balance_api", baseUrl: "https://api.minimax.cn" },
+  { id: "qwen", name: "Qwen 通义", adapter: "balance_api", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode" },
+  { id: "openrouter", name: "OpenRouter", adapter: "balance_api", baseUrl: "https://openrouter.ai/api" },
+  { id: "siliconflow", name: "SiliconFlow", adapter: "balance_api", baseUrl: "https://api.siliconflow.cn" },
+  { id: "opencode", name: "OpenCode Go", adapter: "opencode_go", baseUrl: "https://opencode.ai/zen/go/v1" },
   { id: "cursor", name: "Cursor", adapter: "manual", baseUrl: "" },
   { id: "windsurf", name: "Windsurf", adapter: "manual", baseUrl: "" },
   { id: "trae", name: "Trae", adapter: "manual", baseUrl: "" },
   { id: "kiro", name: "Kiro", adapter: "manual", baseUrl: "" },
-  { id: "opencode", name: "OpenCode", adapter: "manual", baseUrl: "" },
+  { id: "workbuddy", name: "WorkBuddy AI", adapter: "manual", baseUrl: "" },
 ];
 
 function pathExists(p) {
@@ -425,11 +432,73 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
       name: "GLM",
       adapter: "balance_api",
       baseUrl: "https://open.bigmodel.cn",
-      quotaMode: "Key 连通性 + 校准",
+      quotaMode: "Coding Plan 5h/7天窗口 + Key 连通性",
       checks: isHermetic ? [] : [
         ["~/.zhipu", pathExists(path.join(home, ".zhipu")) || pathExists(path.join(home, ".glm"))],
         ["ZHIPU_API_KEY", Boolean(env.ZHIPU_API_KEY || env.BIGMODEL_API_KEY || env.GLM_API_KEY)],
         ["已配 Key", Boolean(keyMap.get("zhipu"))],
+      ],
+    },
+    {
+      id: "kimi-code",
+      name: "Kimi Code",
+      adapter: "balance_api",
+      baseUrl: "https://api.kimi.com/coding/v1",
+      quotaMode: "官方 5h / 7天窗口 API",
+      extra: true,
+      checks: isHermetic ? [] : [
+        ["~/.kimi", pathExists(path.join(home, ".kimi")) || pathExists(path.join(home, ".config", "kimi"))],
+        ["KIMI_CODE_API_KEY", Boolean(env.KIMI_CODE_API_KEY)],
+        ["已配 Key", Boolean(keyMap.get("kimi-code"))],
+      ],
+    },
+    {
+      id: "minimax",
+      name: "MiniMax",
+      adapter: "balance_api",
+      baseUrl: "https://api.minimax.cn",
+      quotaMode: "Coding Plan 5h/7天窗口 或 余额 API",
+      extra: true,
+      checks: isHermetic ? [] : [
+        ["MINIMAX_API_KEY", Boolean(env.MINIMAX_API_KEY)],
+        ["已配 Key", Boolean(keyMap.get("minimax"))],
+      ],
+    },
+    {
+      id: "qwen",
+      name: "Qwen 通义",
+      adapter: "balance_api",
+      baseUrl: "https://dashscope.aliyuncs.com/compatible-mode",
+      quotaMode: "Key 连通性 + 订阅校准",
+      extra: true,
+      checks: isHermetic ? [] : [
+        ["~/.qwen", pathExists(path.join(home, ".qwen"))],
+        ["DASHSCOPE_API_KEY", Boolean(env.DASHSCOPE_API_KEY || env.QWEN_API_KEY)],
+        ["已配 Key", Boolean(keyMap.get("qwen"))],
+      ],
+    },
+    {
+      id: "openrouter",
+      name: "OpenRouter",
+      adapter: "balance_api",
+      baseUrl: "https://openrouter.ai/api",
+      quotaMode: "官方 Credits 余额 API",
+      extra: true,
+      checks: isHermetic ? [] : [
+        ["OPENROUTER_API_KEY", Boolean(env.OPENROUTER_API_KEY)],
+        ["已配 Key", Boolean(keyMap.get("openrouter"))],
+      ],
+    },
+    {
+      id: "siliconflow",
+      name: "SiliconFlow",
+      adapter: "balance_api",
+      baseUrl: "https://api.siliconflow.cn",
+      quotaMode: "官方余额 API",
+      extra: true,
+      checks: isHermetic ? [] : [
+        ["SILICONFLOW_API_KEY", Boolean(env.SILICONFLOW_API_KEY)],
+        ["已配 Key", Boolean(keyMap.get("siliconflow"))],
       ],
     },
     {
@@ -507,15 +576,38 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
       ],
     },
     {
-      id: "opencode",
-      name: "OpenCode",
+      id: "workbuddy",
+      name: "WorkBuddy AI",
       adapter: "manual",
       baseUrl: "",
-      quotaMode: "本机检测 + 校准",
+      quotaMode: "本机检测 + 订阅校准",
       extra: true,
       checks: isHermetic ? [] : [
-        ["~/.opencode", pathExists(path.join(home, ".opencode")) || pathExists(path.join(home, ".config", "opencode"))],
-        ["opencode CLI", cliHit("opencode")],
+        ...(isWin
+          ? [
+              ["WorkBuddy AI.exe", pathExists(winAppPath("WorkBuddy AI", "WorkBuddy AI.exe")) || pathExists(winAppPath("WorkBuddy", "WorkBuddy.exe"))],
+              ["AppData/WorkBuddy", pathExists(path.join(appData, "WorkBuddy AI")) || pathExists(path.join(appData, "WorkBuddy"))],
+            ]
+          : [
+              ["WorkBuddy AI.app", pathExists(appPath("WorkBuddy AI.app")) || pathExists(path.join(home, "Applications", "WorkBuddy AI.app"))],
+              ["WorkBuddy.app", pathExists(appPath("WorkBuddy.app")) || pathExists(path.join(home, "Applications", "WorkBuddy.app"))],
+              ["Application Support/WorkBuddy", pathExists(path.join(home, "Library", "Application Support", "WorkBuddy AI")) || pathExists(path.join(home, "Library", "Application Support", "WorkBuddy"))],
+            ]),
+        ["~/.workbuddy", pathExists(path.join(home, ".workbuddy"))],
+      ],
+    },
+    {
+      id: "opencode",
+      name: "OpenCode Go",
+      adapter: "opencode_go",
+      baseUrl: "https://opencode.ai/zen/go/v1",
+      quotaMode: "5h / 7天 / 本月窗口",
+      extra: true,
+      checks: isHermetic ? [] : [
+        ["~/.local/share/opencode/auth.json", pathExists(path.join(env.XDG_DATA_HOME || path.join(home, ".local", "share"), "opencode", "auth.json"))],
+        ["~/.config/opencode/auth.json", pathExists(path.join(home, ".config", "opencode", "auth.json"))],
+        ["~/.opencode/auth.json", pathExists(path.join(home, ".opencode", "auth.json"))],
+        ["已配 Key", Boolean(keyMap.get("opencode"))],
       ],
     },
   ];
@@ -882,10 +974,397 @@ export function probeClaudeLocalQuota({ claudeDir = "", nowMs = Date.now() } = {
   };
 }
 
+// --- Window Pace & Local Quota History (Magpie-inspired) ---
+export function inferWindowSpanMs(label, explicitSpanMs = 0) {
+  if (Number(explicitSpanMs) > 0) return Number(explicitSpanMs);
+  const s = String(label || "").trim().toLowerCase();
+  const mHr = s.match(/(\d+)\s*(?:h|hr|hour|小时)/i);
+  if (mHr) return Number(mHr[1]) * 3600 * 1000;
+  const mDay = s.match(/(\d+)\s*(?:d|day|天)/i);
+  if (mDay) return Number(mDay[1]) * 86400 * 1000;
+  if (/周|week/i.test(s)) return 7 * 86400 * 1000;
+  if (/月|month/i.test(s)) return 30 * 86400 * 1000;
+  return 0;
+}
+
+export function enrichWindowPace(win, nowMs = Date.now()) {
+  if (!win || typeof win !== "object") return win;
+  const spanMs = inferWindowSpanMs(win.label, win.spanMs);
+  const used = clampPct(win.usedPercent);
+  const rem = Math.max(0, Math.round((100 - used) * 10) / 10);
+  const resetMs = win.resetAt ? Date.parse(win.resetAt) : NaN;
+  const out = { ...win, usedPercent: used, ...(spanMs > 0 ? { spanMs } : {}) };
+  if (spanMs > 0 && Number.isFinite(resetMs) && resetMs > nowMs) {
+    const leftMs = resetMs - nowMs;
+    if (leftMs <= spanMs) {
+      const elapsedPct = Math.round(((spanMs - leftMs) / spanMs) * 1000) / 10;
+      const expectedRem = Math.max(0, 100 - elapsedPct);
+      out.elapsedPct = elapsedPct;
+      // Magpie pace convention: positive = surplus (ahead of reset), negative = burning too fast
+      out.pacePct = Math.round(rem - expectedRem);
+    }
+  }
+  return out;
+}
+
+function loadQuotaHistoryMap() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(quotaHistoryPath(), "utf8"));
+    return raw && typeof raw === "object" ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveQuotaHistoryMap(map) {
+  try {
+    fs.mkdirSync(dataDir(), { recursive: true });
+    const tmp = quotaHistoryPath() + ".tmp";
+    fs.writeFileSync(tmp, JSON.stringify(map));
+    fs.renameSync(tmp, quotaHistoryPath());
+  } catch {}
+}
+
+export function recordQuotaHistory(snapshot) {
+  if (!snapshot || !snapshot.providerId || !snapshot.accountId) return;
+  const hasWins = Array.isArray(snapshot.windows) && snapshot.windows.length > 0;
+  const balNum = snapshot.balance && snapshot.balance.amount !== null && snapshot.balance.amount !== undefined
+    ? Number(snapshot.balance.amount)
+    : null;
+  const hasBal = balNum !== null && Number.isFinite(balNum);
+  if (!hasWins && !hasBal) return;
+
+  const key = `${snapshot.providerId}:${snapshot.accountId}`;
+  const now = Date.now();
+  const point = {
+    ts: now,
+    ...(hasBal ? { balance: balNum, currency: String(snapshot.balance.currency || "") } : {}),
+    ...(hasWins ? {
+      windows: snapshot.windows.map((w) => ({
+        label: String(w.label || ""),
+        rem: Math.max(0, Math.round((100 - clampPct(w.usedPercent)) * 10) / 10),
+        used: clampPct(w.usedPercent),
+      })),
+    } : {}),
+  };
+
+  const map = loadQuotaHistoryMap();
+  const list = Array.isArray(map[key]) ? map[key] : [];
+  const last = list[list.length - 1];
+  const unchanged = last
+    && (now - Number(last.ts || 0)) < 5 * 60 * 1000
+    && last.balance === point.balance
+    && JSON.stringify(last.windows || []) === JSON.stringify(point.windows || []);
+  if (unchanged) return;
+
+  const cutoff = now - 35 * 86400 * 1000;
+  const next = list.filter((p) => Number(p?.ts || 0) >= cutoff);
+  next.push(point);
+  map[key] = next.slice(-300);
+  saveQuotaHistoryMap(map);
+}
+
+export function getQuotaHistory(providerId, accountId, days = 30) {
+  const key = `${providerId}:${accountId}`;
+  const map = loadQuotaHistoryMap();
+  const list = Array.isArray(map[key]) ? map[key] : [];
+  if (!days || days <= 0) return list;
+  const cutoff = Date.now() - Number(days) * 86400 * 1000;
+  return list.filter((p) => Number(p?.ts || 0) >= cutoff);
+}
+
+export function readOpenCodeLocalKey({ homeOverride = "", envOverride = null } = {}) {
+  const isHermetic = !homeOverride && Boolean(process.env.GC_PROVIDERS_DIR);
+  if (isHermetic) return { key: "", path: "" };
+  const env = envOverride || process.env;
+  const home = homeOverride || homeDir({ env });
+  const xdgData = String(env.XDG_DATA_HOME || path.join(home, ".local", "share"));
+  const candidates = [
+    path.join(xdgData, "opencode", "auth.json"),
+    path.join(home, ".opencode", "auth.json"),
+    path.join(home, ".config", "opencode", "auth.json"),
+  ];
+  for (const p of candidates) {
+    try {
+      if (!fs.existsSync(p)) continue;
+      const raw = JSON.parse(fs.readFileSync(p, "utf8"));
+      const cand = raw?.["opencode-go"]?.key
+        || raw?.opencode?.key
+        || raw?.zen?.key
+        || raw?.apiKey
+        || raw?.key
+        || "";
+      if (typeof cand === "string" && cand.trim()) {
+        return { key: cand.trim(), path: p };
+      }
+    } catch {}
+  }
+  return { key: "", path: "" };
+}
+
+export async function fetchOpenCodeGoQuota(key, fetchImpl = fetch, baseUrl = "https://opencode.ai/zen/go/v1") {
+  const url = `${String(baseUrl || "https://opencode.ai/zen/go/v1").replace(/\/+$/, "")}/usage`;
+  const res = await fetchImpl(url, {
+    headers: { Authorization: `Bearer ${key}`, Accept: "application/json" },
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) {
+    const txt = await res.text().catch(() => "");
+    return { ok: false, error: `HTTP ${res.status}${txt ? `: ${txt.slice(0, 80)}` : ""}`, windows: [] };
+  }
+  const data = await res.json();
+  const usage = data?.usage || data || {};
+  const specs = [
+    ["rolling", "5 小时", 5 * 3600 * 1000],
+    ["weekly", "7 天", 7 * 86400 * 1000],
+    ["monthly", "本月", 30 * 86400 * 1000],
+  ];
+  const windows = [];
+  for (const [k, label, spanMs] of specs) {
+    const w = usage[k];
+    if (!w || typeof w !== "object" || w.percent === undefined || w.percent === null) continue;
+    const pct = clampPct(w.percent);
+    const resetAt = pct > 0 && w.resetsAt ? normalizeResetEpochToIso(w.resetsAt) : "";
+    windows.push(enrichWindowPace({
+      label,
+      spanMs,
+      usedPercent: pct,
+      resetAt,
+      status: String(w.status || ""),
+    }));
+  }
+  if (!windows.length) {
+    return { ok: false, error: "接口未返回 5h / 7天 / 本月窗口数据", windows: [] };
+  }
+  return { ok: true, windows };
+}
+
+// --- Mainstream Domestic & International Plan Quota Parsers (GLM / Kimi Code / MiniMax / Claude / Codex / OpenRouter / SiliconFlow) ---
+export function parseZhipuPlanQuota(data) {
+  if (!data || typeof data !== "object") return null;
+  if (data.success === false || !data.data || !Array.isArray(data.data.limits)) return null;
+  const windows = [];
+  for (const l of data.data.limits) {
+    if (!l || typeof l !== "object") continue;
+    const pct = Number(l.percentage);
+    if (!Number.isFinite(pct)) continue;
+    const resetAt = l.nextResetTime > 0 ? normalizeResetEpochToIso(l.nextResetTime) : "";
+    let label = "周期限额";
+    let spanMs = 0;
+    if (String(l.type || "").toUpperCase() === "TIME_LIMIT") {
+      label = "本月 MCP";
+      spanMs = 30 * 86400 * 1000;
+    } else if (Number(l.unit) === 3) {
+      const n = Number(l.number) > 0 ? Number(l.number) : 5;
+      label = `${n} 小时`;
+      spanMs = n * 3600 * 1000;
+    } else if (Number(l.unit) === 6) {
+      label = "7 天";
+      spanMs = 7 * 86400 * 1000;
+    }
+    windows.push(enrichWindowPace({ label, spanMs, usedPercent: clampPct(pct), resetAt }));
+  }
+  if (!windows.length) return null;
+  return { plan: String(data.data.level || "Coding Plan"), windows };
+}
+
+export function parseKimiCodeQuota(data) {
+  if (!data || typeof data !== "object") return null;
+  const toNum = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  };
+  const resetOf = (d) => {
+    if (!d || typeof d !== "object") return "";
+    for (const k of ["resetTime", "resetAt", "reset_at", "reset_time"]) {
+      if (d[k]) {
+        const iso = normalizeResetEpochToIso(d[k]);
+        if (iso) return iso;
+      }
+    }
+    return "";
+  };
+  const makeWin = (d, label, spanMs) => {
+    if (!d || typeof d !== "object") return null;
+    const limit = toNum(d.limit);
+    if (!limit || limit <= 0) return null;
+    let used = toNum(d.used);
+    if (used === null) {
+      const rem = toNum(d.remaining);
+      if (rem === null) return null;
+      used = limit - rem;
+    }
+    const pct = clampPct((used / limit) * 100);
+    return enrichWindowPace({ label, spanMs, usedPercent: pct, resetAt: resetOf(d) });
+  };
+  const windows = [];
+  if (Array.isArray(data.limits)) {
+    for (const l of data.limits) {
+      const d = l?.detail || l?.window;
+      const dur = toNum(l?.window?.duration) || 0;
+      const unit = String(l?.window?.timeUnit || "").toUpperCase();
+      let spanMs = 0;
+      let label = "周期限额";
+      if (unit.includes("HOUR") && dur > 0) { spanMs = dur * 3600 * 1000; label = `${dur} 小时`; }
+      else if (unit.includes("DAY") && dur > 0) { spanMs = dur * 86400 * 1000; label = `${dur} 天`; }
+      else if (unit.includes("WEEK")) { spanMs = (dur || 1) * 7 * 86400 * 1000; label = "7 天"; }
+      else if (unit.includes("MONTH")) { spanMs = 30 * 86400 * 1000; label = "本月"; }
+      const w = makeWin(d, label, spanMs);
+      if (w) windows.push(w);
+    }
+  }
+  const usageWin = makeWin(data.usage, "7 天", 7 * 86400 * 1000);
+  if (usageWin && !windows.some((x) => x.label === "7 天")) windows.push(usageWin);
+  const usages = data.usages && typeof data.usages === "object" ? data.usages : {};
+  for (const [k, lbl, spanMs] of [
+    ["limit_5h", "5 小时", 5 * 3600 * 1000],
+    ["limit_7d", "7 天", 7 * 86400 * 1000],
+    ["limit_month_total", "本月", 30 * 86400 * 1000],
+  ]) {
+    const w = makeWin(usages[k], lbl, spanMs);
+    if (w && !windows.some((x) => x.label === lbl)) windows.push(w);
+  }
+  return windows.length ? { plan: "Kimi Code", windows } : null;
+}
+
+export function parseMiniMaxPlanQuota(data) {
+  if (!data || typeof data !== "object") return null;
+  if (data.base_resp && Number(data.base_resp.status_code) !== 0) return null;
+  const list = Array.isArray(data.model_remains) ? data.model_remains : [];
+  const windows = [];
+  for (const b of list) {
+    if (!b || typeof b !== "object") continue;
+    if (b.current_interval_remaining_percent !== undefined && b.current_interval_remaining_percent !== null) {
+      const rem = clampPct(b.current_interval_remaining_percent);
+      const resetAt = b.end_time > 0 ? normalizeResetEpochToIso(b.end_time) : "";
+      if (!windows.some((w) => w.label === "5 小时")) {
+        windows.push(enrichWindowPace({ label: "5 小时", spanMs: 5 * 3600 * 1000, usedPercent: clampPct(100 - rem), resetAt }));
+      }
+    }
+    if (b.current_weekly_remaining_percent !== undefined && b.current_weekly_remaining_percent !== null) {
+      const rem = clampPct(b.current_weekly_remaining_percent);
+      const resetAt = b.weekly_end_time > 0 ? normalizeResetEpochToIso(b.weekly_end_time) : "";
+      if (!windows.some((w) => w.label === "7 天")) {
+        windows.push(enrichWindowPace({ label: "7 天", spanMs: 7 * 86400 * 1000, usedPercent: clampPct(100 - rem), resetAt }));
+      }
+    }
+  }
+  return windows.length ? { plan: "Token Plan", windows } : null;
+}
+
+function readCodexAccessToken({ codexDir = "" } = {}) {
+  if (!codexDir && !shouldRunDefaultLocalCliProbe("CODEX_HOME")) return "";
+  try {
+    const dir = codexDir || process.env.CODEX_HOME || path.join(homeDir(), ".codex");
+    const authPath = path.join(dir, "auth.json");
+    if (!fs.existsSync(authPath)) return "";
+    const raw = JSON.parse(fs.readFileSync(authPath, "utf8"));
+    return String(raw?.tokens?.access_token || "").trim();
+  } catch {
+    return "";
+  }
+}
+
+async function fetchCodexWhamQuota(fetchImpl = fetch) {
+  const token = readCodexAccessToken();
+  if (!token) return null;
+  try {
+    const res = await fetchImpl("https://chatgpt.com/backend-api/wham/usage", {
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+      signal: AbortSignal.timeout(6000),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const rl = data?.rate_limit || data?.rate_limits || data;
+    const windows = [];
+    const pushW = (obj, label, fallbackSpan) => {
+      if (!obj || typeof obj !== "object") return;
+      const pct = Number(obj.used_percent ?? obj.usedPercent);
+      if (!Number.isFinite(pct)) return;
+      const resetAt = normalizeResetEpochToIso(obj.reset_at ?? obj.resets_at ?? obj.resetAt);
+      const spanMs = Number(obj.limit_window_seconds) > 0 ? Number(obj.limit_window_seconds) * 1000 : fallbackSpan;
+      windows.push(enrichWindowPace({ label, spanMs, usedPercent: clampPct(pct), resetAt }));
+    };
+    pushW(rl?.primary_window || rl?.primary, "5 小时", 5 * 3600 * 1000);
+    pushW(rl?.secondary_window || rl?.secondary, "7 天", 7 * 86400 * 1000);
+    if (!windows.length) return null;
+    const plan = data?.plan_type ? `Codex ${data.plan_type}` : "Codex";
+    return { plan, windows, note: "ChatGPT / Codex 官方实时接口" };
+  } catch {
+    return null;
+  }
+}
+
+function readClaudeOAuthToken({ claudeDir = "" } = {}) {
+  if (!claudeDir && !shouldRunDefaultLocalCliProbe("CLAUDE_CONFIG_DIR")) return "";
+  try {
+    const dir = claudeDir || process.env.CLAUDE_CONFIG_DIR || path.join(homeDir(), ".claude");
+    const credPath = path.join(dir, ".credentials.json");
+    if (fs.existsSync(credPath)) {
+      const raw = JSON.parse(fs.readFileSync(credPath, "utf8"));
+      const tok = String(raw?.claudeAiOauth?.accessToken || raw?.oauth?.accessToken || "").trim();
+      if (tok) return tok;
+    }
+  } catch {}
+  if (process.platform === "darwin" && !process.env.GC_PROVIDERS_DIR) {
+    try {
+      const raw = execFileSync("/usr/bin/security", ["find-generic-password", "-s", "Claude Code-credentials", "-w"], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: 1500,
+      }).trim();
+      const parsed = JSON.parse(raw);
+      return String(parsed?.claudeAiOauth?.accessToken || "").trim();
+    } catch {}
+  }
+  return "";
+}
+
+async function fetchClaudeOAuthQuota(fetchImpl = fetch) {
+  const token = readClaudeOAuthToken();
+  if (!token) return null;
+  try {
+    const res = await fetchImpl("https://api.anthropic.com/api/oauth/usage", {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "anthropic-beta": "oauth-2025-04-20",
+        Accept: "application/json",
+      },
+      signal: AbortSignal.timeout(6000),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const windows = [];
+    for (const [k, label, spanMs] of [
+      ["five_hour", "5 小时", 5 * 3600 * 1000],
+      ["seven_day", "7 天", 7 * 86400 * 1000],
+    ]) {
+      const w = data?.[k];
+      if (!w || typeof w !== "object") continue;
+      const rawPct = Number(w.utilization ?? w.used_percent);
+      if (!Number.isFinite(rawPct)) continue;
+      const pct = rawPct <= 1 && rawPct > 0 ? Math.round(rawPct * 1000) / 10 : rawPct;
+      const resetAt = normalizeResetEpochToIso(w.resets_at ?? w.reset_at);
+      windows.push(enrichWindowPace({ label, spanMs, usedPercent: clampPct(pct), resetAt }));
+    }
+    return windows.length ? { windows, note: "Claude 官方 OAuth 实时接口" } : null;
+  } catch {
+    return null;
+  }
+}
+
 // --- Quota Adapters: fetchQuota(provider, account) -> QuotaSnapshot ---
 // Snapshot: { providerId, accountId, plan, windows:[{label,usedPercent,resetAt}], balance, updatedAt, source, note }
 // Muse adapter 3-tier fallback: cli_json -> local_estimate -> manual_sync (no risky traffic sniffing).
 export async function fetchQuota(provider, account, fetchImpl = fetch, hooks = undefined) {
+  const finalize = (snap) => {
+    const enriched = {
+      ...snap,
+      windows: Array.isArray(snap.windows) ? snap.windows.map((w) => enrichWindowPace(w)) : [],
+    };
+    recordQuotaHistory(enriched);
+    return enriched;
+  };
   const base = { providerId: provider.id, accountId: account.id, plan: account.plan || "", windows: [], balance: null, updatedAt: new Date().toISOString() };
   if (provider.adapter === "gemini_existing") {
     return { ...base, source: "gemini_existing", note: "Gemini 账号与双周期额度见上方主面板" };
@@ -895,6 +1374,43 @@ export async function fetchQuota(provider, account, fetchImpl = fetch, hooks = u
     ? `手动校准于 ${account.calibration.syncedAt.slice(0, 16).replace("T", " ")}`
     : "手动校准";
 
+  if (provider.adapter === "opencode_go" || provider.id === "opencode") {
+    const vaultKey = getAccountSecret(account.authRef);
+    const localHit = vaultKey ? { key: "", path: "" } : readOpenCodeLocalKey();
+    const key = vaultKey || localHit.key;
+    if (!key) {
+      if (calWins.length) return finalize({ ...base, plan: base.plan || "Go", source: "manual_sync", windows: calWins, note: calNote });
+      return { ...base, plan: base.plan || "Go", source: "opencode_go", note: "粘贴 OpenCode Go API Key，或在本地执行 opencode auth login 后自动读取 5h / 7天 / 本月窗口" };
+    }
+    try {
+      const r = await fetchOpenCodeGoQuota(key, fetchImpl, provider.baseUrl);
+      if (!r.ok) {
+        return {
+          ...base,
+          plan: base.plan || "Go",
+          source: "opencode_go",
+          error: r.error,
+          note: `暂时无法获取额度：${r.error}`,
+        };
+      }
+      return finalize({
+        ...base,
+        plan: base.plan || "Go",
+        source: vaultKey ? "opencode_go" : "opencode_local",
+        windows: r.windows,
+        note: vaultKey ? "OpenCode Go 官方接口" : `已从 ${localHit.path.replace(homeDir(), "~")} 自动读取`,
+      });
+    } catch (e) {
+      return {
+        ...base,
+        plan: base.plan || "Go",
+        source: "opencode_go",
+        error: String(e?.message || e).slice(0, 80),
+        note: `暂时无法获取额度：${String(e?.message || e).slice(0, 80)}`,
+      };
+    }
+  }
+
   if (provider.adapter === "muse_app") {
     const effHooks = hooks === undefined ? createDefaultMuseHooks() : hooks;
     // Tier 1: cli_json (if a compliant local CLI hook returns structured quota)
@@ -902,7 +1418,7 @@ export async function fetchQuota(provider, account, fetchImpl = fetch, hooks = u
       try {
         const cliData = await effHooks.cliJson(provider, account);
         if (cliData && Array.isArray(cliData.windows) && cliData.windows.length) {
-          return {
+          return finalize({
             ...base,
             plan: String(cliData.plan || base.plan),
             windows: cliData.windows.map((w) => ({
@@ -912,7 +1428,7 @@ export async function fetchQuota(provider, account, fetchImpl = fetch, hooks = u
             })),
             source: "cli_json",
             note: "来自本地 CLI 额度输出",
-          };
+          });
         }
       } catch {
         // Fall through to Tier 2
@@ -923,7 +1439,7 @@ export async function fetchQuota(provider, account, fetchImpl = fetch, hooks = u
       try {
         const est = await effHooks.localEstimate(provider, account);
         if (est && Array.isArray(est.windows) && est.windows.length) {
-          return {
+          return finalize({
             ...base,
             windows: est.windows.map((w) => ({
               label: String(w.label || "周限额"),
@@ -932,7 +1448,7 @@ export async function fetchQuota(provider, account, fetchImpl = fetch, hooks = u
             })),
             source: "local_estimate",
             note: String(est.note || "按本地日志估算"),
-          };
+          });
         }
       } catch {
         // Fall through to Tier 3
@@ -942,31 +1458,41 @@ export async function fetchQuota(provider, account, fetchImpl = fetch, hooks = u
     if (!calWins.length) return { ...base, source: "manual", note: "需先下载安装 Muse.app 并登录；打开 Muse 设置自动无感同步，或点「手动同步 Muse」/ 手动校准周限额" };
     if (account.calibration?.source === "muse_app_ax") {
       const syncedHm = account.calibration.syncedAt ? account.calibration.syncedAt.slice(0, 16).replace("T", " ") : "";
-      return { ...base, source: "muse_app_ax", windows: calWins, note: syncedHm ? `已从 Muse.app 设置同步（${syncedHm}）` : "已从 Muse.app 设置同步" };
+      return finalize({ ...base, source: "muse_app_ax", windows: calWins, note: syncedHm ? `已从 Muse.app 设置同步（${syncedHm}）` : "已从 Muse.app 设置同步" });
     }
-    return { ...base, source: "manual_sync", windows: calWins, note: calNote };
+    return finalize({ ...base, source: "manual_sync", windows: calWins, note: calNote });
   }
   if (provider.adapter === "manual") {
     if (provider.id === "anthropic" || provider.id === "claude") {
+      const claudeLive = await fetchClaudeOAuthQuota(fetchImpl);
+      if (claudeLive?.windows?.length) {
+        return finalize({
+          ...base,
+          plan: base.plan || "Claude",
+          windows: claudeLive.windows,
+          source: "claude_local",
+          note: claudeLive.note,
+        });
+      }
       const claudeLocal = probeClaudeLocalQuota();
       if (claudeLocal) {
         if (claudeLocal.windows.length && !calWins.length) {
-          return {
+          return finalize({
             ...base,
             plan: base.plan || claudeLocal.plan,
             windows: claudeLocal.windows,
             source: "claude_local",
             note: claudeLocal.note,
-          };
+          });
         }
         if (calWins.length) {
-          return {
+          return finalize({
             ...base,
             plan: base.plan || claudeLocal.plan,
             windows: calWins,
             source: "manual_sync",
             note: `${calNote} · ${claudeLocal.note}`,
-          };
+          });
         }
         return {
           ...base,
@@ -987,48 +1513,70 @@ export async function fetchQuota(provider, account, fetchImpl = fetch, hooks = u
       }
       return { ...base, source: "manual", note: "无官方额度接口：在卡片底部校准一次（支持主窗口 + 可选第二周期双池）" };
     }
-    return { ...base, source: "manual_sync", windows: calWins, note: calNote };
+    return finalize({ ...base, source: "manual_sync", windows: calWins, note: calNote });
   }
-  // balance_api (supports BOTH official API balance, local Codex CLI quota, AND subscription calibration windows)
+  // balance_api (supports official API balance, plan quota APIs, local Codex CLI/wham quota, AND subscription calibration windows)
+  const codexLive = (provider.id === "openai" || provider.id === "codex") ? await fetchCodexWhamQuota(fetchImpl) : null;
   const codexLocal = (provider.id === "openai" || provider.id === "codex") ? probeCodexLocalQuota() : null;
   const calSyncedMs = account.calibration?.syncedAt ? Date.parse(account.calibration.syncedAt) : 0;
   const codexSyncedMs = codexLocal?.syncedAt ? Date.parse(codexLocal.syncedAt) : 0;
-  const preferCodexWindows = Boolean(codexLocal?.windows?.length && (!calWins.length || codexSyncedMs > calSyncedMs));
-  const effWindows = preferCodexWindows ? codexLocal.windows : calWins;
-  const effPlan = base.plan || codexLocal?.plan || "";
+  const preferCodexWindows = Boolean(codexLive?.windows?.length || (codexLocal?.windows?.length && (!calWins.length || codexSyncedMs > calSyncedMs)));
+  const effWindows = codexLive?.windows?.length ? codexLive.windows : (preferCodexWindows ? codexLocal.windows : calWins);
+  const effPlan = base.plan || codexLive?.plan || codexLocal?.plan || "";
   const key = getAccountSecret(account.authRef);
   if (!key) {
+    if (codexLive?.windows?.length) {
+      return finalize({ ...base, plan: effPlan, source: "codex_local", windows: codexLive.windows, note: codexLive.note });
+    }
     if (preferCodexWindows) {
-      return { ...base, plan: effPlan, source: "codex_local", windows: effWindows, note: codexLocal.note };
+      return finalize({ ...base, plan: effPlan, source: "codex_local", windows: effWindows, note: codexLocal.note });
     }
     if (calWins.length) {
       const note = codexLocal?.note ? `${calNote} · ${codexLocal.note}` : `${calNote}（如需同步 API 余额，也可在下方填独立 Key）`;
-      return { ...base, plan: effPlan, source: "manual_sync", windows: calWins, note };
+      return finalize({ ...base, plan: effPlan, source: "manual_sync", windows: calWins, note });
     }
     if (codexLocal) {
       return { ...base, plan: effPlan, source: "codex_local", windows: [], note: codexLocal.note };
     }
-    return { ...base, source: "balance_api", note: "可填独立 API Key 查余额，或在下方手动校准订阅额度（主周期/双池）" };
+    return { ...base, source: "balance_api", note: "可填独立 API Key 查余额/套餐窗口，或在下方手动校准订阅额度" };
   }
-  const url = balanceUrl(provider);
+  const url = balanceUrl(provider, key);
   try {
-    const res = await fetchImpl(url, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(10000) });
-    if (!res.ok) return { ...base, plan: effPlan, windows: effWindows, source: preferCodexWindows ? "codex_local" : "balance_api", note: `查询失败 HTTP ${res.status}` };
+    const res = await fetchImpl(url, { headers: { Authorization: `Bearer ${key}`, Accept: "application/json" }, signal: AbortSignal.timeout(10000) });
+    if (!res.ok) return { ...base, plan: effPlan, windows: effWindows.map((w) => enrichWindowPace(w)), source: preferCodexWindows ? "codex_local" : "balance_api", error: `HTTP ${res.status}`, note: `查询失败 HTTP ${res.status}` };
     const data = await res.json();
+    // Plan-window providers (GLM Coding Plan / Kimi Code / MiniMax Token Plan)
+    if (provider.id === "zhipu") {
+      const zPlan = parseZhipuPlanQuota(data);
+      if (zPlan) return finalize({ ...base, plan: effPlan || zPlan.plan, windows: zPlan.windows, source: "balance_api", note: "智谱 GLM 官方套餐接口" });
+    }
+    if (provider.id === "kimi-code") {
+      const kPlan = parseKimiCodeQuota(data);
+      if (kPlan) return finalize({ ...base, plan: effPlan || kPlan.plan, windows: kPlan.windows, source: "balance_api", note: "Kimi Code 官方窗口接口" });
+    }
+    if (provider.id === "minimax" && key.startsWith("sk-cp-")) {
+      const mPlan = parseMiniMaxPlanQuota(data);
+      if (mPlan) return finalize({ ...base, plan: effPlan || mPlan.plan, windows: mPlan.windows, source: "balance_api", note: "MiniMax Token Plan 官方接口" });
+    }
     const bal = parseBalance(provider.id, data);
     const note = bal.raw
-      ? (preferCodexWindows ? `${codexLocal.note} · Key 有效` : (calWins.length ? `${calNote} · Key 有效` : "Key 可用；该厂商无公开余额接口，可在下方校准订阅额度"))
+      ? (preferCodexWindows ? `${codexLocal?.note || ""} · Key 有效` : (calWins.length ? `${calNote} · Key 有效` : "Key 可用；该厂商无公开余额接口，可在下方校准订阅额度"))
       : (calWins.length ? `官方余额接口 · ${calNote}` : "官方余额接口");
-    return { ...base, plan: effPlan, windows: effWindows, source: preferCodexWindows ? "codex_local" : "balance_api", balance: bal, note };
+    return finalize({ ...base, plan: effPlan, windows: effWindows, source: preferCodexWindows ? "codex_local" : "balance_api", balance: bal, note });
   } catch (e) {
-    return { ...base, plan: effPlan, windows: effWindows, source: preferCodexWindows ? "codex_local" : "balance_api", note: `查询失败：${String(e?.message || e).slice(0, 80)}` };
+    return { ...base, plan: effPlan, windows: effWindows.map((w) => enrichWindowPace(w)), source: preferCodexWindows ? "codex_local" : "balance_api", error: String(e?.message || e).slice(0, 80), note: `查询失败：${String(e?.message || e).slice(0, 80)}` };
   }
 }
-function balanceUrl(p) {
+function balanceUrl(p, key = "") {
   const b = (p.baseUrl || "").replace(/\/+$/, "");
   if (p.id === "deepseek") return `${b}/user/balance`;
   if (p.id === "moonshot") return `${b}/v1/users/me/balance`;
-  return `${b}/v1/models`; // connectivity check for others; balance may be unavailable
+  if (p.id === "kimi-code") return `${b}/usages`;
+  if (p.id === "zhipu") return `${b}/api/monitor/usage/quota/limit`;
+  if (p.id === "minimax") return key.startsWith("sk-cp-") ? `${b}/v1/token_plan/remains` : `${b}/account/query_balance`;
+  if (p.id === "openrouter") return `${b}/v1/credits`;
+  if (p.id === "siliconflow") return `${b}/v1/user/info`;
+  return `${b}/v1/models`; // connectivity check for Qwen / Grok / OpenAI API / custom
 }
 function parseBalance(id, data) {
   if (id === "deepseek" && Array.isArray(data?.balance_infos)) {
@@ -1036,5 +1584,18 @@ function parseBalance(id, data) {
     return { amount: i.total_balance ?? null, currency: i.currency || "CNY" };
   }
   if (id === "moonshot" && data?.data) return { amount: data.data.available_balance ?? null, currency: "CNY" };
+  if (id === "minimax" && data) {
+    const amt = data.total_balance ?? data.data?.total_balance ?? data.available_balance ?? null;
+    if (amt !== null && amt !== undefined) return { amount: amt, currency: "CNY" };
+  }
+  if (id === "openrouter" && data?.data) {
+    const total = Number(data.data.total_credits ?? 0);
+    const used = Number(data.data.total_usage ?? 0);
+    if (Number.isFinite(total)) return { amount: (Math.max(0, total - used)).toFixed(2), currency: "USD" };
+  }
+  if (id === "siliconflow" && data?.data) {
+    const amt = data.data.totalBalance ?? data.data.balance ?? null;
+    if (amt !== null && amt !== undefined) return { amount: amt, currency: "CNY" };
+  }
   return { amount: null, currency: "", raw: "接口可达，该厂商无公开余额字段" };
 }

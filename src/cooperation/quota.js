@@ -523,7 +523,7 @@ function resolveWakeupTarget(pool = "") {
   const isGeminiPool = !isClaudePool;
   const poolKey = rawPool || "agy_gemini_weekly";
   const modelId = isGeminiPool ? "gemini-4-hydrogen-low" : "claude-sonnet-5-5-low";
-  const poolLabel = isGeminiPool ? "Gemini 4 双周期池" : "AGY 内置 Claude 5.5 / OSS 池";
+  const poolLabel = isGeminiPool ? "Antigravity 额度" : "AGY 内置 Claude 5.5 / OSS 池";
   return { poolKey, isGeminiPool, isClaudePool, modelId, poolLabel };
 }
 
@@ -2218,7 +2218,7 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
 }
 function cleanShortTitle(poolId, rawTitle) {
   const id = String(poolId || "").toLowerCase();
-  if (id === "agy_gemini_weekly") return "Gemini 4 双周期池";
+  if (id === "agy_gemini_weekly") return "Antigravity 额度";
   if (id === "agy_claude_5h") return "AGY 内置 Claude 5.5 / OSS 池";
   if (id === "ai_studio_daily") return "AI Studio 每日池";
   if (id === "paid_gemini_api") return "Gemini 付费赠金池";

@@ -671,6 +671,25 @@ export async function handleCooperationRequest(req, res, pathname, url) {
     return true;
   }
 
+  if (pathname === "/api/cooperation/open-web-extension-dir" && req.method === "POST") {
+    const candidates = [
+      path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "extensions", "gemini-web-bridge"),
+      path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "extensions", "gemini-web-bridge"),
+    ];
+    const extDir = candidates.find((p) => fs.existsSync(p)) || candidates[0];
+    if (!fs.existsSync(extDir)) {
+      sendJson(res, 404, { ok: false, error: "未找到插件目录", path: extDir });
+      return true;
+    }
+    try {
+      await openExternal(extDir, { timeout: 10000 });
+      sendJson(res, 200, { ok: true, path: extDir });
+    } catch (err) {
+      sendJson(res, 500, { ok: false, error: err?.message || "打开目录失败", path: extDir });
+    }
+    return true;
+  }
+
   if (pathname === "/api/cooperation/mcp-hub" && req.method === "GET") {
     sendJson(res, 200, listExternalMcpView());
     return true;
@@ -926,6 +945,7 @@ export async function handleCooperationRequest(req, res, pathname, url) {
           }
         }
       }
+      if (body.queue_enabled !== undefined) setSetting("queue_enabled", body.queue_enabled ? "1" : "0");
       if (body.news_enabled !== undefined) setSetting("news_enabled", body.news_enabled ? "1" : "0");
       if (body.news_extra_sources_enabled !== undefined) {
         setSetting("news_extra_sources_enabled", body.news_extra_sources_enabled ? "1" : "0");

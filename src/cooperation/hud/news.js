@@ -30,24 +30,29 @@
   const newsDayFolds = {};
 
   function dayFoldKey(dayKey) {
-    return activeTab + ":" + (dayKey || "");
+    return activeTab + ":" + (subFilter || "all") + ":" + (dayKey || "");
   }
 
-  function isDayCollapsed(dayKey) {
+  function isDayCollapsed(dayKey, idx = -1) {
     if (searchQuery.trim()) return false;
-    return newsDayFolds[dayFoldKey(dayKey)] !== "open";
+    const st = newsDayFolds[dayFoldKey(dayKey)];
+    if (st === "open") return false;
+    if (st === "collapsed") return true;
+    // Auto-expand the latest day on Official tab (including 全部大厂) or any specific sub-filter
+    if (idx === 0 && (activeTab === "official" || (subFilter && subFilter !== "all"))) return false;
+    return true;
   }
 
-  function toggleDayFold(dayKey) {
+  function toggleDayFold(dayKey, idx = -1) {
     if (!dayKey) return;
     const k = dayFoldKey(dayKey);
-    newsDayFolds[k] = isDayCollapsed(dayKey) ? "open" : "collapsed";
+    newsDayFolds[k] = isDayCollapsed(dayKey, idx) ? "open" : "collapsed";
     renderNewsHub();
   }
 
   function toggleAllDayFolds(days) {
     if (!Array.isArray(days) || !days.length) return;
-    const anyOpen = days.some((d) => !isDayCollapsed(d.day_key));
+    const anyOpen = days.some((d, idx) => !isDayCollapsed(d.day_key, idx));
     const nextVal = anyOpen ? "collapsed" : "open";
     for (const d of days) {
       if (d?.day_key) newsDayFolds[dayFoldKey(d.day_key)] = nextVal;
@@ -79,10 +84,8 @@
     ],
     official: [
       ["all", "全部大厂"],
-      ["antigravity,gemini_app,gemini_api,google_blog", "Google / Gemini"],
-      ["openai", "OpenAI"],
-      ["anthropic", "Anthropic"],
-      ["deepseek,qwen,cn_models", "国产模型", "DeepSeek / Qwen / Kimi / GLM / MiniMax / 豆包 / 混元等"],
+      ["antigravity,gemini_app,gemini_api,google_blog,openai,anthropic,xai,meta,mistral,global_labs,hf_blog,ecosystem", "国外模型", "Google / OpenAI / Claude / Grok 等"],
+      ["deepseek,glm,minimax,kimi,seed,qwen,cn_models", "国产模型", "重点关注 GLM / DeepSeek / MiniMax / Kimi / Seed 豆包"],
     ],
     github: [
       ["all", "全部开源"],
@@ -433,24 +436,26 @@
 
     const briefLabel = formatDailyBriefLabel(daily.date);
     const totalBriefItems = (daily.sections || []).reduce((sum, sec) => sum + ((sec.items || []).length), 0);
-    const headTitle = totalBriefItems > 0 ? ("行业精华速览 · " + totalBriefItems + " 条") : "行业精华速览";
-    const leadTitleHtml = daily.lead_title
-      ? '<div class="news-daily-lead-heading">' + esc(daily.lead_title) + "</div>"
+    const headTitle = daily.lead_title
+      ? daily.lead_title
+      : (totalBriefItems > 0 ? ("行业精华速览 · " + totalBriefItems + " 条") : "行业精华速览");
+    const countChipHtml = totalBriefItems > 0
+      ? '<span class="news-daily-count">' + totalBriefItems + ' 条要点</span>'
       : "";
     return (
       '<details id="newsDailyBriefCard" class="news-daily-card"' + (dailyBriefOpen ? " open" : "") + ">" +
         '<summary class="news-daily-head">' +
           '<div class="news-daily-lead">' +
-            '<span class="news-badge accent">' + esc(briefLabel) + "</span>" +
+            '<span class="news-daily-badge"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/></svg>' + esc(briefLabel) + "</span>" +
             '<strong class="news-daily-title">' + esc(headTitle) + "</strong>" +
+            countChipHtml +
           "</div>" +
-          '<span class="card-meta news-daily-toggle-label">' + (dailyBriefOpen ? "收起" : "展开") + "</span>" +
+          '<span class="card-meta news-daily-toggle-label">' + (dailyBriefOpen ? "收起 ▴" : "展开 ▾") + "</span>" +
         "</summary>" +
         '<div class="news-daily-body">' +
-          leadTitleHtml +
           (daily.lead_paragraph ? '<p class="news-daily-para">' + esc(daily.lead_paragraph) + "</p>" : "") +
-          sectionsHtml +
-          '<div class="news-card-actions" style="margin-top:8px;">' +
+          '<div class="news-daily-grid">' + sectionsHtml + "</div>" +
+          '<div class="news-card-actions" style="margin-top:10px;">' +
             '<button class="btn xs news-ask-btn" type="button" data-news-ask-raw="' + dailyAskPayload + '">问 Gemini</button>' +
             '<a class="btn xs" href="' + esc(daily.url || "https://aihot.news") + '" target="_blank" rel="noopener">完整日报 ↗</a>' +
           "</div>" +
@@ -472,6 +477,117 @@
     );
   }
 
+  const NEWS_BRAND_ICONS = [
+    [/antigravity|\bagy\b/i, "antigravity-color.svg"],
+    [/gemini|google|deepmind/i, "gemini-color.svg"],
+    [/openai|chatgpt|\bgpt\b|codex/i, "openai.svg"],
+    [/anthropic|claude/i, "claude-color.svg"],
+    [/deepseek/i, "deepseek-color.svg"],
+    [/qwen|通义|alibaba|阿里/i, "qwen-color.svg"],
+    [/zhipu|glm|智谱/i, "zhipu-color.svg"],
+    [/kimi|moonshot|月之暗面/i, "kimi.svg"],
+    [/minimax/i, "minimax-color.svg"],
+    [/grok|\bxai\b|x\.ai/i, "xai.svg"],
+    [/cursor/i, "cursor.svg"],
+    [/windsurf/i, "windsurf.svg"],
+    [/trae/i, "trae.svg"],
+    [/kiro/i, "kiro.svg"],
+    [/openrouter/i, "openrouter.svg"],
+    [/silicon|硅基/i, "siliconcloud-color.svg"],
+  ];
+
+  function extractHost(urlStr) {
+    try {
+      const u = new URL(String(urlStr || ""));
+      return u.hostname.replace(/^www\./i, "");
+    } catch {
+      return "";
+    }
+  }
+
+  const INTL_ALL_KEY = "antigravity,gemini_app,gemini_api,google_blog,openai,anthropic,xai,meta,mistral,global_labs,hf_blog,ecosystem";
+  const INTL_SUB_FILTERS = [
+    [INTL_ALL_KEY, "全部国外"],
+    ["antigravity,gemini_app,gemini_api,google_blog", "Google / Gemini"],
+    ["openai", "GPT / OpenAI"],
+    ["anthropic", "Claude / Anthropic"],
+    ["xai", "Grok / xAI"],
+    ["meta,mistral,global_labs,hf_blog,ecosystem", "其他国外"],
+  ];
+
+  const CN_SUB_FILTERS = [
+    ["deepseek,glm,minimax,kimi,seed,qwen,cn_models", "全部国产"],
+    ["glm", "GLM 智谱"],
+    ["deepseek", "DeepSeek"],
+    ["minimax", "MiniMax"],
+    ["kimi", "Kimi"],
+    ["seed", "Seed 豆包"],
+    ["qwen", "Qwen 千问"],
+    ["cn_models", "其他国产"],
+  ];
+
+  const SEED_SVG_HTML =
+    '<svg class="news-pill-ico" viewBox="0 0 24 24" fill="none">' +
+      '<path d="M12 3C7.8 6.4 6 10.1 6 13.5a6 6 0 0 0 12 0C18 10.1 16.2 6.4 12 3z" fill="url(#seedGrad)"/>' +
+      '<path d="M12 8.5v9.5" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/>' +
+      '<defs><linearGradient id="seedGrad" x1="6" y1="3" x2="18" y2="19.5" gradientUnits="userSpaceOnUse"><stop stop-color="#3B82F6"/><stop offset="1" stop-color="#06B6D4"/></linearGradient></defs>' +
+    '</svg>';
+
+  function newsSourceIconHtml(item) {
+    const hay = [item?.sub_group, item?.source_label, item?.title, item?.url].filter(Boolean).join(" ");
+    if (/seed|豆包|bytedance/i.test(hay)) {
+      return SEED_SVG_HTML.replace('class="news-pill-ico"', 'class="news-src-ico"');
+    }
+    for (const [re, file] of NEWS_BRAND_ICONS) {
+      if (re.test(hay)) {
+        return '<img class="news-src-ico" src="/cooperation/hud/assets/icons/' + file + '" alt="" loading="lazy" />';
+      }
+    }
+    const host = extractHost(item?.url) || extractHost(item?.context_url);
+    const letter = esc((String(item?.source_label || host || "A").trim()[0] || "A").toUpperCase());
+    if (host) {
+      const fav = "https://www.google.com/s2/favicons?domain=" + encodeURIComponent(host) + "&sz=32";
+      return '<img class="news-src-ico is-fav" src="' + esc(fav) + '" alt="" loading="lazy" onerror="this.style.display=\'none\';this.nextElementSibling.style.display=\'inline-flex\'" /><span class="news-src-fallback" style="display:none;">' + letter + '</span>';
+    }
+    return '<span class="news-src-fallback">' + letter + '</span>';
+  }
+
+  function filterPillIconHtml(key) {
+    if (key === INTL_ALL_KEY || key === "deepseek,glm,minimax,kimi,seed,qwen,cn_models" || key === "cn_models" || key.startsWith("meta,")) {
+      return "";
+    }
+    if (key === "all") {
+      return activeTab === "hot"
+        ? '<svg class="news-pill-svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/></svg>'
+        : "";
+    }
+    if (key === "aihot_hot") {
+      return '<svg class="news-pill-svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg>';
+    }
+    if (key === "aihot_item") {
+      return '<svg class="news-pill-svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>';
+    }
+    if (key.includes("gemini") || key.includes("google")) {
+      return '<img class="news-pill-ico" src="/cooperation/hud/assets/icons/gemini-color.svg" alt="" />';
+    }
+    if (key === "openai") {
+      return '<img class="news-pill-ico" src="/cooperation/hud/assets/icons/openai.svg" alt="" />';
+    }
+    if (key === "anthropic") {
+      return '<img class="news-pill-ico" src="/cooperation/hud/assets/icons/claude-color.svg" alt="" />';
+    }
+    if (key === "xai") {
+      return '<img class="news-pill-ico" src="/cooperation/hud/assets/icons/xai.svg" alt="" />';
+    }
+    if (key === "glm") return '<img class="news-pill-ico" src="/cooperation/hud/assets/icons/zhipu-color.svg" alt="" />';
+    if (key === "deepseek") return '<img class="news-pill-ico" src="/cooperation/hud/assets/icons/deepseek-color.svg" alt="" />';
+    if (key === "minimax") return '<img class="news-pill-ico" src="/cooperation/hud/assets/icons/minimax-color.svg" alt="" />';
+    if (key === "kimi") return '<img class="news-pill-ico" src="/cooperation/hud/assets/icons/kimi.svg" alt="" />';
+    if (key === "seed") return SEED_SVG_HTML;
+    if (key === "qwen") return '<img class="news-pill-ico" src="/cooperation/hud/assets/icons/qwen-color.svg" alt="" />';
+    return "";
+  }
+
   function renderAntigravityVersionStrip(surfaces) {
     if (!Array.isArray(surfaces) || !surfaces.length) return "";
     const allItems = Array.isArray(feedData?.items) ? feedData.items : [];
@@ -488,22 +604,26 @@
       });
       return matched?.url || "https://antigravity.google/docs/changelog";
     };
+    const shortSurf = (s) => String(s || "").replace(/^Antigravity\s+/i, "").replace(/extensions/i, "Ext");
     return (
-      '<div class="news-version-strip">' +
-        surfaces
-          .map((s) => {
-            const href = resolveSurfaceUrl(s);
-            const tip = "前往官网查看 " + (s.title || ((s.surface || "") + " " + (s.latest_version || "")).trim()) + " 更新详情";
-            return (
-              '<a class="news-ver-cell" href="' + esc(href) + '" target="_blank" rel="noopener noreferrer" title="' + esc(tip) + '">' +
-                '<div class="news-ver-lbl"><span>' + esc(s.surface) + '</span><span class="news-ver-ext" aria-hidden="true">↗</span></div>' +
-                '<div class="news-ver-val">' + esc(s.latest_version || "--") + "</div>" +
-                '<div class="news-ver-date">' + esc(s.latest_date || "") + "</div>" +
-              "</a>"
-            );
-          })
-          .join("") +
-      "</div>"
+      '<div class="news-ver-inline-bar">' +
+        '<span class="news-ver-inline-lbl"><img class="news-ver-ico" src="/cooperation/hud/assets/icons/antigravity-color.svg" alt="" />Antigravity 版本</span>' +
+        '<div class="news-ver-inline-pills">' +
+          surfaces
+            .map((s) => {
+              const href = resolveSurfaceUrl(s);
+              const tip = (s.surface || "") + " " + (s.latest_version || "") + (s.latest_date ? " · " + s.latest_date : "");
+              return (
+                '<a class="news-ver-chip" href="' + esc(href) + '" target="_blank" rel="noopener noreferrer" title="' + esc(tip) + '">' +
+                  '<span class="news-ver-chip-name">' + esc(shortSurf(s.surface)) + '</span>' +
+                  '<b>' + esc(s.latest_version || "--") + '</b>' +
+                  '<span class="news-ver-ext" aria-hidden="true">↗</span>' +
+                '</a>'
+              );
+            })
+            .join("") +
+        '</div>' +
+      '</div>'
     );
   }
 
@@ -617,7 +737,8 @@
         '<div class="news-card-foot">' +
           '<div class="news-meta-left">' +
             '<span class="news-source-pill ' + kindClass + '" title="' + esc(viaTitle) + '">' +
-              esc(item.source_label || "AI 资讯") +
+              newsSourceIconHtml(item) +
+              '<span>' + esc(item.source_label || "AI 资讯") + '</span>' +
             "</span>" +
             tabTagForKept +
             buildMetricsChips(item) +
@@ -648,15 +769,42 @@
     return [...set].slice(0, 8);
   }
 
+  const INTL_KEYS_SET = new Set(INTL_SUB_FILTERS.map((x) => x[0]));
+  const CN_KEYS_SET = new Set(CN_SUB_FILTERS.map((x) => x[0]));
+
   function renderSubFilters() {
     const list = SUB_FILTERS[activeTab];
     let html = "";
+    const isIntlSelected = activeTab === "official" && INTL_KEYS_SET.has(subFilter);
+    const isCnSelected = activeTab === "official" && CN_KEYS_SET.has(subFilter);
     if (list && list.length) {
       html +=
         '<div class="pills news-filter-pills">' +
           list
-            .map(([key, label, tip]) => (
-              '<button type="button" class="pill ' + (subFilter === key ? "active" : "") + '" data-sub-filter="' + key + '"' + (tip ? ' title="' + esc(tip) + '"' : "") + ">" + esc(label) + "</button>"
+            .map(([key, label, tip]) => {
+              const isAct = subFilter === key
+                || (isIntlSelected && key === INTL_ALL_KEY)
+                || (isCnSelected && key.includes("cn_models"));
+              return '<button type="button" class="pill news-brand-pill ' + (isAct ? "active" : "") + '" data-sub-filter="' + key + '"' + (tip ? ' title="' + esc(tip) + '"' : "") + ">" + filterPillIconHtml(key) + "<span>" + esc(label) + "</span></button>";
+            })
+            .join("") +
+        "</div>";
+    }
+    if (isIntlSelected) {
+      html +=
+        '<div class="pills news-filter-pills news-cn-subpills">' +
+          INTL_SUB_FILTERS
+            .map(([key, label]) => (
+              '<button type="button" class="pill news-brand-pill is-sub ' + (subFilter === key ? "active" : "") + '" data-sub-filter="' + key + '">' + filterPillIconHtml(key) + "<span>" + esc(label) + "</span></button>"
+            ))
+            .join("") +
+        "</div>";
+    } else if (isCnSelected) {
+      html +=
+        '<div class="pills news-filter-pills news-cn-subpills">' +
+          CN_SUB_FILTERS
+            .map(([key, label]) => (
+              '<button type="button" class="pill news-brand-pill is-sub ' + (subFilter === key ? "active" : "") + '" data-sub-filter="' + key + '">' + filterPillIconHtml(key) + "<span>" + esc(label) + "</span></button>"
             ))
             .join("") +
         "</div>";
@@ -817,8 +965,6 @@
       if (activeTab === "hot") {
         bodyHtml += renderDailyBriefBanner(feedData.daily);
         bodyHtml += renderCompactResetStrip(feedData.resets || resetsData);
-      } else if (activeTab === "official" && (subFilter === "all" || subFilter.includes("antigravity"))) {
-        bodyHtml += renderAntigravityVersionStrip(feedData.antigravity_surfaces);
       }
       bodyHtml += renderDayTimeline(feedData.days);
     }
