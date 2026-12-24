@@ -168,7 +168,7 @@ try {
 
   const callsWithProxy = [];
   const snapProxy = await probeHost(added.host, {
-    detectProxyFn: async () => ({ type: "socks5", host: "127.0.0.1", port: 7897 }),
+    detectProxyFn: async () => ({ type: "socks5", host: "127.0.0.1", port: 7897, ...(process.platform === "win32" ? { winHelper: "C:\\Program Files\\Git\\mingw64\\bin\\connect.exe" } : {}) }),
     execFileFn: async (_bin, args) => {
       callsWithProxy.push(args);
       return { stdout: sampleOut, stderr: "" };
@@ -176,14 +176,14 @@ try {
   });
   assert.equal(snapProxy.ok, true);
   assert.ok(
-    callsWithProxy[0].some((a) => a === "ProxyCommand=/usr/bin/nc -X 5 -x 127.0.0.1:7897 %h %p"),
+    callsWithProxy[0].some((a) => a === (process.platform === "win32" ? "ProxyCommand=\"C:\\Program Files\\Git\\mingw64\\bin\\connect.exe\" -S 127.0.0.1:7897 %h %p" : "ProxyCommand=/usr/bin/nc -X 5 -x 127.0.0.1:7897 %h %p")),
     "public host should inject SOCKS5 ProxyCommand",
   );
 
   // Fallback to direct SSH if local proxy port refuses connection
   let fallbackCalls = 0;
   const snapFallback = await probeHost(added.host, {
-    detectProxyFn: async () => ({ type: "socks5", host: "127.0.0.1", port: 7897 }),
+    detectProxyFn: async () => ({ type: "socks5", host: "127.0.0.1", port: 7897, ...(process.platform === "win32" ? { winHelper: "C:\\Program Files\\Git\\mingw64\\bin\\connect.exe" } : {}) }),
     execFileFn: async (_bin, args) => {
       fallbackCalls += 1;
       if (fallbackCalls === 1) {
