@@ -73,7 +73,7 @@ try {
   const materializedKeyFile = path.join(getHostKeysDir(), `${added.host.id}.key`);
   const keyText = await fsp.readFile(materializedKeyFile, "utf8");
   assert.ok(keyText.endsWith("\n"), "materialized key must end with newline for OpenSSH");
-  assert.ok(buildSshCliCommand(added.host).includes(`-i '${materializedKeyFile}'`));
+  assert.ok(buildSshCliCommand(added.host).includes(process.platform === "win32" ? `-i "${materializedKeyFile}"` : `-i '${materializedKeyFile}'`));
 
   // 3. Remote probe parser
   const sampleOut = [

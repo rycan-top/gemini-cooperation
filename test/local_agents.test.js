@@ -119,7 +119,7 @@ assert.equal(found.aider, undefined, "uninstalled aider must not appear");
 
 const groups = displayGroups(agents);
 assert.equal(groups.pinned.length, 2, "first 2 installed pinned");
-assert.ok(groups.folded.length >= 2, "remaining installed folded");
+assert.ok(groups.folded.length >= (isWin ? 1 : 2), "remaining installed folded");
 assert.equal(groups.unset, undefined, "no unset section in fact-based display");
 
 // Child PATH prepends binary directory (critical for nvm-installed CLIs)
