@@ -232,6 +232,7 @@ assert.equal(persisted.status, "completed");
 // 9. Unified CDP dispatch -> status -> wait routing
 const fakeApp = path.join(home, "Applications", "Antigravity.app");
 fs.mkdirSync(fakeApp, { recursive: true });
+if (isWin) { const exeDir = path.join(home, "Applications", "Antigravity"); fs.mkdirSync(exeDir, { recursive: true }); fs.writeFileSync(path.join(exeDir, "Antigravity.exe"), "fake"); }
 await detectAgents({ force: true, ...isoScan });
 let cdpPolls = 0;
 _setDesktopRunnerForTest({
