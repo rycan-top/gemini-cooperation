@@ -68,12 +68,19 @@ extension AppDelegate {
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        if let url = navigationAction.request.url,
-           let host = url.host,
-           host != "127.0.0.1" && host != "localhost" && url.scheme != "about" {
-            NSWorkspace.shared.open(url)
-            decisionHandler(.cancel)
-            return
+        if let url = navigationAction.request.url {
+            let scheme = (url.scheme ?? "").lowercased()
+            // Never let blob:/data: download navigations overwrite the SPA page
+            if scheme == "blob" || scheme == "data" {
+                decisionHandler(.cancel)
+                return
+            }
+            if let host = url.host,
+               host != "127.0.0.1" && host != "localhost" && scheme != "about" {
+                NSWorkspace.shared.open(url)
+                decisionHandler(.cancel)
+                return
+            }
         }
         decisionHandler(.allow)
     }

@@ -105,7 +105,7 @@ extension AppDelegate {
     func renderBootLoadingHTML(subtitle: String, showRetry: Bool = false) -> String {
         let isDark = (UserDefaults.standard.string(forKey: "cooperationWindowTheme") ?? "light") == "dark"
         let isSong = (UserDefaults.standard.string(forKey: "cooperationWindowStyle") ?? "song") != "ink"
-        let bg = isDark ? (isSong ? "#1B1C15" : "#0A0A0A") : (isSong ? "#F7F5EA" : "#F4EFE2")
+        let bg = isDark ? (isSong ? "#1B1C15" : "#0A0A0A") : "#FFFFFF"
         let fg = isDark ? "#ECE7D8" : "#1F2320"
         let muted = isDark ? "rgba(236,231,216,0.62)" : "rgba(31,35,32,0.58)"
         let accent = isSong ? "#9E7B2F" : "#B83B2A"

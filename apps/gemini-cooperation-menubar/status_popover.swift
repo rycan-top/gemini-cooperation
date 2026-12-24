@@ -4,10 +4,30 @@ import Cocoa
 // Flat solid Magpie-inspired layout (no frosted glass), blue/purple palette,
 // showing live AI quota summary and remote SSH servers only.
 
-struct PopoverQuotaRow {
+struct PopoverRingItem {
     let label: String
+    let fullLabel: String
     let pct: Double
+    let resetText: String
+    let accentIndex: Int
+}
+
+struct PopoverTrendSeries {
+    let label: String
+    let color: NSColor
+    let values: [Double]
+    let currentPct: Double
+}
+
+struct PopoverQuotaRow {
+    let id: String
+    let label: String
     let detail: String
+    let rings: [PopoverRingItem]
+    let balanceText: String?
+    let errorText: String?
+    let windowHistory: [[Double]]
+    let balanceHistory: [Double]
 }
 
 struct PopoverRemoteHostRow {
@@ -82,20 +102,20 @@ private enum PopoverPalette {
         dark: NSColor(srgbRed: 125/255, green: 132/255, blue: 145/255, alpha: 1.0)
     )
     static let blue = adaptive(
-        light: NSColor(srgbRed: 104/255, green: 155/255, blue: 201/255, alpha: 1.0),
-        dark: NSColor(srgbRed: 166/255, green: 204/255, blue: 240/255, alpha: 1.0)
+        light: NSColor(srgbRed: 37/255, green: 99/255, blue: 235/255, alpha: 1.0),
+        dark: NSColor(srgbRed: 96/255, green: 165/255, blue: 250/255, alpha: 1.0)
     )
     static let purple = adaptive(
-        light: NSColor(srgbRed: 149/255, green: 124/255, blue: 196/255, alpha: 1.0),
-        dark: NSColor(srgbRed: 203/255, green: 184/255, blue: 242/255, alpha: 1.0)
+        light: NSColor(srgbRed: 124/255, green: 58/255, blue: 237/255, alpha: 1.0),
+        dark: NSColor(srgbRed: 167/255, green: 139/255, blue: 250/255, alpha: 1.0)
     )
     static let green = adaptive(
-        light: NSColor(srgbRed: 115/255, green: 163/255, blue: 98/255, alpha: 1.0),
-        dark: NSColor(srgbRed: 180/255, green: 219/255, blue: 160/255, alpha: 1.0)
+        light: NSColor(srgbRed: 22/255, green: 163/255, blue: 74/255, alpha: 1.0),
+        dark: NSColor(srgbRed: 74/255, green: 222/255, blue: 128/255, alpha: 1.0)
     )
     static let indigo = adaptive(
-        light: NSColor(srgbRed: 122/255, green: 140/255, blue: 204/255, alpha: 1.0),
-        dark: NSColor(srgbRed: 178/255, green: 192/255, blue: 242/255, alpha: 1.0)
+        light: NSColor(srgbRed: 79/255, green: 70/255, blue: 229/255, alpha: 1.0),
+        dark: NSColor(srgbRed: 129/255, green: 140/255, blue: 248/255, alpha: 1.0)
     )
 }
 
@@ -316,9 +336,9 @@ private final class SectionHeaderAction: NSButton {
 }
 
 final class MenubarStatusPopoverViewController: NSViewController {
-    private static let popoverWidth: CGFloat = 340
-    private static let contentInnerWidth: CGFloat = 340 - 28
-    private static let cardInnerWidth: CGFloat = 340 - 28 - 24
+    private static let popoverWidth: CGFloat = 368
+    private static let contentInnerWidth: CGFloat = 368 - 28
+    private static let cardInnerWidth: CGFloat = 368 - 28 - 24
 
     private let basePortProvider: () -> Int
     private let onOpenApp: (_ tab: String?) -> Void
@@ -342,6 +362,9 @@ final class MenubarStatusPopoverViewController: NSViewController {
     private let updatedLabel = NSTextField(labelWithString: "")
     private let refreshBtn = NSButton()
     private var isRefreshing = false
+    private var expandedRowIds: Set<String> = []
+    private var cachedQuotaRows: [PopoverQuotaRow] = []
+    private var cachedQuotaError: String?
 
     private func tr(_ zh: String, _ en: String) -> String {
         isEnglish ? en : zh
@@ -453,9 +476,7 @@ final class MenubarStatusPopoverViewController: NSViewController {
         rootStack.addArrangedSubview(quotaHeaderParts.stack)
         quotaHeaderParts.stack.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
-        let quotaCard = makeCardWrapper(stack: quotaStack) { [weak self] in
-            self?.onOpenApp("quota")
-        }
+        let quotaCard = makeCardWrapper(stack: quotaStack, onClick: nil)
         rootStack.addArrangedSubview(quotaCard)
         quotaCard.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
@@ -553,7 +574,7 @@ final class MenubarStatusPopoverViewController: NSViewController {
         return (head, titleLbl, actBtn)
     }
 
-    private func makeCardWrapper(stack: NSStackView, onClick: @escaping () -> Void) -> SolidCardView {
+    private func makeCardWrapper(stack: NSStackView, onClick: (() -> Void)?) -> SolidCardView {
         let card = SolidCardView()
         card.onClick = onClick
         card.translatesAutoresizingMaskIntoConstraints = false
@@ -675,15 +696,66 @@ final class MenubarStatusPopoverViewController: NSViewController {
                 group.leave()
             }
 
-            // 2. Fetch Quota from local server
+            // 2. Fetch Quota from local server (Gemini App + Antigravity)
+            var builtinRows: [PopoverQuotaRow] = []
+            var externalRows: [PopoverQuotaRow] = []
+
             group.enter()
             self.fetchJSON(urlString: "http://127.0.0.1:\(port)/api/cooperation/quota", timeout: 2.5) { obj in
                 if let dict = obj {
-                    quotaRows = self.parseQuotaRows(dict)
+                    builtinRows = self.parseQuotaRows(dict)
                 } else {
                     quotaError = "本地服务暂未响应"
                 }
                 group.leave()
+            }
+
+            // 2b. Fetch all enabled external providers (DeepSeek, Muse, OpenCode Go, Claude, Codex, etc.)
+            group.enter()
+            self.fetchJSON(urlString: "http://127.0.0.1:\(port)/api/cooperation/providers", timeout: 2.5) { obj in
+                guard let cfg = obj?["config"] as? [String: Any],
+                      let providers = cfg["providers"] as? [[String: Any]] else {
+                    group.leave()
+                    return
+                }
+                let enabled = providers.filter {
+                    let id = ($0["id"] as? String ?? "")
+                    let on = ($0["enabled"] as? Bool) == true
+                    return on && id != "gemini"
+                }
+                guard !enabled.isEmpty else {
+                    group.leave()
+                    return
+                }
+                let extGroup = DispatchGroup()
+                let lock = NSLock()
+                var collected: [(Int, PopoverQuotaRow)] = []
+                for (idx, p) in enabled.enumerated() {
+                    let pid = p["id"] as? String ?? ""
+                    let name = (p["name"] as? String ?? pid).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let activeAcctId = p["activeAccountId"] as? String ?? ""
+                    extGroup.enter()
+                    self.postJSON(
+                        urlString: "http://127.0.0.1:\(port)/api/cooperation/providers/quota",
+                        body: ["providerId": pid, "accountId": activeAcctId],
+                        timeout: 3.0
+                    ) { qObj in
+                        let row = self.parseExternalProviderRow(
+                            id: "ext:\(pid)",
+                            name: name,
+                            snapshot: qObj?["snapshot"] as? [String: Any],
+                            history: qObj?["history"] as? [[String: Any]] ?? []
+                        )
+                        lock.lock()
+                        collected.append((idx, row))
+                        lock.unlock()
+                        extGroup.leave()
+                    }
+                }
+                extGroup.notify(queue: .global(qos: .userInitiated)) {
+                    externalRows = collected.sorted(by: { $0.0 < $1.0 }).map(\.1)
+                    group.leave()
+                }
             }
 
             // 3. Fetch Remote Hosts (+ optional live refresh)
@@ -714,6 +786,9 @@ final class MenubarStatusPopoverViewController: NSViewController {
                     schemaNeedsResync: mcpEnabled && schemaNeedsResync,
                     tunnelAlertMsg: mcpEnabled ? tunnelAlertMsg : nil
                 )
+                quotaRows = builtinRows + externalRows
+                self.cachedQuotaRows = quotaRows
+                self.cachedQuotaError = quotaError
                 self.renderQuotas(rows: quotaRows, error: quotaError)
                 self.serverHeaderView?.isHidden = !hostsEnabled
                 self.serverCardView?.isHidden = !hostsEnabled
@@ -773,60 +848,151 @@ final class MenubarStatusPopoverViewController: NSViewController {
         }.resume()
     }
 
+    private func postJSON(urlString: String, body: [String: Any], timeout: TimeInterval, completion: @escaping ([String: Any]?) -> Void) {
+        guard let url = URL(string: urlString),
+              let bodyData = try? JSONSerialization.data(withJSONObject: body) else {
+            completion(nil)
+            return
+        }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: timeout)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = bodyData
+        URLSession.shared.dataTask(with: req) { data, response, error in
+            guard error == nil,
+                  let http = response as? HTTPURLResponse,
+                  http.statusCode == 200,
+                  let data,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                completion(nil)
+                return
+            }
+            completion(json)
+        }.resume()
+    }
+
+    private func shortWindowLabel(_ raw: String) -> String {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = s.lowercased()
+        if lower.contains("5h") || s.contains("5 小时") || s.contains("5小时") || s.contains("当前") { return "5h" }
+        if lower.contains("7d") || s.contains("7 天") || s.contains("7天") || s.contains("周") || lower.contains("week") { return "7d" }
+        if s.contains("月") || lower.contains("month") { return "本月" }
+        return String(s.prefix(4))
+    }
+
+    private func parseExternalProviderRow(id: String, name: String, snapshot: [String: Any]?, history: [[String: Any]]) -> PopoverQuotaRow {
+        guard let snap = snapshot else {
+            return PopoverQuotaRow(id: id, label: name, detail: "等待同步", rings: [], balanceText: nil, errorText: nil, windowHistory: [], balanceHistory: [])
+        }
+        if let err = snap["error"] as? String, !err.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return PopoverQuotaRow(id: id, label: name, detail: err, rings: [], balanceText: nil, errorText: "异常", windowHistory: [], balanceHistory: [])
+        }
+        // Extract balance history if present
+        let balHist: [Double] = history.compactMap { pt in
+            (pt["balance"] as? NSNumber)?.doubleValue
+        }
+        if let bal = snap["balance"] as? [String: Any], let amt = bal["amount"], !(amt is NSNull) {
+            let cur = (bal["currency"] as? String ?? "").uppercased()
+            let sym = cur == "USD" ? "$" : (cur == "CNY" ? "¥" : (cur.isEmpty ? "" : "\(cur) "))
+            return PopoverQuotaRow(id: id, label: name, detail: "账户余额", rings: [], balanceText: "\(sym)\(amt)", errorText: nil, windowHistory: [], balanceHistory: balHist)
+        }
+        if let wins = snap["windows"] as? [[String: Any]], !wins.isEmpty {
+            var rings: [PopoverRingItem] = []
+            var resets: [String] = []
+            for (idx, w) in wins.prefix(4).enumerated() {
+                guard let used = (w["usedPercent"] as? NSNumber)?.doubleValue else { continue }
+                let rem = max(0, min(100, 100.0 - used))
+                let fullLbl = (w["label"] as? String ?? "周期").trimmingCharacters(in: .whitespacesAndNewlines)
+                let lbl = shortWindowLabel(fullLbl)
+                let rl = (w["resetLabel"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                rings.append(PopoverRingItem(label: lbl, fullLabel: fullLbl, pct: rem, resetText: rl, accentIndex: idx))
+                if !rl.isEmpty {
+                    resets.append(rl)
+                }
+            }
+            // Extract per-window remaining % history
+            var winHist: [[Double]] = Array(repeating: [], count: rings.count)
+            for pt in history {
+                if let hw = pt["windows"] as? [[String: Any]] {
+                    for i in 0..<min(rings.count, hw.count) {
+                        if let u = (hw[i]["usedPercent"] as? NSNumber)?.doubleValue {
+                            winHist[i].append(max(0, min(100, 100.0 - u)))
+                        }
+                    }
+                }
+            }
+            let plan = (snap["plan"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let detail = !resets.isEmpty ? resets.prefix(2).joined(separator: " · ") : (plan.isEmpty ? "已同步" : plan)
+            return PopoverQuotaRow(id: id, label: name, detail: detail, rings: rings, balanceText: nil, errorText: nil, windowHistory: winHist, balanceHistory: [])
+        }
+        return PopoverQuotaRow(id: id, label: name, detail: "未配置", rings: [], balanceText: nil, errorText: nil, windowHistory: [], balanceHistory: [])
+    }
+
     private func parseQuotaRows(_ dict: [String: Any]) -> [PopoverQuotaRow] {
         var rows: [PopoverQuotaRow] = []
 
-        // 1) Gemini App official dual-cycle quotas
+        // 1) Gemini App official dual-cycle quotas (clearly labeled "Gemini App")
         if let gApp = dict["gemini_app"] as? [String: Any], (gApp["available"] as? Bool) == true {
+            var rings: [PopoverRingItem] = []
+            var resets: [String] = []
             if let curRem = (gApp["current_remaining_pct"] as? NSNumber)?.doubleValue {
-                let reset = (gApp["current_reset"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                rows.append(PopoverQuotaRow(
-                    label: "Gemini 当前窗口",
-                    pct: curRem,
-                    detail: reset.isEmpty ? "" : "\(reset) 重置"
-                ))
+                let r = (gApp["current_reset"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                rings.append(PopoverRingItem(label: "5h", fullLabel: "5 小时窗口", pct: curRem, resetText: r.isEmpty ? "" : "\(r) 重置", accentIndex: 0))
+                if !r.isEmpty { resets.append("5h \(r)") }
             }
             if let wkRem = (gApp["weekly_remaining_pct"] as? NSNumber)?.doubleValue {
-                let reset = (gApp["weekly_reset"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let r = (gApp["weekly_reset"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                rings.append(PopoverRingItem(label: "7d", fullLabel: "周限额", pct: wkRem, resetText: r.isEmpty ? "" : "\(r) 重置", accentIndex: 1))
+                if !r.isEmpty { resets.append("周 \(r)") }
+            }
+            if !rings.isEmpty {
                 rows.append(PopoverQuotaRow(
-                    label: "Gemini 周额度",
-                    pct: wkRem,
-                    detail: reset.isEmpty ? "" : "\(reset) 重置"
+                    id: "builtin:gemini_app",
+                    label: "Gemini App",
+                    detail: resets.joined(separator: " · "),
+                    rings: rings,
+                    balanceText: nil,
+                    errorText: nil,
+                    windowHistory: [],
+                    balanceHistory: []
                 ))
             }
         }
 
-        // 2) Antigravity / multi-model pools
-        let poolSources = (dict["pools"] as? [[String: Any]]) ?? (dict["agy_pools"] as? [[String: Any]]) ?? []
-        for pool in poolSources {
-            if rows.count >= 4 { break }
-            let title = (pool["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !title.isEmpty else { continue }
-            var pctVal: Double?
-            var detail = ""
-            if let windows = pool["windows"] as? [[String: Any]], !windows.isEmpty {
-                let parsed: [(Double, String)] = windows.compactMap { w in
-                    guard let p = (w["pct"] as? NSNumber)?.doubleValue else { return nil }
-                    let r = (w["reset"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    return (p, r)
+        // 2) Antigravity pools merged into ONE "Antigravity 额度" row (Gemini 5h/7d + built-in Claude 5h/7d)
+        let poolSources = (dict["agy_pools"] as? [[String: Any]]) ?? (dict["pools"] as? [[String: Any]]) ?? []
+        if !poolSources.isEmpty {
+            var agyRings: [PopoverRingItem] = []
+            var agyResets: [String] = []
+            for pool in poolSources {
+                let poolId = (pool["pool"] as? String ?? "").lowercased()
+                let rawTitle = (pool["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let isClaude = poolId.contains("claude") || rawTitle.lowercased().contains("claude")
+                if let windows = pool["windows"] as? [[String: Any]], !windows.isEmpty {
+                    for (idx, w) in windows.enumerated() {
+                        guard let p = (w["pct"] as? NSNumber)?.doubleValue else { continue }
+                        let wl = shortWindowLabel(w["label"] as? String ?? w["kind"] as? String ?? "周期")
+                        let ringLbl = isClaude ? "C \(wl)" : "G \(wl)"
+                        let fullLbl = isClaude ? "Claude \(wl)" : "Gemini \(wl)"
+                        let accentIdx = isClaude ? (idx == 0 ? 1 : 3) : (idx == 0 ? 0 : 2)
+                        let r = (w["reset"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        agyRings.append(PopoverRingItem(label: ringLbl, fullLabel: fullLbl, pct: p, resetText: r, accentIndex: accentIdx))
+                        if !r.isEmpty && agyResets.count < 2 { agyResets.append(r) }
+                    }
                 }
-                if let bottleneck = parsed.min(by: { $0.0 < $1.0 }) {
-                    pctVal = bottleneck.0
-                    detail = bottleneck.1
-                }
             }
-            if pctVal == nil, let p = (pool["pct"] as? NSNumber)?.doubleValue {
-                pctVal = p
-                detail = (pool["reset"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !agyRings.isEmpty {
+                rows.append(PopoverQuotaRow(
+                    id: "builtin:antigravity",
+                    label: "Antigravity 额度",
+                    detail: agyResets.joined(separator: " · "),
+                    rings: agyRings,
+                    balanceText: nil,
+                    errorText: nil,
+                    windowHistory: [],
+                    balanceHistory: []
+                ))
             }
-            if let p = pctVal {
-                rows.append(PopoverQuotaRow(label: title, pct: p, detail: detail))
-            }
-        }
-
-        // 3) Fallback summary pct if no granular rows found
-        if rows.isEmpty, let pct = (dict["pct"] as? NSNumber)?.doubleValue {
-            rows.append(PopoverQuotaRow(label: "综合剩余额度", pct: pct, detail: ""))
         }
 
         return rows
@@ -875,10 +1041,11 @@ final class MenubarStatusPopoverViewController: NSViewController {
     private func quotaColor(remainingPct: Double, index: Int) -> NSColor {
         if remainingPct < 15 { return .systemRed }
         if remainingPct < 40 { return .systemOrange }
-        switch index % 3 {
+        switch index % 4 {
         case 0: return PopoverPalette.blue
         case 1: return PopoverPalette.purple
-        default: return PopoverPalette.green
+        case 2: return PopoverPalette.green
+        default: return PopoverPalette.indigo
         }
     }
 
@@ -950,6 +1117,428 @@ final class MenubarStatusPopoverViewController: NSViewController {
         return stack
     }
 
+    private final class PopoverRingView: NSView {
+        var progress: Double = 0 { didSet { needsDisplay = true } }
+        var ringColor: NSColor = PopoverPalette.blue { didSet { needsDisplay = true } }
+        var pctText: String = "0%" { didSet { needsDisplay = true } }
+
+        override var intrinsicContentSize: NSSize { NSSize(width: 38, height: 38) }
+
+        override func draw(_ dirtyRect: NSRect) {
+            super.draw(dirtyRect)
+            let center = NSPoint(x: bounds.midX, y: bounds.midY)
+            let radius = min(bounds.width, bounds.height) / 2.0 - 3.0
+            let lineWidth: CGFloat = 3.2
+
+            let trackPath = NSBezierPath()
+            trackPath.appendArc(withCenter: center, radius: radius, startAngle: 0, endAngle: 360)
+            trackPath.lineWidth = lineWidth
+            PopoverPalette.track.setStroke()
+            trackPath.stroke()
+
+            let clamped = max(0, min(1, progress))
+            if clamped > 0.001 {
+                let startAngle: CGFloat = 90
+                let endAngle: CGFloat = 90 - CGFloat(clamped * 360.0)
+                let arcPath = NSBezierPath()
+                arcPath.appendArc(withCenter: center, radius: radius, startAngle: startAngle, endAngle: endAngle, clockwise: true)
+                arcPath.lineWidth = lineWidth
+                arcPath.lineCapStyle = .round
+                ringColor.setStroke()
+                arcPath.stroke()
+            }
+
+            let fontSize: CGFloat = bounds.width < 36 ? 8.5 : 9.5
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .semibold),
+                .foregroundColor: PopoverPalette.primaryText,
+            ]
+            let attrStr = NSAttributedString(string: pctText, attributes: attrs)
+            let sz = attrStr.size()
+            attrStr.draw(at: NSPoint(x: center.x - sz.width / 2.0, y: center.y - sz.height / 2.0))
+        }
+    }
+
+    private final class PopoverRowClickableView: NSView {
+        var onClick: (() -> Void)?
+        private var trackingArea: NSTrackingArea?
+        private var isHovered = false {
+            didSet {
+                applyAppearance()
+            }
+        }
+
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            wantsLayer = true
+            layer?.cornerRadius = 8
+            applyAppearance()
+        }
+
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let ta = trackingArea { removeTrackingArea(ta) }
+            let ta = NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            )
+            addTrackingArea(ta)
+            trackingArea = ta
+        }
+
+        override func mouseEntered(with event: NSEvent) {
+            guard onClick != nil else { return }
+            isHovered = true
+        }
+
+        override func mouseExited(with event: NSEvent) {
+            guard onClick != nil else { return }
+            isHovered = false
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            guard let onClick else { return }
+            let pt = convert(event.locationInWindow, from: nil)
+            if bounds.contains(pt) {
+                onClick()
+            }
+        }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            applyAppearance()
+        }
+
+        private func applyAppearance() {
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                layer?.backgroundColor = isHovered ? PopoverPalette.cardHover.cgColor : NSColor.clear.cgColor
+            }
+        }
+    }
+
+    private final class PopoverTrendChartView: NSView {
+        var series: [PopoverTrendSeries] = [] { didSet { needsDisplay = true } }
+        override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: 68) }
+
+        override func draw(_ dirtyRect: NSRect) {
+            super.draw(dirtyRect)
+            guard !series.isEmpty else { return }
+
+            let leftPad: CGFloat = 30
+            let rightPad: CGFloat = 6
+            let topPad: CGFloat = 8
+            let bottomPad: CGFloat = 8
+            let plotW = max(20, bounds.width - leftPad - rightPad)
+            let plotH = max(20, bounds.height - topPad - bottomPad)
+            let nowX = leftPad + plotW * 0.76
+
+            func yForPct(_ pct: Double) -> CGFloat {
+                let c = max(0, min(100, pct))
+                return bottomPad + plotH * CGFloat(c / 100.0)
+            }
+
+            // Gridlines + Y labels (100%, 50%, 0%)
+            let labelAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .regular),
+                .foregroundColor: PopoverPalette.tertiaryText,
+            ]
+            for pct in [100.0, 50.0, 0.0] {
+                let y = yForPct(pct)
+                let grid = NSBezierPath()
+                grid.move(to: NSPoint(x: leftPad, y: y))
+                grid.line(to: NSPoint(x: leftPad + plotW, y: y))
+                grid.lineWidth = 0.75
+                PopoverPalette.divider.setStroke()
+                grid.stroke()
+
+                let txt = NSAttributedString(string: "\(Int(pct))%", attributes: labelAttrs)
+                let sz = txt.size()
+                txt.draw(at: NSPoint(x: leftPad - sz.width - 4, y: y - sz.height / 2.0))
+            }
+
+            // Vertical "Now" line
+            let nowLine = NSBezierPath()
+            nowLine.move(to: NSPoint(x: nowX, y: bottomPad))
+            nowLine.line(to: NSPoint(x: nowX, y: bottomPad + plotH))
+            nowLine.lineWidth = 1.0
+            PopoverPalette.borderHover.setStroke()
+            nowLine.stroke()
+
+            // Series curves + now dot + dashed projection
+            for s in series {
+                let pts: [Double] = s.values.count >= 2 ? s.values : [100.0, s.currentPct]
+                let path = NSBezierPath()
+                let histW = nowX - leftPad
+                for (i, val) in pts.enumerated() {
+                    let frac = pts.count > 1 ? CGFloat(i) / CGFloat(pts.count - 1) : 1.0
+                    let x = leftPad + histW * frac
+                    let y = yForPct(val)
+                    if i == 0 { path.move(to: NSPoint(x: x, y: y)) }
+                    else { path.line(to: NSPoint(x: x, y: y)) }
+                }
+                path.lineWidth = 1.75
+                path.lineCapStyle = .round
+                path.lineJoinStyle = .round
+                s.color.setStroke()
+                path.stroke()
+
+                // Dashed forecast from nowX to right edge
+                let endPct = max(0, s.currentPct - max(2.0, (100.0 - s.currentPct) * 0.25))
+                let proj = NSBezierPath()
+                proj.move(to: NSPoint(x: nowX, y: yForPct(s.currentPct)))
+                proj.line(to: NSPoint(x: leftPad + plotW, y: yForPct(endPct)))
+                proj.lineWidth = 1.25
+                let dash: [CGFloat] = [3.5, 3.0]
+                proj.setLineDash(dash, count: 2, phase: 0)
+                s.color.withAlphaComponent(0.55).setStroke()
+                proj.stroke()
+
+                // Dot at Now
+                let dotRect = NSRect(x: nowX - 3, y: yForPct(s.currentPct) - 3, width: 6, height: 6)
+                let dotPath = NSBezierPath(ovalIn: dotRect)
+                s.color.setFill()
+                dotPath.fill()
+            }
+        }
+    }
+
+    private func makeRingModelRow(_ row: PopoverQuotaRow) -> NSView {
+        let isExpanded = expandedRowIds.contains(row.id)
+        let container = PopoverRowClickableView()
+        container.translatesAutoresizingMaskIntoConstraints = false
+        container.toolTip = isExpanded ? tr("点击收起详情", "Click to collapse") : tr("点击展开额度条与趋势", "Click to expand bars & trend")
+        container.onClick = { [weak self] in
+            guard let self else { return }
+            if self.expandedRowIds.contains(row.id) {
+                self.expandedRowIds.remove(row.id)
+            } else {
+                self.expandedRowIds.insert(row.id)
+            }
+            self.renderQuotas(rows: self.cachedQuotaRows, error: self.cachedQuotaError)
+            self.updatePreferredSize()
+        }
+
+        let outerStack = NSStackView()
+        outerStack.orientation = .vertical
+        outerStack.alignment = .leading
+        outerStack.spacing = 8
+        outerStack.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(outerStack)
+        NSLayoutConstraint.activate([
+            outerStack.topAnchor.constraint(equalTo: container.topAnchor, constant: 4),
+            outerStack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -4),
+            outerStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 4),
+            outerStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -4),
+        ])
+
+        let hStack = NSStackView()
+        hStack.orientation = .horizontal
+        hStack.alignment = .centerY
+        hStack.spacing = 6
+        hStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let leftStack = NSStackView()
+        leftStack.orientation = .vertical
+        leftStack.alignment = .leading
+        leftStack.spacing = 2
+        leftStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let titleRow = NSStackView()
+        titleRow.orientation = .horizontal
+        titleRow.alignment = .centerY
+        titleRow.spacing = 4
+        titleRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let titleLbl = NSTextField(labelWithString: row.label)
+        titleLbl.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        titleLbl.textColor = PopoverPalette.primaryText
+        titleLbl.lineBreakMode = .byTruncatingTail
+        titleLbl.maximumNumberOfLines = 1
+        titleLbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let chevLbl = NSTextField(labelWithString: isExpanded ? "⌃" : "⌄")
+        chevLbl.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+        chevLbl.textColor = PopoverPalette.tertiaryText
+        chevLbl.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        titleRow.addArrangedSubview(titleLbl)
+        titleRow.addArrangedSubview(chevLbl)
+        leftStack.addArrangedSubview(titleRow)
+
+        if !isExpanded && !row.detail.isEmpty {
+            let subLbl = NSTextField(labelWithString: row.detail)
+            subLbl.font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+            subLbl.textColor = PopoverPalette.tertiaryText
+            subLbl.lineBreakMode = .byTruncatingTail
+            subLbl.maximumNumberOfLines = 1
+            subLbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            leftStack.addArrangedSubview(subLbl)
+        }
+
+        let sp = NSView()
+        sp.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        hStack.addArrangedSubview(leftStack)
+        hStack.addArrangedSubview(sp)
+
+        if let bal = row.balanceText {
+            let balLbl = NSTextField(labelWithString: bal)
+            balLbl.font = NSFont.monospacedDigitSystemFont(ofSize: 13.5, weight: .bold)
+            balLbl.textColor = PopoverPalette.primaryText
+            balLbl.setContentCompressionResistancePriority(.required, for: .horizontal)
+            hStack.addArrangedSubview(balLbl)
+        } else if let err = row.errorText {
+            let errLbl = NSTextField(labelWithString: err)
+            errLbl.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+            errLbl.textColor = .systemRed
+            errLbl.setContentCompressionResistancePriority(.required, for: .horizontal)
+            hStack.addArrangedSubview(errLbl)
+        } else if !isExpanded && !row.rings.isEmpty {
+            let displayRings = Array(row.rings.prefix(4))
+            let compact = displayRings.count >= 4
+            let ringSize: CGFloat = compact ? 33 : 38
+            let ringsStack = NSStackView()
+            ringsStack.orientation = .horizontal
+            ringsStack.alignment = .centerY
+            ringsStack.spacing = compact ? 5 : 7
+            ringsStack.setContentCompressionResistancePriority(.required, for: .horizontal)
+            for item in displayRings {
+                let col = quotaColor(remainingPct: item.pct, index: item.accentIndex)
+                let v = NSStackView()
+                v.orientation = .vertical
+                v.alignment = .centerX
+                v.spacing = 1
+
+                let ring = PopoverRingView()
+                ring.progress = item.pct / 100.0
+                ring.ringColor = col
+                ring.pctText = String(format: "%.0f%%", item.pct)
+                ring.translatesAutoresizingMaskIntoConstraints = false
+                ring.widthAnchor.constraint(equalToConstant: ringSize).isActive = true
+                ring.heightAnchor.constraint(equalToConstant: ringSize).isActive = true
+
+                let lbl = NSTextField(labelWithString: item.label)
+                lbl.font = NSFont.systemFont(ofSize: compact ? 8.5 : 9.5, weight: .regular)
+                lbl.textColor = PopoverPalette.tertiaryText
+
+                v.addArrangedSubview(ring)
+                v.addArrangedSubview(lbl)
+                ringsStack.addArrangedSubview(v)
+            }
+            hStack.addArrangedSubview(ringsStack)
+        } else if !isExpanded {
+            let naLbl = NSTextField(labelWithString: "—")
+            naLbl.font = NSFont.systemFont(ofSize: 11)
+            naLbl.textColor = PopoverPalette.tertiaryText
+            hStack.addArrangedSubview(naLbl)
+        }
+
+        outerStack.addArrangedSubview(hStack)
+        hStack.widthAnchor.constraint(equalTo: outerStack.widthAnchor).isActive = true
+
+        // Expanded details: progress bars + trend chart
+        if isExpanded {
+            if !row.rings.isEmpty {
+                let barsStack = NSStackView()
+                barsStack.orientation = .vertical
+                barsStack.alignment = .leading
+                barsStack.spacing = 7
+                barsStack.translatesAutoresizingMaskIntoConstraints = false
+
+                var trendSeries: [PopoverTrendSeries] = []
+                for (wIdx, item) in row.rings.prefix(4).enumerated() {
+                    let col = quotaColor(remainingPct: item.pct, index: item.accentIndex)
+                    let pctStr = String(format: "%.0f%%", item.pct)
+                    let rightText = tr("剩余 \(pctStr)", "\(pctStr) left")
+                    let barRow = makeBarMetricRow(
+                        title: item.fullLabel,
+                        rightText: rightText,
+                        subText: item.resetText,
+                        progress: item.pct / 100.0,
+                        color: col
+                    )
+                    barsStack.addArrangedSubview(barRow)
+                    barRow.widthAnchor.constraint(equalTo: barsStack.widthAnchor).isActive = true
+
+                    let histPts = wIdx < row.windowHistory.count ? row.windowHistory[wIdx] : []
+                    trendSeries.append(PopoverTrendSeries(
+                        label: item.label,
+                        color: col,
+                        values: histPts,
+                        currentPct: item.pct
+                    ))
+                }
+                outerStack.addArrangedSubview(barsStack)
+                barsStack.widthAnchor.constraint(equalTo: outerStack.widthAnchor).isActive = true
+
+                // Trend chart header + chart + axis labels
+                let trendHeader = NSStackView()
+                trendHeader.orientation = .horizontal
+                trendHeader.alignment = .centerY
+                trendHeader.translatesAutoresizingMaskIntoConstraints = false
+                let tTitle = NSTextField(labelWithString: tr("剩余额度走势", "Remaining Trend"))
+                tTitle.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+                tTitle.textColor = PopoverPalette.secondaryText
+                let tSp = NSView()
+                tSp.setContentHuggingPriority(.defaultLow, for: .horizontal)
+                let tSub = NSTextField(labelWithString: tr("虚线为趋势预测", "Dashed = forecast"))
+                tSub.font = NSFont.systemFont(ofSize: 9.5)
+                tSub.textColor = PopoverPalette.tertiaryText
+                trendHeader.addArrangedSubview(tTitle)
+                trendHeader.addArrangedSubview(tSp)
+                trendHeader.addArrangedSubview(tSub)
+                outerStack.addArrangedSubview(trendHeader)
+                trendHeader.widthAnchor.constraint(equalTo: outerStack.widthAnchor).isActive = true
+
+                let chart = PopoverTrendChartView()
+                chart.series = trendSeries
+                chart.translatesAutoresizingMaskIntoConstraints = false
+                outerStack.addArrangedSubview(chart)
+                chart.widthAnchor.constraint(equalTo: outerStack.widthAnchor).isActive = true
+                chart.heightAnchor.constraint(equalToConstant: 68).isActive = true
+
+                // Axis footer
+                let axisRow = NSStackView()
+                axisRow.orientation = .horizontal
+                axisRow.alignment = .centerY
+                axisRow.translatesAutoresizingMaskIntoConstraints = false
+                let aStart = NSTextField(labelWithString: tr("周期开始", "Start"))
+                let aNow = NSTextField(labelWithString: tr("现在", "Now"))
+                let aEnd = NSTextField(labelWithString: tr("下次重置", "Reset"))
+                for l in [aStart, aNow, aEnd] {
+                    l.font = NSFont.systemFont(ofSize: 9)
+                    l.textColor = PopoverPalette.tertiaryText
+                }
+                let sp1 = NSView(); sp1.setContentHuggingPriority(.defaultLow, for: .horizontal)
+                let sp2 = NSView(); sp2.setContentHuggingPriority(.defaultLow, for: .horizontal)
+                axisRow.addArrangedSubview(aStart)
+                axisRow.addArrangedSubview(sp1)
+                axisRow.addArrangedSubview(aNow)
+                axisRow.addArrangedSubview(sp2)
+                axisRow.addArrangedSubview(aEnd)
+                outerStack.addArrangedSubview(axisRow)
+                axisRow.widthAnchor.constraint(equalTo: outerStack.widthAnchor).isActive = true
+            } else if row.balanceText != nil {
+                let noteText = row.balanceHistory.count >= 2
+                    ? tr("按量计费 · 已采样 \(row.balanceHistory.count) 次", "Pay-as-you-go · \(row.balanceHistory.count) samples")
+                    : tr("按量计费账户 · 点击「查看详情 ›」查看完整余额走势", "Pay-as-you-go · click Details › for full history")
+                let note = NSTextField(labelWithString: noteText)
+                note.font = NSFont.systemFont(ofSize: 10.5)
+                note.textColor = PopoverPalette.tertiaryText
+                outerStack.addArrangedSubview(note)
+                note.widthAnchor.constraint(equalTo: outerStack.widthAnchor).isActive = true
+            }
+        }
+
+        return container
+    }
+
     private func renderQuotas(rows: [PopoverQuotaRow], error: String?) {
         clearStack(quotaStack)
         if rows.isEmpty {
@@ -970,36 +1559,7 @@ final class MenubarStatusPopoverViewController: NSViewController {
                 quotaStack.addArrangedSubview(sep)
                 sep.widthAnchor.constraint(equalTo: quotaStack.widthAnchor).isActive = true
             }
-            let pctStr = String(format: "%.0f%%", row.pct)
-            let displayLabel: String = {
-                guard isEnglish else { return row.label }
-                switch row.label {
-                case "Gemini 当前窗口": return "Gemini Current Window"
-                case "Gemini 周额度": return "Gemini Weekly"
-                case "综合剩余额度": return "Overall Quota"
-                case "Gemini 4 双周期池": return "Gemini 4 Dual Pool"
-                case "AGY 内置 Claude 5.5 / OSS 池": return "AGY Built-in Claude 5.5 / OSS"
-                default: return row.label
-                }
-            }()
-            let displayDetail: String = {
-                guard isEnglish else { return row.detail }
-                if row.detail == "5h 滚动周期（满额）" { return "5h rolling window (full)" }
-                if row.detail.hasSuffix(" 后重置") {
-                    return "Resets in " + row.detail.replacingOccurrences(of: " 后重置", with: "")
-                }
-                if row.detail.hasSuffix(" 重置") {
-                    return "Resets " + row.detail.replacingOccurrences(of: " 重置", with: "")
-                }
-                return row.detail
-            }()
-            let v = makeBarMetricRow(
-                title: displayLabel,
-                rightText: pctStr,
-                subText: displayDetail,
-                progress: row.pct / 100.0,
-                color: quotaColor(remainingPct: row.pct, index: idx)
-            )
+            let v = makeRingModelRow(row)
             quotaStack.addArrangedSubview(v)
             v.widthAnchor.constraint(equalTo: quotaStack.widthAnchor).isActive = true
         }
@@ -1155,6 +1715,6 @@ final class MenubarStatusPopoverViewController: NSViewController {
         view.setFrameSize(NSSize(width: Self.popoverWidth, height: view.frame.height))
         view.layoutSubtreeIfNeeded()
         let fitting = view.fittingSize
-        preferredContentSize = NSSize(width: Self.popoverWidth, height: max(220, min(560, fitting.height)))
+        preferredContentSize = NSSize(width: Self.popoverWidth, height: max(220, min(680, fitting.height)))
     }
 }

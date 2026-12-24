@@ -32,6 +32,21 @@ final class DragInterceptWebView: WKWebView {
     var onNonImageFilesDropped: (([String]) -> Void)?
     private static let imageExts: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic", "bmp", "tiff"]
 
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        super.willOpenMenu(menu, with: event)
+        // Single-page app: hide browser Back / Forward / Reload context menu items
+        let blockedIds: Set<String> = [
+            "WKMenuItemIdentifierGoBack",
+            "WKMenuItemIdentifierGoForward",
+            "WKMenuItemIdentifierReload",
+        ]
+        for item in menu.items.reversed() {
+            if let id = item.identifier?.rawValue, blockedIds.contains(id) {
+                menu.removeItem(item)
+            }
+        }
+    }
+
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         if extractNonImagePaths(from: sender.draggingPasteboard).isEmpty == false {
             return .copy

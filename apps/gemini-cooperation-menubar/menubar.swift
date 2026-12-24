@@ -211,16 +211,11 @@ extension AppDelegate {
 
     func applyWindowTheme(_ theme: String, style: String = "song") {
         guard let panel else { return }
-        let isSong = style != "ink"
         if theme == "dark" {
-            panel.backgroundColor = isSong
-                ? NSColor(srgbRed: 0.107, green: 0.112, blue: 0.083, alpha: 1.0) // 宋韵玄金暗卷 #1B1C15
-                : NSColor(srgbRed: 0.039, green: 0.039, blue: 0.039, alpha: 1.0) // 玄墨朱砂 #0A0A0A
+            panel.backgroundColor = NSColor(srgbRed: 18.0/255.0, green: 19.0/255.0, blue: 22.0/255.0, alpha: 1.0) // 纯净中性深灰 #121316
             panel.appearance = NSAppearance(named: .darkAqua)
         } else {
-            panel.backgroundColor = isSong
-                ? NSColor(srgbRed: 0.969, green: 0.961, blue: 0.918, alpha: 1.0) // 宋韵暖米白 #F7F5EA
-                : NSColor(srgbRed: 0.957, green: 0.937, blue: 0.886, alpha: 1.0) // 烟波素宣 #F4EFE2
+            panel.backgroundColor = NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 1.0) // 纯白 #FFFFFF
             panel.appearance = NSAppearance(named: .aqua)
         }
     }
