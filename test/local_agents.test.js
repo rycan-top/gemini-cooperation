@@ -28,17 +28,17 @@ const {
   _setDesktopRunnerForTest,
 } = await import("../src/tools/local_agents.js");
 
-// 1. Recognition dictionary: 8 CLI + 5 desktop, channels assigned, no auto-approve flags
+// 1. Recognition dictionary: 8 CLI + 4 desktop (no VS Code), channels assigned, no auto-approve flags
 assert.equal(AGENT_DICTIONARY, AGENT_PRESETS);
-assert.equal(AGENT_DICTIONARY.length, 13);
+assert.equal(AGENT_DICTIONARY.length, 12);
 assert.equal(AGENT_DICTIONARY.filter((p) => p.kind === "cli").length, 8);
-assert.equal(AGENT_DICTIONARY.filter((p) => p.kind === "desktop").length, 5);
+assert.equal(AGENT_DICTIONARY.filter((p) => p.kind === "desktop").length, 4);
 const byId = Object.fromEntries(AGENT_DICTIONARY.map((p) => [p.id, p]));
 assert.equal(byId["antigravity-desktop"].channel, "cdp");
 assert.equal(byId["gemini-app"].channel, "queue");
 assert.equal(byId["claude-desktop"].channel, "none");
 assert.equal(byId["cursor"].channel, "none");
-assert.equal(byId["vscode"].channel, "none");
+assert.equal(byId["vscode"], undefined);
 for (const p of AGENT_DICTIONARY) {
   if (!p.buildArgs) continue;
   const args = p.buildArgs("hello", "m").join(" ");
@@ -136,7 +136,7 @@ setAgentEnabled("claude", false);
 const agents2 = await detectAgents({ force: true, ...isoScan });
 assert.equal(agents2.find((a) => a.id === "claude").enabled, false);
 setAgentEnabled("claude", true);
-assert.throws(() => setAgentEnabled("vscode", true), /暂不支持直接派单/);
+assert.throws(() => setAgentEnabled("cursor", true), /暂不支持直接派单/);
 assert.throws(() => setAgentEnabled("gemini-app", true), /暂不支持直接派单/);
 await detectAgents({ force: true, ...isoScan });
 

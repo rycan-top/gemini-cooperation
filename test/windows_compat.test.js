@@ -109,7 +109,7 @@ try {
   assert.equal(winAgentMap.codex?.binary, codexCmd);
   assert.equal(winAgentMap["antigravity-desktop"]?.bundle, antigravityExe);
   assert.equal(winAgentMap.cursor?.bundle, cursorExe);
-  assert.equal(winAgentMap.vscode?.bundle, vscodeExe);
+  assert.equal(winAgentMap.vscode, undefined);
   assert.equal(winAgentMap["claude-desktop"]?.bundle, claudeExe);
   _setQuotaLoaderForTest(null);
 

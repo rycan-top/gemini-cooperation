@@ -102,8 +102,9 @@ assert.ok(mcpViewAt !== -1 && groupsAt > mcpViewAt && groupsAt < catalogAt,
   "scenario group overview lives in 工具与能力 section above the full tool catalog");
 assert.ok(!hudHtml.includes('id="btnToggleAllMcpFolds"'),
   "MCP tab must not include the removed toggle-all folds button");
-assert.ok(!/<details[^>]*class="[^"]*mcp-fold[^"]*"[^>]*\bopen\b/.test(hudHtml),
-  "all MCP tab folds must be collapsed by default");
+const openMcpFolds = [...hudHtml.matchAll(/<details[^>]*class="[^"]*mcp-fold[^"]*"[^>]*open[^>]*>/g)].map((m) => m[0]);
+assert.ok(openMcpFolds.every((tag) => tag.includes("mcpFoldLocalAgents")),
+  "MCP folds collapsed by default except local agents");
 
 
 // switch_tool_profile: model self-switch toggles enabled set + persists .env

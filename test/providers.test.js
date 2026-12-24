@@ -5,7 +5,7 @@ import path from "node:path";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-providers-"));
 process.env.GC_PROVIDERS_DIR = dir;
-const { loadProvidersConfig, saveProvidersConfig, publicProvidersView, setAccountSecret, fetchQuota, sanitizeConfig, probeCodexLocalQuota, probeClaudeLocalQuota, scanInstalledProviders } =
+const { loadProvidersConfig, saveProvidersConfig, publicProvidersView, setAccountSecret, fetchQuota, sanitizeConfig, probeCodexLocalQuota, probeClaudeLocalQuota, scanInstalledProviders, enrichWindowPace, getQuotaHistory, fetchOpenCodeGoQuota, parseZhipuPlanQuota, parseKimiCodeQuota, parseMiniMaxPlanQuota } =
   await import("../src/cooperation/providers.js");
 
 // defaults: gemini+muse enabled only
@@ -175,5 +175,72 @@ assert.equal(scanned.find(x => x.id === "muse")?.detected, true);
 assert.equal(scanned.find(x => x.id === "windsurf")?.detected, false);
 try { fs.rmSync(scanHome, { recursive: true, force: true }); } catch {}
 try { fs.rmSync(scanApps, { recursive: true, force: true }); } catch {}
+
+// OpenCode Go multi-window (5h / 7d / Month) + pace + quota history persistence
+const ocRes = await fetchOpenCodeGoQuota("oc-test-key", async () => ({
+  ok: true,
+  json: async () => ({
+    usage: {
+      rolling: { status: "ok", percent: 0, resetsAt: new Date(Date.now() + 5 * 3600e3).toISOString() },
+      weekly: { status: "ok", percent: 2, resetsAt: new Date(Date.now() + 3.5 * 86400e3).toISOString() },
+      monthly: { status: "ok", percent: 10, resetsAt: new Date(Date.now() + 20 * 86400e3).toISOString() },
+    },
+  }),
+}));
+assert.equal(ocRes.ok, true);
+assert.equal(ocRes.windows.length, 3);
+assert.equal(ocRes.windows[0].label, "5 小时");
+assert.equal(ocRes.windows[1].label, "7 天");
+assert.equal(ocRes.windows[2].label, "本月");
+assert.ok(typeof ocRes.windows[1].pacePct === "number" && ocRes.windows[1].pacePct > 0);
+
+// enrichWindowPace calculates surplus/deficit cleanly
+const paceWin = enrichWindowPace({ label: "7 天", usedPercent: 60, resetAt: new Date(Date.now() + 5 * 86400e3).toISOString() });
+assert.ok(typeof paceWin.elapsedPct === "number" && paceWin.elapsedPct > 20 && paceWin.elapsedPct < 35);
+assert.ok(typeof paceWin.pacePct === "number" && paceWin.pacePct < 0);
+
+// Quota history recorded on fetchQuota
+const hist = getQuotaHistory("deepseek", ds.accounts[0].id, 30);
+assert.ok(Array.isArray(hist) && hist.length >= 1);
+assert.equal(hist[0].balance, 12.34);
+
+// Mainstream domestic & international provider parsers (GLM / Kimi Code / MiniMax / OpenRouter)
+const zhipuPlan = parseZhipuPlanQuota({
+  success: true,
+  data: {
+    level: "pro",
+    limits: [
+      { type: "TOKENS_LIMIT", unit: 3, number: 5, percentage: 12, nextResetTime: Date.now() + 3 * 3600e3 },
+      { type: "TOKENS_LIMIT", unit: 6, number: 1, percentage: 40, nextResetTime: Date.now() + 4 * 86400e3 },
+      { type: "TIME_LIMIT", unit: 5, number: 1, percentage: 5, nextResetTime: Date.now() + 20 * 86400e3 },
+    ],
+  },
+});
+assert.equal(zhipuPlan.plan, "pro");
+assert.equal(zhipuPlan.windows.length, 3);
+assert.equal(zhipuPlan.windows[0].label, "5 小时");
+assert.equal(zhipuPlan.windows[1].label, "7 天");
+
+const kimiPlan = parseKimiCodeQuota({
+  limits: [{ window: { duration: 5, timeUnit: "TIME_UNIT_HOUR" }, detail: { limit: 100, used: 25, resetTime: new Date(Date.now() + 2 * 3600e3).toISOString() } }],
+  usage: { limit: 1000, used: 200, resetTime: new Date(Date.now() + 5 * 86400e3).toISOString() },
+});
+assert.equal(kimiPlan.windows.length, 2);
+assert.equal(kimiPlan.windows[0].usedPercent, 25);
+assert.equal(kimiPlan.windows[1].usedPercent, 20);
+
+const mmPlan = parseMiniMaxPlanQuota({
+  base_resp: { status_code: 0 },
+  model_remains: [{
+    model_name: "MiniMax-M2.5",
+    current_interval_remaining_percent: 82,
+    end_time: Date.now() + 3 * 3600e3,
+    current_weekly_remaining_percent: 65,
+    weekly_end_time: Date.now() + 4 * 86400e3,
+  }],
+});
+assert.equal(mmPlan.windows.length, 2);
+assert.equal(mmPlan.windows[0].usedPercent, 18);
+assert.equal(mmPlan.windows[1].usedPercent, 35);
 
 console.log("providers.test.js PASS");
