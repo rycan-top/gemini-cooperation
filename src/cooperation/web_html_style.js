@@ -34,20 +34,23 @@ export const COOPERATION_STYLE = `  :root {
     --danger: #C8282B;
     --danger-soft: rgba(200, 40, 43, 0.14);
     --danger-border: rgba(200, 40, 43, 0.44);
-    /* 额度专用高辨识语义色（水墨暗色：青竹绿 / 琥珀金 / 朱砂红） */
-    --q-track: rgba(240, 237, 230, 0.12);
-    --q-ok: #60A5FA;
-    --q-ok-grad: linear-gradient(90deg, #3B82F6, #60A5FA);
-    --q-ok-glow: 0 0 8px rgba(96, 165, 250, 0.34);
-    --q-purple: #A78BFA;
-    --q-purple-grad: linear-gradient(90deg, #7C3AED, #A78BFA);
-    --q-purple-glow: 0 0 8px rgba(167, 139, 250, 0.34);
-    --q-warn: #FB923C;
-    --q-warn-grad: linear-gradient(90deg, #EA580C, #FB923C);
-    --q-warn-glow: 0 0 8px rgba(251, 146, 60, 0.34);
-    --q-danger: #F87171;
-    --q-danger-grad: linear-gradient(90deg, #DC2626, #F87171);
-    --q-danger-glow: 0 0 8px rgba(248, 113, 113, 0.38);
+    /* 额度专用浅色冰晶语义色（水墨暗色：浅蓝 / 浅紫 / 浅绿 / 柔橙 / 柔红） */
+    --q-track: rgba(240, 237, 230, 0.11);
+    --q-ok: #A6CCF0;
+    --q-ok-grad: linear-gradient(90deg, #8AB8E4, #B6D7F5);
+    --q-ok-glow: 0 0 8px rgba(166, 204, 240, 0.22);
+    --q-purple: #CBB8F2;
+    --q-purple-grad: linear-gradient(90deg, #B29AE4, #D8C9F6);
+    --q-purple-glow: 0 0 8px rgba(203, 184, 242, 0.22);
+    --q-green: #B4DBA0;
+    --q-green-grad: linear-gradient(90deg, #98C782, #C5E4B4);
+    --q-green-glow: 0 0 8px rgba(180, 219, 160, 0.22);
+    --q-warn: #EEB27E;
+    --q-warn-grad: linear-gradient(90deg, #DDA06A, #F3C498);
+    --q-warn-glow: 0 0 8px rgba(238, 178, 126, 0.24);
+    --q-danger: #E89494;
+    --q-danger-grad: linear-gradient(90deg, #D47A7A, #EEA9A9);
+    --q-danger-glow: 0 0 8px rgba(232, 148, 148, 0.26);
     --q-danger-track: rgba(200, 40, 43, 0.22);
     --q-danger-border: rgba(240, 82, 85, 0.48);
     --src-official: #F0EDE6;
@@ -119,19 +122,22 @@ export const COOPERATION_STYLE = `  :root {
     --danger: #B51F24;
     --danger-soft: rgba(181, 31, 36, 0.10);
     --danger-border: rgba(181, 31, 36, 0.38);
-    /* 额度专用高辨识语义色（水墨浅色：松烟黛绿 / 赭石藤黄 / 朱砂红） */
-    --q-track: rgba(28, 24, 18, 0.10);
-    --q-ok: #2563EB;
-    --q-ok-grad: linear-gradient(90deg, #2563EB, #3B82F6);
+    /* 额度专用浅色冰晶语义色（水墨浅色：浅蓝 / 浅紫 / 浅绿 / 柔橙 / 柔红） */
+    --q-track: rgba(28, 24, 18, 0.08);
+    --q-ok: #689BC9;
+    --q-ok-grad: linear-gradient(90deg, #9DC4E8, #B8D6F2);
     --q-ok-glow: none;
-    --q-purple: #7C3AED;
-    --q-purple-grad: linear-gradient(90deg, #6D28D9, #8B5CF6);
+    --q-purple: #957CC4;
+    --q-purple-grad: linear-gradient(90deg, #C2ADE8, #D7C6F4);
     --q-purple-glow: none;
-    --q-warn: #EA580C;
-    --q-warn-grad: linear-gradient(90deg, #D97706, #F97316);
+    --q-green: #73A362;
+    --q-green-grad: linear-gradient(90deg, #AED396, #C8E3B4);
+    --q-green-glow: none;
+    --q-warn: #D9884E;
+    --q-warn-grad: linear-gradient(90deg, #E8B180, #F2C9A2);
     --q-warn-glow: none;
-    --q-danger: #DC2626;
-    --q-danger-grad: linear-gradient(90deg, #B91C1C, #EF4444);
+    --q-danger: #D16969;
+    --q-danger-grad: linear-gradient(90deg, #E39595, #EEB3B3);
     --q-danger-glow: none;
     --q-danger-track: rgba(196, 36, 42, 0.13);
     --q-danger-border: rgba(196, 36, 42, 0.38);
@@ -183,20 +189,23 @@ export const COOPERATION_STYLE = `  :root {
     --danger: #D9635B;
     --danger-soft: rgba(217, 99, 91, 0.14);
     --danger-border: rgba(217, 99, 91, 0.42);
-    /* 额度专用高辨识语义色（宋韵暗色：汝窑翡翠青 / 泥金琥珀 / 宋瓷朱砂） */
-    --q-track: rgba(212, 176, 98, 0.13);
-    --q-ok: #60A5FA;
-    --q-ok-grad: linear-gradient(90deg, #3B82F6, #60A5FA);
-    --q-ok-glow: 0 0 8px rgba(96, 165, 250, 0.34);
-    --q-purple: #A78BFA;
-    --q-purple-grad: linear-gradient(90deg, #7C3AED, #A78BFA);
-    --q-purple-glow: 0 0 8px rgba(167, 139, 250, 0.34);
-    --q-warn: #FB923C;
-    --q-warn-grad: linear-gradient(90deg, #EA580C, #FB923C);
-    --q-warn-glow: 0 0 8px rgba(251, 146, 60, 0.34);
-    --q-danger: #F87171;
-    --q-danger-grad: linear-gradient(90deg, #DC2626, #F87171);
-    --q-danger-glow: 0 0 8px rgba(248, 113, 113, 0.38);
+    /* 额度专用浅色冰晶语义色（宋韵暗色：浅蓝 / 浅紫 / 浅绿 / 柔橙 / 柔红） */
+    --q-track: rgba(212, 176, 98, 0.12);
+    --q-ok: #A6CCF0;
+    --q-ok-grad: linear-gradient(90deg, #8AB8E4, #B6D7F5);
+    --q-ok-glow: 0 0 8px rgba(166, 204, 240, 0.22);
+    --q-purple: #CBB8F2;
+    --q-purple-grad: linear-gradient(90deg, #B29AE4, #D8C9F6);
+    --q-purple-glow: 0 0 8px rgba(203, 184, 242, 0.22);
+    --q-green: #B4DBA0;
+    --q-green-grad: linear-gradient(90deg, #98C782, #C5E4B4);
+    --q-green-glow: 0 0 8px rgba(180, 219, 160, 0.22);
+    --q-warn: #EEB27E;
+    --q-warn-grad: linear-gradient(90deg, #DDA06A, #F3C498);
+    --q-warn-glow: 0 0 8px rgba(238, 178, 126, 0.24);
+    --q-danger: #E89494;
+    --q-danger-grad: linear-gradient(90deg, #D47A7A, #EEA9A9);
+    --q-danger-glow: 0 0 8px rgba(232, 148, 148, 0.26);
     --q-danger-track: rgba(217, 99, 91, 0.22);
     --q-danger-border: rgba(238, 106, 98, 0.46);
     --src-official: #7CA4B8;
@@ -250,19 +259,22 @@ export const COOPERATION_STYLE = `  :root {
     --danger: #B53A32;
     --danger-soft: rgba(181, 58, 50, 0.09);
     --danger-border: rgba(181, 58, 50, 0.36);
-    /* 额度专用高辨识语义色（宋韵浅色：天青石绿 / 古金琥珀 / 朱砂） */
-    --q-track: rgba(154, 116, 43, 0.12);
-    --q-ok: #2563EB;
-    --q-ok-grad: linear-gradient(90deg, #2563EB, #3B82F6);
+    /* 额度专用浅色冰晶语义色（宋韵浅色：浅蓝 / 浅紫 / 浅绿 / 柔橙 / 柔红） */
+    --q-track: rgba(154, 116, 43, 0.10);
+    --q-ok: #689BC9;
+    --q-ok-grad: linear-gradient(90deg, #9DC4E8, #B8D6F2);
     --q-ok-glow: none;
-    --q-purple: #7C3AED;
-    --q-purple-grad: linear-gradient(90deg, #6D28D9, #8B5CF6);
+    --q-purple: #957CC4;
+    --q-purple-grad: linear-gradient(90deg, #C2ADE8, #D7C6F4);
     --q-purple-glow: none;
-    --q-warn: #EA580C;
-    --q-warn-grad: linear-gradient(90deg, #D97706, #F97316);
+    --q-green: #73A362;
+    --q-green-grad: linear-gradient(90deg, #AED396, #C8E3B4);
+    --q-green-glow: none;
+    --q-warn: #D9884E;
+    --q-warn-grad: linear-gradient(90deg, #E8B180, #F2C9A2);
     --q-warn-glow: none;
-    --q-danger: #DC2626;
-    --q-danger-grad: linear-gradient(90deg, #B91C1C, #EF4444);
+    --q-danger: #D16969;
+    --q-danger-grad: linear-gradient(90deg, #E39595, #EEB3B3);
     --q-danger-glow: none;
     --q-danger-track: rgba(194, 56, 48, 0.13);
     --q-danger-border: rgba(194, 56, 48, 0.38);
@@ -398,7 +410,7 @@ export const COOPERATION_STYLE = `  :root {
     border-color: var(--accent);
     box-shadow: var(--focus-ring);
   }
-  :root[data-style="song"] .quota-bar-fill:not(.warn):not(.danger):not(.purple) {
+  :root[data-style="song"] .quota-bar-fill:not(.warn):not(.danger):not(.purple):not(.green) {
     background: var(--q-ok-grad);
     box-shadow: var(--q-ok-glow);
     opacity: 1;
@@ -1894,6 +1906,7 @@ export const COOPERATION_STYLE = `  :root {
     transition: width 240ms ease, background-color 200ms ease;
   }
   .quota-bar-fill.purple { background: var(--q-purple-grad); box-shadow: var(--q-purple-glow); opacity: 1; }
+  .quota-bar-fill.green { background: var(--q-green-grad); box-shadow: var(--q-green-glow); opacity: 1; }
   .quota-bar-fill.warn { background: var(--q-warn-grad); box-shadow: var(--q-warn-glow); opacity: 1; }
   .quota-bar-fill.danger { background: var(--q-danger-grad); box-shadow: var(--q-danger-glow); opacity: 1; }
   .quota-popover {

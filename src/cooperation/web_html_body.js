@@ -988,6 +988,18 @@ flowchart LR
   <div class="settings-group">
     <div class="settings-row">
       <div class="settings-row-info">
+        <div class="settings-row-label">界面语言</div>
+        <div class="settings-row-desc">在简体中文与 English 之间实时切换界面文案。</div>
+      </div>
+      <div class="settings-row-actions">
+        <div class="style-seg" role="group" aria-label="界面语言">
+          <button id="btnLangZh" class="style-seg-btn active" type="button">中文</button>
+          <button id="btnLangEn" class="style-seg-btn" type="button">English</button>
+        </div>
+      </div>
+    </div>
+    <div class="settings-row">
+      <div class="settings-row-info">
         <div class="settings-row-label">美学风格</div>
         <div class="settings-row-desc">宋代工笔（暖米白宣纸 · 描金石青 · 四角梅兰竹菊）与水墨风（纯墨五色 · 双态山水画卷）自由切换。</div>
       </div>

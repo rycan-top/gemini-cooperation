@@ -1307,7 +1307,7 @@
     }
     const mdEl = document.getElementById("mdInput");
     let raw = String(mdEl?.value || "").trim();
-    if (!raw || raw.startsWith("# 示例预览")) {
+    if (!raw || raw.startsWith("# 示例预览") || raw.startsWith("# Sample Preview")) {
       try {
         const clipRes = await api("/api/cooperation/clipboard");
         const clipText = String(clipRes?.text || "").trim();
@@ -1317,7 +1317,7 @@
         }
       } catch {}
     }
-    if (!raw || raw.startsWith("# 示例预览")) {
+    if (!raw || raw.startsWith("# 示例预览") || raw.startsWith("# Sample Preview")) {
       toast("预览区和剪贴板均无调研内容，请先复制 Gemini 回答");
       return;
     }

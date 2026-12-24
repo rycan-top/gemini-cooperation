@@ -101,6 +101,7 @@ import {
   platformCapabilities,
   readClipboard,
   runPlatformCommand,
+  setNativeNotificationHandler,
   unsupportedResult,
   writeClipboard,
   zipDirectoryCommand,
@@ -190,8 +191,28 @@ const VENDOR_MIME = {
 
 const COOPERATION_TOKEN = crypto.randomBytes(24).toString("hex");
 const sseClients = new Set();
+const nativeSseClients = new Set();
 let versionPollTimer = null;
 let lastObservedDataVersion = null;
+
+setNativeNotificationHandler(({ title, body, sound } = {}) => {
+  if (!nativeSseClients.size) return { ok: false, reason: "no_native_client" };
+  const payload = `event: desktop_notify\ndata: ${JSON.stringify({
+    title: String(title || "Gemini Cooperation"),
+    body: String(body || ""),
+    sound: String(sound || "Glass"),
+  })}\n\n`;
+  for (const res of nativeSseClients) {
+    try {
+      res.write(payload);
+      return { ok: true, channel: "native-app" };
+    } catch {
+      nativeSseClients.delete(res);
+      sseClients.delete(res);
+    }
+  }
+  return { ok: false, reason: "native_write_failed" };
+});
 
 export function getCooperationToken() {
   return COOPERATION_TOKEN;
@@ -536,7 +557,9 @@ export async function handleCooperationRequest(req, res, pathname, url) {
       Connection: "keep-alive",
     });
     res.write(`event: ready\ndata: ${JSON.stringify({ ok: true })}\n\n`);
+    const isNativeClient = url?.searchParams?.get("native") === "1";
     sseClients.add(res);
+    if (isNativeClient) nativeSseClients.add(res);
     ensureVersionPolling();
     const heartbeat = setInterval(() => {
       try {
@@ -548,6 +571,7 @@ export async function handleCooperationRequest(req, res, pathname, url) {
     req.on("close", () => {
       clearInterval(heartbeat);
       sseClients.delete(res);
+      nativeSseClients.delete(res);
     });
     return true;
   }
@@ -907,6 +931,10 @@ export async function handleCooperationRequest(req, res, pathname, url) {
         setSetting("news_extra_sources_enabled", body.news_extra_sources_enabled ? "1" : "0");
       }
       if (body.hosts_enabled !== undefined) setSetting("hosts_enabled", body.hosts_enabled ? "1" : "0");
+      if (body.ui_language !== undefined) {
+        const nextLang = String(body.ui_language || "").toLowerCase().startsWith("en") ? "en" : "zh";
+        setSetting("ui_language", nextLang);
+      }
       if (body.onboarding_completed !== undefined) {
         setSetting("onboarding_completed", body.onboarding_completed ? "1" : "0");
       }

@@ -21,8 +21,12 @@ export function renderCooperationHtml(token) {
     const p = new URLSearchParams(location.search);
     const s = p.get("style") || localStorage.getItem("gemini_cooperation_style_v1") || "song";
     const t = p.get("theme") || localStorage.getItem("gemini_cooperation_theme_ink_v2") || "light";
+    const l = p.get("lang") || localStorage.getItem("gemini_cooperation_lang_v1") || "zh";
+    const normLang = String(l).toLowerCase().startsWith("en") ? "en" : "zh";
     document.documentElement.setAttribute("data-style", s === "ink" ? "ink" : "song");
     document.documentElement.setAttribute("data-theme", t === "dark" ? "dark" : "light");
+    document.documentElement.setAttribute("data-lang", normLang);
+    document.documentElement.lang = normLang === "en" ? "en" : "zh-CN";
   } catch {}
 })();
 </script>
@@ -48,6 +52,7 @@ ${CLIENT_SETTINGS}
 <script src="/cooperation/hud/news.js"></script>
 <script src="/cooperation/hud/ops.js"></script>
 <script src="/cooperation/hud/hosts.js"></script>
+<script src="/cooperation/hud/i18n.js"></script>
 </body>
 </html>`;
 }

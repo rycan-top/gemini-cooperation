@@ -48,15 +48,20 @@ export const CLIENT_SCRIPT_PART = `
     const d = new Date(t - new Date().getTimezoneOffset() * 60000);
     return d.toISOString().slice(0, 16);
   }
-  function provBarColor(remPct, preferPurple = false) {
-    if (remPct <= 15) return "var(--q-danger,#dc2626)";
-    if (remPct <= 40) return "var(--q-warn,#ea580c)";
-    return preferPurple ? "var(--q-purple,#7c3aed)" : "var(--q-ok,#2563eb)";
+  const PROV_ACCENTS = ["ok", "purple", "green"];
+  function provBarColor(remPct, accent = "ok") {
+    if (remPct <= 15) return "var(--q-danger,#d16969)";
+    if (remPct <= 40) return "var(--q-warn,#d9884e)";
+    if (accent === true || accent === "purple") return "var(--q-purple,#957cc4)";
+    if (accent === "green") return "var(--q-green,#73a362)";
+    return "var(--q-ok,#689bc9)";
   }
-  function provBarGrad(remPct, preferPurple = false) {
-    if (remPct <= 15) return "var(--q-danger-grad,#dc2626)";
-    if (remPct <= 40) return "var(--q-warn-grad,#ea580c)";
-    return preferPurple ? "var(--q-purple-grad,#7c3aed)" : "var(--q-ok-grad,#2563eb)";
+  function provBarGrad(remPct, accent = "ok") {
+    if (remPct <= 15) return "var(--q-danger-grad,#e39595)";
+    if (remPct <= 40) return "var(--q-warn-grad,#e8b180)";
+    if (accent === true || accent === "purple") return "var(--q-purple-grad,#c2ade8)";
+    if (accent === "green") return "var(--q-green-grad,#aed396)";
+    return "var(--q-ok-grad,#9dc4e8)";
   }
   function provFormatLocalHm(iso) {
     const t = Date.parse(iso);
@@ -303,7 +308,8 @@ export const CLIENT_SCRIPT_PART = `
     const addAcctOpen = provAddAcctOpenSet.has(pid);
     const keyEditOpen = provKeyEditOpenSet.has(pid);
     const calOpen = provCalOpenSet.has(pid);
-    const primaryPurple = cardIdx % 2 === 1;
+    const primaryAccent = PROV_ACCENTS[cardIdx % PROV_ACCENTS.length];
+    const secondaryAccent = PROV_ACCENTS[(cardIdx + 1) % PROV_ACCENTS.length];
 
     const fmtAcctPillLabel = (a) => {
       const lbl = String(a.label || "").trim();
@@ -351,7 +357,7 @@ export const CLIENT_SCRIPT_PART = `
       } else if (snap && snap.balance && snap.balance.amount !== null && snap.balance.amount !== undefined) {
         card += '<div class="prov-balance-hero">' +
           '<span class="card-meta">账户可用余额</span>' +
-          '<strong class="prov-balance-val" style="color:' + provBarColor(100, primaryPurple) + ';">' + esc(snap.balance.amount) + ' <span style="font-size:13px;font-weight:600;opacity:0.85;">' + esc(snap.balance.currency || "") + '</span></strong>' +
+          '<strong class="prov-balance-val" style="color:' + provBarColor(100, primaryAccent) + ';">' + esc(snap.balance.amount) + ' <span style="font-size:13px;font-weight:600;opacity:0.85;">' + esc(snap.balance.currency || "") + '</span></strong>' +
         '</div>';
       } else {
         card += '<div class="card-meta" style="padding:4px 0;">' + esc(snap?.note || "正在查询余额…") + '</div>';
@@ -371,11 +377,11 @@ export const CLIENT_SCRIPT_PART = `
           '<div class="quota-win-meta">' +
             '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(w.label || "主周期") + '</span>' +
             '<span class="prov-pct-inline">' +
-              '<strong class="quota-pct-num" style="color:' + provBarColor(remPct, primaryPurple) + ';">剩余 ' + remPct + '%</strong>' +
+              '<strong class="quota-pct-num" style="color:' + provBarColor(remPct, primaryAccent) + ';">剩余 ' + remPct + '%</strong>' +
               '<span class="card-meta">(' + usedPct + '% 已用)</span>' +
             '</span>' +
           '</div>' +
-          '<div class="quota-bar-lg"><div class="quota-bar-fill" style="width:' + remPct + '%;background:' + provBarGrad(remPct, primaryPurple) + ';"></div></div>' +
+          '<div class="quota-bar-lg"><div class="quota-bar-fill" style="width:' + remPct + '%;background:' + provBarGrad(remPct, primaryAccent) + ';"></div></div>' +
           (resetText ? '<div class="card-meta" style="margin-top:2px;font-variant-numeric:tabular-nums;">' + resetText + '</div>' : '') +
         '</div>';
       }
@@ -387,11 +393,11 @@ export const CLIENT_SCRIPT_PART = `
           '<div class="quota-win-meta">' +
             '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(w2.label || "第二周期") + '</span>' +
             '<span class="prov-pct-inline">' +
-              '<strong class="quota-pct-num" style="color:' + provBarColor(rem2, !primaryPurple) + ';">剩余 ' + rem2 + '%</strong>' +
+              '<strong class="quota-pct-num" style="color:' + provBarColor(rem2, secondaryAccent) + ';">剩余 ' + rem2 + '%</strong>' +
               '<span class="card-meta">(' + used2 + '% 已用)</span>' +
             '</span>' +
           '</div>' +
-          '<div class="quota-bar-lg"><div class="quota-bar-fill" style="width:' + rem2 + '%;background:' + provBarGrad(rem2, !primaryPurple) + ';"></div></div>' +
+          '<div class="quota-bar-lg"><div class="quota-bar-fill" style="width:' + rem2 + '%;background:' + provBarGrad(rem2, secondaryAccent) + ';"></div></div>' +
           (reset2 ? '<div class="card-meta" style="margin-top:2px;font-variant-numeric:tabular-nums;">' + reset2 + '</div>' : '') +
         '</div>';
       }

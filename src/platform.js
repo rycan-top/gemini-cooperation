@@ -479,6 +479,17 @@ export function notificationCommand(title, message, options = {}) {
   return null;
 }
 
+let nativeNotificationHandler = null;
+
+/**
+ * Register a native desktop host notification handler (e.g. macOS Swift app
+ * UNUserNotificationCenter via SSE bridge) so notifications display the real
+ * Gemini Cooperation App icon instead of osascript's Script Editor icon.
+ */
+export function setNativeNotificationHandler(fn) {
+  nativeNotificationHandler = typeof fn === "function" ? fn : null;
+}
+
 /**
  * Best-effort desktop notification. Never throws: resolves
  * { ok: true } or an unsupportedResult marker.
@@ -487,6 +498,18 @@ export async function sendNotification(title, message, options = {}) {
   const platform = options.platform || process.platform;
   if (process.env.MAC_MCP_DISABLE_NOTIFY === "1" && !options.force) {
     return { ok: false, skipped: true, platform };
+  }
+  if (platform === "darwin" && nativeNotificationHandler && !options.execFile) {
+    try {
+      const res = await nativeNotificationHandler({
+        title: String(title || "Gemini Cooperation"),
+        body: String(message || ""),
+        sound: String(options.sound || "Glass"),
+      });
+      if (res?.ok) return { ok: true, channel: "native-app", platform };
+    } catch {
+      // Fall through to osascript fallback when native host is unavailable
+    }
   }
   const cmd = notificationCommand(title, message, { ...options, platform });
   if (!cmd || !cmd.file) return unsupportedResult("notification", platform);
@@ -791,6 +814,17 @@ export async function notify(title, body, {
   logger = console,
   timeoutMs = 5000,
 } = {}) {
+  if (platform === "darwin" && nativeNotificationHandler && !execFileFn) {
+    try {
+      const res = await nativeNotificationHandler({
+        title: String(title ?? "").trim() || "Gemini Cooperation",
+        body: String(body ?? "").trim(),
+      });
+      if (res?.ok) return { ok: true, channel: "native-app" };
+    } catch {
+      // Fall through to osascript fallback
+    }
+  }
   const cmd = buildNotifyCommand(title, body, { platform });
   if (!cmd) {
     logger?.warn?.(`[notify] no desktop notifier for ${platform}: ${title} — ${body}`);

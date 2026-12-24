@@ -2290,6 +2290,10 @@ button.mcp-layer-chip:focus-visible {
   color: var(--q-purple);
 }
 
+.quota-pct-num.green {
+  color: var(--q-green);
+}
+
 .quota-pct-num.warn {
   color: var(--q-warn);
 }
@@ -2304,6 +2308,10 @@ button.mcp-layer-chip:focus-visible {
 
 #view-quota .ink-dot.purple {
   background: var(--q-purple);
+}
+
+#view-quota .ink-dot.green {
+  background: var(--q-green);
 }
 
 #view-quota .ink-dot.warn {
@@ -2595,8 +2603,8 @@ button.mcp-layer-chip:focus-visible {
 }
 
 .prov-check-tile.is-checked {
-  border-color: color-mix(in srgb, var(--q-ok, #2563eb) 48%, var(--border));
-  background: color-mix(in srgb, var(--q-ok, #2563eb) 6%, var(--panel-solid, var(--panel)));
+  border-color: color-mix(in srgb, var(--q-ok, #689bc9) 48%, var(--border));
+  background: color-mix(in srgb, var(--q-ok, #689bc9) 6%, var(--panel-solid, var(--panel)));
 }
 
 .prov-check-tile-top {
@@ -2611,7 +2619,7 @@ button.mcp-layer-chip:focus-visible {
   height: 14px;
   margin: 0;
   flex-shrink: 0;
-  accent-color: var(--q-ok, #2563eb);
+  accent-color: var(--q-ok, #689bc9);
   cursor: pointer;
 }
 
@@ -2842,7 +2850,7 @@ button.mcp-layer-chip:focus-visible {
 }
 
 .quota-acct-pill.good {
-  color: var(--q-ok, #2563eb);
+  color: var(--q-ok, #689bc9);
   font-weight: 600;
 }
 

@@ -5,6 +5,9 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 
+process.env.MAC_MCP_DISABLE_NOTIFY = "1";
+process.env.GC_DISABLE_QUOTA_NOTIFY = "1";
+
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "gemini-cooperation-hud-test-"));
 const repoDir = path.join(tmpRoot, "sample-repo");
 fs.mkdirSync(repoDir, { recursive: true });

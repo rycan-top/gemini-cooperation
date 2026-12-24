@@ -1,0 +1,259 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import vm from "node:vm";
+import { renderCooperationHtml } from "../src/cooperation/web_html.js";
+
+const hasCJK = (s) => /[\u4e00-\u9fff]/.test(String(s || ""));
+
+function loadI18nApi() {
+  const src = fs.readFileSync("src/cooperation/hud/i18n.js", "utf8");
+  const sandbox = {
+    window: { addEventListener() {}, dispatchEvent() {} },
+    document: {
+      documentElement: { getAttribute() { return null; }, setAttribute() {}, dataset: {}, lang: "zh-CN" },
+      readyState: "complete",
+      body: null,
+      getElementById() { return null; },
+      querySelectorAll() { return []; },
+      addEventListener() {},
+    },
+    localStorage: { getItem() { return "zh"; }, setItem() {} },
+    MutationObserver: class { observe() {} disconnect() {} },
+    CustomEvent: class {},
+    NodeFilter: { SHOW_TEXT: 4, SHOW_ELEMENT: 1 },
+    fetch: async () => ({ ok: true }),
+    setTimeout,
+    clearTimeout,
+    console,
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(src, sandbox);
+  return sandbox.window.__COOPERATION_I18N__;
+}
+
+function extractHtmlStrings(html) {
+  const texts = new Set();
+  const attrs = new Set();
+  const clean = html
+    .replace(/<script[\s\S]*?<\/script>/gi, "")
+    .replace(/<style[\s\S]*?<\/style>/gi, "");
+  for (const m of clean.matchAll(/\b(?:placeholder|title|aria-label)="([^"]+)"/g)) {
+    const v = m[1].replace(/\s+/g, " ").trim();
+    if (hasCJK(v)) attrs.add(v);
+  }
+  for (const m of clean.matchAll(/>([^<>]+)</g)) {
+    const v = m[1]
+      .replace(/&middot;/g, "·")
+      .replace(/&bull;/g, "•")
+      .replace(/&times;/g, "×")
+      .replace(/&rarr;/g, "→")
+      .replace(/&nbsp;/g, " ")
+      .replace(/&amp;/g, "&")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (hasCJK(v)) texts.add(v);
+  }
+  return { texts: [...texts], attrs: [...attrs] };
+}
+
+const api = loadI18nApi();
+const html = renderCooperationHtml("test-token");
+
+// 1. Settings dialog (#syncDialog) must have 100% coverage (only literal "中文" toggle stays Chinese)
+const syncMatch = html.match(/<dialog id="syncDialog"[\s\S]*?<\/dialog>/);
+assert.ok(syncMatch, "#syncDialog must exist in rendered HTML");
+const syncRes = extractHtmlStrings(syncMatch[0]);
+const syncMissText = syncRes.texts.filter((s) => s !== "中文" && hasCJK(api.translateText(s)));
+const syncMissAttr = syncRes.attrs.filter((s) => hasCJK(api.translateText(s)));
+assert.deepEqual(syncMissText, [], `#syncDialog untranslated text: ${syncMissText.join(" | ")}`);
+assert.deepEqual(syncMissAttr, [], `#syncDialog untranslated attrs: ${syncMissAttr.join(" | ")}`);
+
+// 2. Entire rendered HTML (all tabs + all dialogs + onboarding + audit + MCP + hosts) must have 0 untranslated strings
+const allRes = extractHtmlStrings(html);
+const allMissText = allRes.texts.filter((s) => s !== "中文" && hasCJK(api.translateText(s)));
+const allMissAttr = allRes.attrs.filter((s) => hasCJK(api.translateText(s)));
+assert.deepEqual(allMissText, [], `HTML untranslated text: ${allMissText.join(" | ")}`);
+assert.deepEqual(allMissAttr, [], `HTML untranslated attrs: ${allMissAttr.join(" | ")}`);
+
+// 3. Dynamic UI strings across Settings, Quota, Providers, MCP, Hosts, News
+const dynamicSamples = [
+  ["当前 v1.5.15", "Current v1.5.15"],
+  ["当前版本 v1.5.15（底层壳 v1.5.14）", "Version v1.5.15 (Shell v1.5.14)"],
+  ["已开启 · 全部模型 · 20%", "Enabled · All Pools · 20%"],
+  ["当前：素宣描金（切至玄金暗卷）", "Light · Switch to Dark"],
+  ["当前：已开启（点击关闭）", "On (click to hide)"],
+  ["当前：卡片模式（切为紧凑）", "Cards (switch to Compact)"],
+  ["Google 生态余额与福利（当前：Google AI Pro）", "Google Ecosystem Credits & Perks (Google AI Pro)"],
+  ["已勾选 2 个模型 · 本机检测到 5 个软件/配置", "2 selected · 5 detected locally"],
+  ["本地 MCP 服务 (127.0.0.1:3847) · 在线", "Local MCP (127.0.0.1:3847) · Online"],
+  ["检查时间 01:37:04 · 密钥 已填私钥", "Checked 01:37:04 · Auth: Inline Key"],
+  ["0/1 在线 · 01:37:08", "0/1 online · 01:37:08"],
+  ["• Key 已连通", "• Key Connected"],
+  ["★ 星标置顶", "★ Starred"],
+  ["未归类", "Uncategorized"],
+  ["✦ 跟随当前：热点标签层级展示", "✦ Follow Active: 热点标签层级展示"],
+  ["$10 赠金/月 · Key 已连通（50 模型）", "$10 credit/mo · Key Connected (50 models)"],
+  ["套餐参考：1,000 积分 / 月", "Plan Ref: 1,000 credits / mo"],
+  ["套餐参考：200 单元 / 月", "Plan Ref: 200 units / mo"],
+  ["套餐参考：5 TB 云存储", "Plan Ref: 5 TB Cloud Storage"],
+  ["周限额重置时间：12月23日", "Weekly reset: Dec 23"],
+  ["本地 :3847 与公网隧道（ngrok）均已连通", "Local :3847 & Public Tunnel (ngrok) connected"],
+  ["Claude Opus 5.5, Claude Sonnet 5.5（Antigravity 内置额度，非 Claude 官网订阅；独立 5h + 1周双池，与 Gemini 互不占用）", "Claude Opus 5.5, Claude Sonnet 5.5 (Antigravity built-in pool, not Claude.ai; independent 5h + weekly windows)"],
+  ["无感通道待就绪（优先 A: Chrome 扩展 / 备选 B: ⌘M 最小化 Gemini 用量窗） · 11:14:29", "Auto-sync idle (Channel A: Chrome ext / Channel B: ⌘M minimized Gemini Usage) · 11:14:29"],
+  ["全量未提交 (12 文件 · +192 −29)", "All Uncommitted (12 files · +192 −29)"],
+  ["全部 (0)", "All (0)"],
+  ["只读 (42)", "Read-only (42)"],
+  ["写/执行 (32)", "Write/Exec (32)"],
+  ["5h: 5h 滚动周期（满额） · 周: 7天滚动周期（满额） · Claude Opus 5.5, Claude Sonnet 5.5（Antigravity 内置额度，非 Claude 官网订阅；独立 5h + 1周双池，与 Gemini 互不占用）", "5h: 5h rolling window (full) · Weekly: 7d rolling window (full) · Claude Opus 5.5, Claude Sonnet 5.5 (Antigravity built-in pool, not Claude.ai; independent 5h + weekly windows)"],
+  ["提示词已保存", "Prompt saved"],
+  ["已填入队列（↵ 发送）", "Inserted into Queue (↵ to send)"],
+  ["共 74 个工具 · 远程冻结 15 核心门面 · 点击卡片仅看对应工具", "74 tools total · 15 core facade frozen remotely · Click a card to filter"],
+  ["编程研发", "Coding"],
+  ["读文件与检索", "File Read & Search"],
+  ["63/63 源在线 ▾", "63/63 sources online ▾"],
+  ["行业精华速览 · 11 条", "Industry Highlights · 11 items"],
+  ["13 条", "13 items"],
+  ["12 条未读", "12 unread"],
+  ["仅看未读", "Unread Only"],
+  ["额度重置 · Claude", "Quota Reset · Claude"],
+  ["重置卡已发放", "Reset pass issued"],
+  ["缓存快照（A/B 未在线）", "Cached Snapshot"],
+  ["官网可看已用", "Check Usage Online"],
+  ["重置时间：12:58", "Resets: 12:58"],
+  ["重置时间：Dec 30 at 18:58", "Resets: Dec 30 at 18:58"],
+  ["已勾选", "Showing"],
+  ["个模型 · 本机检测到", "models · Found"],
+  ["个软件/配置", "local apps/configs"],
+  ["允许并更新", "Allow & Update"],
+  ["暂不更新", "Not Now"],
+  ["连接失败：fetch failed", "Connection failed: fetch failed"],
+  ["自动复用 gemini-api 钥匙串 Key（AQ.A…xNlQ）· 点「配置」重新检查", "Reusing gemini-api keyring Key (AQ.A…xNlQ) · Click Configure to re-check"],
+  ["Tailscale (未装)", "Tailscale (Not installed)"],
+  ["✓ 固定地址 · 重启自恢复 · 已授权 3 个客户端", "✓ Static URL · Auto-restores · 3 client(s) authorized"],
+  ["未开启 · 写工具目前仅受 OAuth 2.1 与 /audit 紧急暂停开关保护", "Off · Write tools are protected only by OAuth 2.1 & Audit E-Stop"],
+  ["4 项可查余额 · 6 项其他福利", "4 tracked credits · 6 perks"],
+  ["昨天 21:48", "Yesterday 21:48"],
+  ["今天 14:20", "Today 14:20"],
+  ["Gemini Cooperation v1.5.15 已是最新版本，无需更新。", "Gemini Cooperation v1.5.15 is already the latest version."],
+  ["当前版本 v1.5.15，检测到新版本 v1.6.0。是否允许下载并安装此次更新？", "Current v1.5.15 → New version v1.6.0 is available. Allow downloading and installing this update?"],
+  ["中文", "中文"],
+];
+for (const [zh, expected] of dynamicSamples) {
+  assert.equal(api.translateText(zh), expected, `translateText(${zh})`);
+}
+
+// 4. Strict DOM round-trip test (catches DOMStringMap hyphen errors like dataset["i18nOrig_aria-label"])
+function makeStrictDataset() {
+  return new Proxy({}, {
+    set(target, prop, value) {
+      if (typeof prop === "string" && /-[a-z]/.test(prop)) {
+        throw new SyntaxError(`Invalid DOMStringMap key: ${prop}`);
+      }
+      target[prop] = String(value);
+      return true;
+    },
+  });
+}
+
+function makeEl(tag, attrs = {}, children = []) {
+  const attrMap = new Map(Object.entries(attrs));
+  const el = {
+    nodeType: 1,
+    tagName: tag.toUpperCase(),
+    dataset: makeStrictDataset(),
+    getAttribute: (k) => (attrMap.has(k) ? attrMap.get(k) : null),
+    setAttribute: (k, v) => attrMap.set(k, String(v)),
+    children,
+  };
+  for (const c of children) c.parentElement = el;
+  return el;
+}
+
+function makeText(val) {
+  return { nodeType: 3, nodeValue: val, parentElement: null };
+}
+
+{
+  const navText = makeText("额度");
+  const navEl = makeEl("nav", { "aria-label": "功能分区", title: "设置与同步" }, [navText]);
+  const settingsTitle = makeText("设置与同步");
+  const langBtnZhText = makeText("中文");
+  const inputEl = makeEl("input", { placeholder: "搜索会话…" });
+  const textareaUserText = makeText("用户输入不翻译");
+  const textareaEl = makeEl("textarea", {
+    placeholder: "输入消息，输入 & 续接历史会话，@ 提及扩展/MCP，/ 调用模板或 /handoff，⌘V 粘贴图片…（↵ 发送，⇧↵ 换行）",
+  }, [textareaUserText]);
+  const syncDialog = makeEl("dialog", { id: "syncDialog", "aria-label": "设置与同步" }, [settingsTitle, langBtnZhText, inputEl, textareaEl]);
+  const bodyEl = makeEl("body", {}, [navEl, syncDialog]);
+
+  const allNodes = [];
+  (function flatten(n) {
+    for (const c of n.children || []) {
+      allNodes.push(c);
+      if (c.nodeType === 1) flatten(c);
+    }
+  })(bodyEl);
+
+  const src = fs.readFileSync("src/cooperation/hud/i18n.js", "utf8");
+  let persistedLang = null;
+  const domSandbox = {
+    window: { addEventListener() {}, dispatchEvent() {} },
+    document: {
+      title: "Gemini Cooperation · 本地协作面板",
+      documentElement: { getAttribute() { return null; }, setAttribute() {}, dataset: makeStrictDataset(), lang: "zh-CN" },
+      readyState: "complete",
+      body: bodyEl,
+      getElementById() { return null; },
+      querySelectorAll(sel) { return sel === "dialog" ? [syncDialog] : []; },
+      addEventListener() {},
+      createTreeWalker(root) {
+        const list = [];
+        (function walk(n) {
+          for (const c of n.children || []) {
+            list.push(c);
+            if (c.nodeType === 1) walk(c);
+          }
+        })(root);
+        let idx = 0;
+        return { nextNode: () => (idx < list.length ? list[idx++] : null) };
+      },
+    },
+    localStorage: { getItem() { return "zh"; }, setItem() {} },
+    MutationObserver: class { observe() {} disconnect() {} },
+    CustomEvent: class {},
+    NodeFilter: { SHOW_TEXT: 4, SHOW_ELEMENT: 1, FILTER_ACCEPT: 1, FILTER_REJECT: 2 },
+    fetch: async (_url, init) => { persistedLang = JSON.parse(init.body).ui_language; return { ok: true }; },
+    requestAnimationFrame: (fn) => fn(),
+    setTimeout,
+    clearTimeout,
+    console,
+  };
+  domSandbox.globalThis = domSandbox;
+  vm.runInNewContext(src, domSandbox);
+
+  domSandbox.window.__COOPERATION_I18N__.setLang("en", { persistLocal: true, persistServer: true });
+  assert.equal(domSandbox.document.title, "Gemini Cooperation · Local Workspace");
+  assert.equal(navEl.getAttribute("aria-label"), "Navigation");
+  assert.equal(navEl.getAttribute("title"), "Settings & Sync");
+  assert.equal(navText.nodeValue, "Quota");
+  assert.equal(settingsTitle.nodeValue, "Settings & Sync");
+  assert.equal(langBtnZhText.nodeValue, "中文");
+  assert.equal(inputEl.getAttribute("placeholder"), "Search chats…");
+  assert.equal(textareaEl.getAttribute("placeholder"), "Message Gemini… (& resume chat, @ mention, / templates or /handoff, ⌘V paste image)");
+  assert.equal(textareaUserText.nodeValue, "用户输入不翻译");
+  assert.equal(syncDialog.getAttribute("aria-label"), "Settings & Sync");
+  assert.equal(persistedLang, "en");
+
+  // Toggle back to Chinese — must restore losslessly
+  domSandbox.window.__COOPERATION_I18N__.setLang("zh", { persistLocal: true, persistServer: true });
+  assert.equal(domSandbox.document.title, "Gemini Cooperation · 本地协作面板");
+  assert.equal(navEl.getAttribute("aria-label"), "功能分区");
+  assert.equal(navText.nodeValue, "额度");
+  assert.equal(settingsTitle.nodeValue, "设置与同步");
+  assert.equal(inputEl.getAttribute("placeholder"), "搜索会话…");
+  assert.equal(persistedLang, "zh");
+}
+
+console.log(`i18n.test.js passed (${allRes.texts.length} HTML texts + ${allRes.attrs.length} HTML attrs + strict DOM round-trip verified 100%)`);

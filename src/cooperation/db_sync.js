@@ -382,6 +382,8 @@ export function getAllSettings() {
     news_extra_sources_enabled: map.news_extra_sources_enabled === "1",
     // Remote SSH server monitor defaults ON inside 「更多」; explicit "0" hides it and stops polling.
     hosts_enabled: map.hosts_enabled !== "0",
+    // UI language: "zh" (Simplified Chinese, default) or "en" (English).
+    ui_language: map.ui_language === "en" ? "en" : "zh",
     onboarding_completed: map.onboarding_completed === "1",
     auto_check_updates: map.auto_check_updates !== "0",
     auto_hot_update: map.auto_hot_update !== "0",

@@ -292,6 +292,7 @@ export const CLIENT_SCRIPT_PART = `(() => {
       }
     }, 2500);
   }
+  window.__cooperationToast = toast;
 
   function esc(str) {
     return String(str || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
