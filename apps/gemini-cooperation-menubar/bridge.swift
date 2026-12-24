@@ -396,7 +396,7 @@ extension AppDelegate {
         }
 
         if message.name == "testReplyNotify" {
-            postReplyCompleteNotification(sessionTitle: "测试通知")
+            postReplyCompleteNotification(sessionTitle: tr("测试通知", "Test Notification"))
             return
         }
 
@@ -451,6 +451,15 @@ extension AppDelegate {
             UserDefaults.standard.set(style, forKey: "cooperationWindowStyle")
             DispatchQueue.main.async { [weak self] in
                 self?.applyWindowTheme(theme, style: style)
+            }
+            return
+        }
+
+        if message.name == "setUiLanguage" {
+            let body = message.body as? [String: Any] ?? [:]
+            let lang = (body["lang"] as? String ?? "zh").lowercased().hasPrefix("en") ? "en" : "zh"
+            DispatchQueue.main.async { [weak self] in
+                self?.applyUiLanguage(lang)
             }
             return
         }

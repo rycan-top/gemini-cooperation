@@ -49,6 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     var dockMenuItem: NSMenuItem!
     var launchAtLoginMenuItem: NSMenuItem!
     var autoCheckUpdatesEnabled = true
+    var uiLanguage: String = "zh"
     var appDidBecomeActiveObserver: NSObjectProtocol?
     var panelDidBecomeKeyObserver: NSObjectProtocol?
     var axApiDistributedObserver: NSObjectProtocol?
@@ -200,6 +201,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         }
         if UserDefaults.standard.object(forKey: "autoCheckUpdatesEnabled") != nil {
             autoCheckUpdatesEnabled = UserDefaults.standard.bool(forKey: "autoCheckUpdatesEnabled")
+        }
+        if let savedLang = UserDefaults.standard.string(forKey: "cooperationUiLanguage"), !savedLang.isEmpty {
+            uiLanguage = savedLang.lowercased().hasPrefix("en") ? "en" : "zh"
         }
         setupUpdater()
         setupNotifications()

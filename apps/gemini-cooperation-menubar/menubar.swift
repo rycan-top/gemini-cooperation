@@ -26,46 +26,61 @@ extension AppDelegate {
         }
     }
 
+    func tr(_ zh: String, _ en: String) -> String {
+        uiLanguage == "en" ? en : zh
+    }
+
+    func applyUiLanguage(_ lang: String) {
+        let next = lang.lowercased().hasPrefix("en") ? "en" : "zh"
+        uiLanguage = next
+        UserDefaults.standard.set(next, forKey: "cooperationUiLanguage")
+        setupMainMenu()
+        pinMenuItem?.title = tr("窗口始终置顶", "Always on Top")
+        notifyMenuItem?.title = tr("回复完成时系统通知", "Notify on Reply Complete")
+        dockMenuItem?.title = tr("在 Dock 中显示图标", "Show Dock Icon")
+        launchAtLoginMenuItem?.title = tr("开机自动启动", "Launch at Login")
+    }
+
     func setupMainMenu() {
         let mainMenu = NSMenu()
 
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu()
-        let aboutItem = NSMenuItem(title: "关于 Gemini Cooperation", action: #selector(showAboutPanel), keyEquivalent: "")
+        let aboutItem = NSMenuItem(title: tr("关于 Gemini Cooperation", "About Gemini Cooperation"), action: #selector(showAboutPanel), keyEquivalent: "")
         aboutItem.target = self
         appMenu.addItem(aboutItem)
-        let updateItem = NSMenuItem(title: "检查更新…", action: #selector(checkForUpdatesAction), keyEquivalent: "")
+        let updateItem = NSMenuItem(title: tr("检查更新…", "Check for Updates…"), action: #selector(checkForUpdatesAction), keyEquivalent: "")
         updateItem.target = self
         appMenu.addItem(updateItem)
-        let onbItem = NSMenuItem(title: "首次启动向导…", action: #selector(openOnboardingWizardAction), keyEquivalent: "")
+        let onbItem = NSMenuItem(title: tr("首次启动向导…", "Onboarding Guide…"), action: #selector(openOnboardingWizardAction), keyEquivalent: "")
         onbItem.target = self
         appMenu.addItem(onbItem)
         appMenu.addItem(NSMenuItem.separator())
-        let toggleWinItem = NSMenuItem(title: "显示 / 隐藏主窗口", action: #selector(togglePanel), keyEquivalent: "")
+        let toggleWinItem = NSMenuItem(title: tr("显示 / 隐藏主窗口", "Show / Hide Main Window"), action: #selector(togglePanel), keyEquivalent: "")
         toggleWinItem.target = self
         appMenu.addItem(toggleWinItem)
         appMenu.addItem(NSMenuItem.separator())
-        appMenu.addItem(withTitle: "退出 Gemini Cooperation", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: tr("退出 Gemini Cooperation", "Quit Gemini Cooperation"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appMenuItem.submenu = appMenu
         mainMenu.addItem(appMenuItem)
 
         let editMenuItem = NSMenuItem()
-        let editMenu = NSMenu(title: "编辑")
-        editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
-        let redoItem = NSMenuItem(title: "重做", action: Selector(("redo:")), keyEquivalent: "Z")
+        let editMenu = NSMenu(title: tr("编辑", "Edit"))
+        editMenu.addItem(withTitle: tr("撤销", "Undo"), action: Selector(("undo:")), keyEquivalent: "z")
+        let redoItem = NSMenuItem(title: tr("重做", "Redo"), action: Selector(("redo:")), keyEquivalent: "Z")
         redoItem.keyEquivalentModifierMask = [.command, .shift]
         editMenu.addItem(redoItem)
         editMenu.addItem(NSMenuItem.separator())
-        editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        editMenu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(withTitle: tr("剪切", "Cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: tr("拷贝", "Copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: tr("粘贴", "Paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: tr("全选", "Select All"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editMenuItem.submenu = editMenu
         mainMenu.addItem(editMenuItem)
 
         let windowMenuItem = NSMenuItem()
-        let windowMenu = NSMenu(title: "窗口")
-        windowMenu.addItem(withTitle: "隐藏窗口", action: #selector(togglePanel), keyEquivalent: "w")
+        let windowMenu = NSMenu(title: tr("窗口", "Window"))
+        windowMenu.addItem(withTitle: tr("隐藏窗口", "Hide Window"), action: #selector(togglePanel), keyEquivalent: "w")
         windowMenuItem.submenu = windowMenu
         mainMenu.addItem(windowMenuItem)
 
@@ -86,19 +101,19 @@ extension AppDelegate {
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
 
-        pinMenuItem = NSMenuItem(title: "窗口始终置顶", action: #selector(togglePinOnTop), keyEquivalent: "")
+        pinMenuItem = NSMenuItem(title: tr("窗口始终置顶", "Always on Top"), action: #selector(togglePinOnTop), keyEquivalent: "")
         pinMenuItem.target = self
         pinMenuItem.state = isPinnedOnTop ? .on : .off
 
-        notifyMenuItem = NSMenuItem(title: "回复完成时系统通知", action: #selector(toggleReplyNotify), keyEquivalent: "")
+        notifyMenuItem = NSMenuItem(title: tr("回复完成时系统通知", "Notify on Reply Complete"), action: #selector(toggleReplyNotify), keyEquivalent: "")
         notifyMenuItem.target = self
         notifyMenuItem.state = replyNotifyEnabled ? .on : .off
 
-        dockMenuItem = NSMenuItem(title: "在 Dock 中显示图标", action: #selector(toggleDockIcon), keyEquivalent: "")
+        dockMenuItem = NSMenuItem(title: tr("在 Dock 中显示图标", "Show Dock Icon"), action: #selector(toggleDockIcon), keyEquivalent: "")
         dockMenuItem.target = self
         dockMenuItem.state = showDockIcon ? .on : .off
 
-        launchAtLoginMenuItem = NSMenuItem(title: "开机自动启动", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
+        launchAtLoginMenuItem = NSMenuItem(title: tr("开机自动启动", "Launch at Login"), action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
         launchAtLoginMenuItem.target = self
         launchAtLoginMenuItem.state = isLaunchAtLoginEnabled() ? .on : .off
 
@@ -137,29 +152,29 @@ extension AppDelegate {
     func buildContextMenu() -> NSMenu {
         let menu = NSMenu()
 
-        let openItem = NSMenuItem(title: "打开 Gemini Cooperation", action: #selector(openMainWindowAction), keyEquivalent: "")
+        let openItem = NSMenuItem(title: tr("打开 Gemini Cooperation", "Open Gemini Cooperation"), action: #selector(openMainWindowAction), keyEquivalent: "")
         openItem.target = self
         menu.addItem(openItem)
 
         menu.addItem(NSMenuItem.separator())
 
-        let settingsItem = NSMenuItem(title: "设置…", action: #selector(openAppSettingsAction), keyEquivalent: ",")
+        let settingsItem = NSMenuItem(title: tr("设置…", "Settings…"), action: #selector(openAppSettingsAction), keyEquivalent: ",")
         settingsItem.target = self
         menu.addItem(settingsItem)
 
         menu.addItem(NSMenuItem.separator())
 
-        let versionItem = NSMenuItem(title: "版本 \(appShortVersion())", action: nil, keyEquivalent: "")
+        let versionItem = NSMenuItem(title: tr("版本 \(appShortVersion())", "Version \(appShortVersion())"), action: nil, keyEquivalent: "")
         versionItem.isEnabled = false
         menu.addItem(versionItem)
 
-        let restartItem = NSMenuItem(title: "重启 Gemini Cooperation", action: #selector(relaunchAppAction), keyEquivalent: "")
+        let restartItem = NSMenuItem(title: tr("重启 Gemini Cooperation", "Restart Gemini Cooperation"), action: #selector(relaunchAppAction), keyEquivalent: "")
         restartItem.target = self
         menu.addItem(restartItem)
 
         menu.addItem(NSMenuItem.separator())
 
-        let quitItem = NSMenuItem(title: "退出 Gemini Cooperation", action: #selector(quitApp), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: tr("退出 Gemini Cooperation", "Quit Gemini Cooperation"), action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
         return menu
@@ -249,6 +264,7 @@ extension AppDelegate {
         config.userContentController.add(self, name: "fetchGeminiMentions")
         config.userContentController.add(self, name: "registerCooperationToken")
         config.userContentController.add(self, name: "setWindowTheme")
+        config.userContentController.add(self, name: "setUiLanguage")
         config.userContentController.add(self, name: "getPermissionsStatus")
         config.userContentController.add(self, name: "requestNotificationPermission")
         config.userContentController.add(self, name: "openNotificationSettings")
@@ -711,8 +727,8 @@ extension AppDelegate {
                         }
                         if shouldNotifyLongSession {
                             self.showAppIconBanner(
-                                title: "长会话省 Token 提醒（已 \(updatedTurns) 轮）",
-                                body: "会话「\(finishedTitle)」已达 \(effectiveThreshold) 轮，点击打开面板一键压缩交接新开会话"
+                                title: self.tr("长会话省 Token 提醒（已 \(updatedTurns) 轮）", "Long Session Tip (\(updatedTurns) turns)"),
+                                body: self.tr("会话「\(finishedTitle)」已达 \(effectiveThreshold) 轮，点击打开面板一键压缩交接新开会话", "Chat \"\(finishedTitle)\" reached \(effectiveThreshold) turns — click to summarize & start a new chat")
                             ) { [weak self] in
                                 self?.showPanel()
                             }
@@ -830,21 +846,22 @@ extension AppDelegate {
     }
 
     func postReplyCompleteNotification(sessionTitle: String) {
-        let safeBody = "会话「\(sessionTitle)」已生成完毕，点击返回查看"
+        let titleText = tr("Gemini 回复已完成", "Gemini Reply Finished")
+        let safeBody = tr("会话「\(sessionTitle)」已生成完毕，点击返回查看", "Chat \"\(sessionTitle)\" is ready — click to view")
         let center = UNUserNotificationCenter.current()
         center.getNotificationSettings { [weak self] settings in
             guard let self else { return }
             let canUseUN = settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
             if canUseUN {
                 let content = UNMutableNotificationContent()
-                content.title = "Gemini 回复已完成"
+                content.title = titleText
                 content.body = safeBody
                 content.sound = .default
                 let req = UNNotificationRequest(identifier: "gemini_reply_\(UUID().uuidString)", content: content, trigger: nil)
                 center.add(req, withCompletionHandler: nil)
             } else {
                 // Use our own native App-Icon floating banner instead of osascript (Script Editor scroll icon)
-                self.showAppIconBanner(title: "Gemini 回复已完成", body: safeBody) { [weak self] in
+                self.showAppIconBanner(title: titleText, body: safeBody) { [weak self] in
                     self?.activateGeminiApp()
                 }
             }
@@ -853,8 +870,8 @@ extension AppDelegate {
     }
 
     func postLowQuotaNotification(title: String, body: String) {
-        let safeTitle = title.isEmpty ? "额度预警" : title
-        let safeBody = body.isEmpty ? "检测到有模型额度低于预警阈值，请及时切换池或账号。" : body
+        let safeTitle = title.isEmpty ? tr("额度预警", "Quota Alert") : title
+        let safeBody = body.isEmpty ? tr("检测到有模型额度低于预警阈值，请及时切换池或账号。", "A model pool dropped below your alert threshold.") : body
         let center = UNUserNotificationCenter.current()
         center.getNotificationSettings { [weak self] settings in
             guard let self else { return }

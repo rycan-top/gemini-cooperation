@@ -82,16 +82,20 @@ private enum PopoverPalette {
         dark: NSColor(srgbRed: 125/255, green: 132/255, blue: 145/255, alpha: 1.0)
     )
     static let blue = adaptive(
-        light: NSColor(srgbRed: 59/255, green: 130/255, blue: 246/255, alpha: 1.0),
-        dark: NSColor(srgbRed: 96/255, green: 165/255, blue: 250/255, alpha: 1.0)
+        light: NSColor(srgbRed: 104/255, green: 155/255, blue: 201/255, alpha: 1.0),
+        dark: NSColor(srgbRed: 166/255, green: 204/255, blue: 240/255, alpha: 1.0)
     )
     static let purple = adaptive(
-        light: NSColor(srgbRed: 124/255, green: 58/255, blue: 237/255, alpha: 1.0),
-        dark: NSColor(srgbRed: 167/255, green: 139/255, blue: 250/255, alpha: 1.0)
+        light: NSColor(srgbRed: 149/255, green: 124/255, blue: 196/255, alpha: 1.0),
+        dark: NSColor(srgbRed: 203/255, green: 184/255, blue: 242/255, alpha: 1.0)
+    )
+    static let green = adaptive(
+        light: NSColor(srgbRed: 115/255, green: 163/255, blue: 98/255, alpha: 1.0),
+        dark: NSColor(srgbRed: 180/255, green: 219/255, blue: 160/255, alpha: 1.0)
     )
     static let indigo = adaptive(
-        light: NSColor(srgbRed: 79/255, green: 70/255, blue: 229/255, alpha: 1.0),
-        dark: NSColor(srgbRed: 129/255, green: 140/255, blue: 248/255, alpha: 1.0)
+        light: NSColor(srgbRed: 122/255, green: 140/255, blue: 204/255, alpha: 1.0),
+        dark: NSColor(srgbRed: 178/255, green: 192/255, blue: 242/255, alpha: 1.0)
     )
 }
 
@@ -327,9 +331,32 @@ final class MenubarStatusPopoverViewController: NSViewController {
     private let machineStack = NSStackView()
     private var serverHeaderView: NSStackView?
     private var serverCardView: SolidCardView?
+    private var quotaTitleLabel: NSTextField?
+    private var quotaActionBtn: NSButton?
+    private var serverTitleLabel: NSTextField?
+    private var serverActionBtn: NSButton?
+    private var openLinkBtn: NSButton?
+    private var openMainIconBtn: NSButton?
+    private var settingsIconBtn: NSButton?
+    private var isEnglish = false
     private let updatedLabel = NSTextField(labelWithString: "")
     private let refreshBtn = NSButton()
     private var isRefreshing = false
+
+    private func tr(_ zh: String, _ en: String) -> String {
+        isEnglish ? en : zh
+    }
+
+    private func applyStaticLanguageLabels() {
+        quotaTitleLabel?.stringValue = tr("额度余量", "Quotas")
+        quotaActionBtn?.title = tr("查看详情 ›", "Details ›")
+        serverTitleLabel?.stringValue = tr("远程服务器", "Remote Servers")
+        serverActionBtn?.title = tr("服务器 ›", "Servers ›")
+        openLinkBtn?.title = tr("打开主面板", "Open Dashboard")
+        refreshBtn.toolTip = tr("刷新额度与远程服务器", "Refresh quotas & servers")
+        openMainIconBtn?.toolTip = tr("打开主窗口", "Open main window")
+        settingsIconBtn?.toolTip = tr("打开设置", "Open Settings")
+    }
 
     init(
         basePortProvider: @escaping () -> Int,
@@ -391,9 +418,11 @@ final class MenubarStatusPopoverViewController: NSViewController {
 
         let openMainBtn = NSButton()
         configureIconButton(openMainBtn, symbol: "arrow.up.forward.square", fallback: "↗", toolTip: "打开主窗口", action: #selector(handleOpenMainWindow))
+        openMainIconBtn = openMainBtn
 
         let settingsBtn = NSButton()
         configureIconButton(settingsBtn, symbol: "gearshape", fallback: "⚙", toolTip: "打开设置", action: #selector(handleOpenSettings))
+        settingsIconBtn = settingsBtn
 
         headerRow.addArrangedSubview(badgeDot)
         headerRow.addArrangedSubview(titleLabel)
@@ -418,9 +447,11 @@ final class MenubarStatusPopoverViewController: NSViewController {
         aCard.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
         // Section 1: Quota
-        let quotaHeader = makeSectionHeader(title: "额度余量", actionTitle: "查看详情 ›", action: #selector(handleOpenQuotaTab))
-        rootStack.addArrangedSubview(quotaHeader)
-        quotaHeader.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
+        let quotaHeaderParts = makeSectionHeader(title: "额度余量", actionTitle: "查看详情 ›", action: #selector(handleOpenQuotaTab))
+        quotaTitleLabel = quotaHeaderParts.titleLabel
+        quotaActionBtn = quotaHeaderParts.actionBtn
+        rootStack.addArrangedSubview(quotaHeaderParts.stack)
+        quotaHeaderParts.stack.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
         let quotaCard = makeCardWrapper(stack: quotaStack) { [weak self] in
             self?.onOpenApp("quota")
@@ -429,10 +460,12 @@ final class MenubarStatusPopoverViewController: NSViewController {
         quotaCard.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
         // Section 2: Remote Servers ONLY (auto-hidden when hosts_enabled is off in Settings)
-        let serverHeader = makeSectionHeader(title: "远程服务器", actionTitle: "服务器 ›", action: #selector(handleOpenServersTab))
-        serverHeaderView = serverHeader
-        rootStack.addArrangedSubview(serverHeader)
-        serverHeader.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
+        let serverHeaderParts = makeSectionHeader(title: "远程服务器", actionTitle: "服务器 ›", action: #selector(handleOpenServersTab))
+        serverTitleLabel = serverHeaderParts.titleLabel
+        serverActionBtn = serverHeaderParts.actionBtn
+        serverHeaderView = serverHeaderParts.stack
+        rootStack.addArrangedSubview(serverHeaderParts.stack)
+        serverHeaderParts.stack.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
         let serverCard = makeCardWrapper(stack: machineStack) { [weak self] in
             self?.onOpenApp("hosts")
@@ -461,15 +494,16 @@ final class MenubarStatusPopoverViewController: NSViewController {
         let footSpacer = NSView()
         footSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        let openLinkBtn = NSButton(title: "打开主面板", target: self, action: #selector(handleOpenMainWindow))
-        openLinkBtn.isBordered = false
-        openLinkBtn.bezelStyle = .inline
-        openLinkBtn.font = NSFont.systemFont(ofSize: 11, weight: .medium)
-        openLinkBtn.contentTintColor = PopoverPalette.secondaryText
+        let openBtn = NSButton(title: "打开主面板", target: self, action: #selector(handleOpenMainWindow))
+        openBtn.isBordered = false
+        openBtn.bezelStyle = .inline
+        openBtn.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        openBtn.contentTintColor = PopoverPalette.secondaryText
+        openLinkBtn = openBtn
 
         footerRow.addArrangedSubview(updatedLabel)
         footerRow.addArrangedSubview(footSpacer)
-        footerRow.addArrangedSubview(openLinkBtn)
+        footerRow.addArrangedSubview(openBtn)
         rootStack.addArrangedSubview(footerRow)
         footerRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
@@ -498,7 +532,7 @@ final class MenubarStatusPopoverViewController: NSViewController {
         btn.heightAnchor.constraint(equalToConstant: 22).isActive = true
     }
 
-    private func makeSectionHeader(title: String, actionTitle: String, action: Selector) -> NSStackView {
+    private func makeSectionHeader(title: String, actionTitle: String, action: Selector) -> (stack: NSStackView, titleLabel: NSTextField, actionBtn: NSButton) {
         let head = NSStackView()
         head.orientation = .horizontal
         head.alignment = .centerY
@@ -516,7 +550,7 @@ final class MenubarStatusPopoverViewController: NSViewController {
         head.addArrangedSubview(titleLbl)
         head.addArrangedSubview(sp)
         head.addArrangedSubview(actBtn)
-        return head
+        return (head, titleLbl, actBtn)
     }
 
     private func makeCardWrapper(stack: NSStackView, onClick: @escaping () -> Void) -> SolidCardView {
@@ -595,6 +629,7 @@ final class MenubarStatusPopoverViewController: NSViewController {
             var remoteHosts: [PopoverRemoteHostRow] = []
             var mcpEnabled = false
             var hostsEnabled = true
+            var uiLang = "zh"
             var schemaNeedsResync = false
             var tunnelAlertMsg: String?
 
@@ -605,6 +640,9 @@ final class MenubarStatusPopoverViewController: NSViewController {
                     mcpEnabled = (dict["mcp_enabled"] as? Bool) == true
                     if let h = dict["hosts_enabled"] as? Bool {
                         hostsEnabled = h
+                    }
+                    if let l = dict["ui_language"] as? String, !l.isEmpty {
+                        uiLang = l.lowercased()
                     }
                 }
                 group.leave()
@@ -664,10 +702,13 @@ final class MenubarStatusPopoverViewController: NSViewController {
                 guard let self else { return }
                 self.isRefreshing = false
                 self.refreshBtn.isEnabled = true
+                self.isEnglish = uiLang.hasPrefix("en")
+                self.applyStaticLanguageLabels()
 
                 let fmt = DateFormatter()
                 fmt.dateFormat = "HH:mm:ss"
-                self.updatedLabel.stringValue = "\(fmt.string(from: Date())) 更新"
+                let tStr = fmt.string(from: Date())
+                self.updatedLabel.stringValue = self.isEnglish ? "Updated \(tStr)" : "\(tStr) 更新"
 
                 self.renderAlerts(
                     schemaNeedsResync: mcpEnabled && schemaNeedsResync,
@@ -688,7 +729,7 @@ final class MenubarStatusPopoverViewController: NSViewController {
         clearStack(alertStack)
         var msgs: [String] = []
         if schemaNeedsResync {
-            msgs.append("⚠ MCP 工具定义已更新，请在 Gemini.app 重新同步")
+            msgs.append(tr("⚠ MCP 工具定义已更新，请在 Gemini.app 重新同步", "⚠ MCP tool schema updated — please re-sync in Gemini.app"))
         }
         if let tMsg = tunnelAlertMsg, !tMsg.isEmpty {
             msgs.append("⚠ \(tMsg)")
@@ -834,7 +875,11 @@ final class MenubarStatusPopoverViewController: NSViewController {
     private func quotaColor(remainingPct: Double, index: Int) -> NSColor {
         if remainingPct < 15 { return .systemRed }
         if remainingPct < 40 { return .systemOrange }
-        return index % 2 == 0 ? PopoverPalette.blue : PopoverPalette.purple
+        switch index % 3 {
+        case 0: return PopoverPalette.blue
+        case 1: return PopoverPalette.purple
+        default: return PopoverPalette.green
+        }
     }
 
     private func usageColor(usedPct: Double, metricIndex: Int) -> NSColor {
@@ -908,7 +953,9 @@ final class MenubarStatusPopoverViewController: NSViewController {
     private func renderQuotas(rows: [PopoverQuotaRow], error: String?) {
         clearStack(quotaStack)
         if rows.isEmpty {
-            let empty = NSTextField(labelWithString: error ?? "暂无已同步的额度数据，点击进入「额度」页同步")
+            let fallback = tr("暂无已同步的额度数据，点击进入「额度」页同步", "No synced quota data yet — click to open Quota tab")
+            let errText = (error == "本地服务暂未响应" && isEnglish) ? "Local server not responding" : error
+            let empty = NSTextField(labelWithString: errText ?? fallback)
             empty.font = NSFont.systemFont(ofSize: 11.5)
             empty.textColor = PopoverPalette.tertiaryText
             empty.lineBreakMode = .byWordWrapping
@@ -924,10 +971,32 @@ final class MenubarStatusPopoverViewController: NSViewController {
                 sep.widthAnchor.constraint(equalTo: quotaStack.widthAnchor).isActive = true
             }
             let pctStr = String(format: "%.0f%%", row.pct)
+            let displayLabel: String = {
+                guard isEnglish else { return row.label }
+                switch row.label {
+                case "Gemini 当前窗口": return "Gemini Current Window"
+                case "Gemini 周额度": return "Gemini Weekly"
+                case "综合剩余额度": return "Overall Quota"
+                case "Gemini 4 双周期池": return "Gemini 4 Dual Pool"
+                case "AGY 内置 Claude 5.5 / OSS 池": return "AGY Built-in Claude 5.5 / OSS"
+                default: return row.label
+                }
+            }()
+            let displayDetail: String = {
+                guard isEnglish else { return row.detail }
+                if row.detail == "5h 滚动周期（满额）" { return "5h rolling window (full)" }
+                if row.detail.hasSuffix(" 后重置") {
+                    return "Resets in " + row.detail.replacingOccurrences(of: " 后重置", with: "")
+                }
+                if row.detail.hasSuffix(" 重置") {
+                    return "Resets " + row.detail.replacingOccurrences(of: " 重置", with: "")
+                }
+                return row.detail
+            }()
             let v = makeBarMetricRow(
-                title: row.label,
+                title: displayLabel,
                 rightText: pctStr,
-                subText: row.detail,
+                subText: displayDetail,
                 progress: row.pct / 100.0,
                 color: quotaColor(remainingPct: row.pct, index: idx)
             )
@@ -939,10 +1008,10 @@ final class MenubarStatusPopoverViewController: NSViewController {
     private func renderServers(remotes: [PopoverRemoteHostRow]) {
         clearStack(machineStack)
         guard !remotes.isEmpty else {
-            let empty = NSTextField(labelWithString: "暂未配置远程服务器")
+            let empty = NSTextField(labelWithString: tr("暂未配置远程服务器", "No remote servers configured"))
             empty.font = NSFont.systemFont(ofSize: 12, weight: .medium)
             empty.textColor = PopoverPalette.primaryText
-            let hint = NSTextField(labelWithString: "点击右上「服务器 ›」添加 SSH 服务器")
+            let hint = NSTextField(labelWithString: tr("点击右上「服务器 ›」添加 SSH 服务器", "Click Servers › above to add an SSH host"))
             hint.font = NSFont.systemFont(ofSize: 11)
             hint.textColor = PopoverPalette.tertiaryText
             machineStack.addArrangedSubview(empty)
@@ -994,11 +1063,11 @@ final class MenubarStatusPopoverViewController: NSViewController {
             if server.online, let ms = server.latencyMs {
                 badgeText = "\(ms) ms"
             } else if server.online {
-                badgeText = "在线"
+                badgeText = tr("在线", "Online")
             } else if server.pending {
-                badgeText = "待检测"
+                badgeText = tr("待检测", "Pending")
             } else {
-                badgeText = "离线"
+                badgeText = tr("离线", "Offline")
             }
             let pill = PillTagView(text: badgeText, isAccent: server.online)
 
@@ -1019,8 +1088,8 @@ final class MenubarStatusPopoverViewController: NSViewController {
 
                 let specs: [(String, Double, Int)] = [
                     ("CPU", server.cpuPct ?? 0, 0),
-                    ("内存", server.memPct ?? 0, 1),
-                    ("磁盘", server.diskPct ?? 0, 2),
+                    (tr("内存", "RAM"), server.memPct ?? 0, 1),
+                    (tr("磁盘", "Disk"), server.diskPct ?? 0, 2),
                 ]
                 for (label, pct, mIdx) in specs {
                     let mini = NSStackView()

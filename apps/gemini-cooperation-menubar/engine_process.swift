@@ -1,5 +1,6 @@
 import ApplicationServices
 import Carbon
+import CFNetwork
 import Cocoa
 import CryptoKit
 import ServiceManagement
@@ -231,6 +232,38 @@ extension AppDelegate {
         env["GEMINI_COOPERATION_HOT_ACTIVE"] = resolved.isHot ? "1" : "0"
         if !resolved.hotBuild.isEmpty {
             env["GEMINI_COOPERATION_HOT_BUILD"] = resolved.hotBuild
+        }
+        // Forward macOS System HTTP/HTTPS Proxy (e.g. Clash/Surge without TUN) to Node 22's native fetch()
+        // so AI Studio probes, update checks, and news fetchers work cleanly without TUN mode.
+        if let proxyDict = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any] {
+            var hasProxy = false
+            if (proxyDict[kCFNetworkProxiesHTTPEnable as String] as? Int ?? 0) == 1,
+               let host = proxyDict[kCFNetworkProxiesHTTPProxy as String] as? String, !host.isEmpty,
+               let port = proxyDict[kCFNetworkProxiesHTTPPort as String] as? Int, port > 0 {
+                let urlStr = "http://\(host):\(port)"
+                if (env["HTTP_PROXY"] ?? "").isEmpty && (env["http_proxy"] ?? "").isEmpty {
+                    env["HTTP_PROXY"] = urlStr
+                    env["http_proxy"] = urlStr
+                }
+                hasProxy = true
+            }
+            if (proxyDict[kCFNetworkProxiesHTTPSEnable as String] as? Int ?? 0) == 1,
+               let host = proxyDict[kCFNetworkProxiesHTTPSProxy as String] as? String, !host.isEmpty,
+               let port = proxyDict[kCFNetworkProxiesHTTPSPort as String] as? Int, port > 0 {
+                let urlStr = "http://\(host):\(port)"
+                if (env["HTTPS_PROXY"] ?? "").isEmpty && (env["https_proxy"] ?? "").isEmpty {
+                    env["HTTPS_PROXY"] = urlStr
+                    env["https_proxy"] = urlStr
+                }
+                hasProxy = true
+            }
+            if hasProxy {
+                env["NODE_USE_ENV_PROXY"] = "1"
+                if (env["NO_PROXY"] ?? "").isEmpty && (env["no_proxy"] ?? "").isEmpty {
+                    env["NO_PROXY"] = "127.0.0.1,localhost,::1"
+                    env["no_proxy"] = "127.0.0.1,localhost,::1"
+                }
+            }
         }
         proc.environment = env
 
