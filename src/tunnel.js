@@ -782,11 +782,17 @@ async function spawnNgrokProcess({ port = 3847, ngrokDomain = "" } = {}) {
   const args = ["http", `127.0.0.1:${port}`, "--log=stdout", "--log-format=term"];
   if (ngrokDomain) args.push(`--url=${ngrokDomain}`);
 
+  const cleanEnv = { ...process.env, MAC_MCP_PORT: String(port) };
+  // ngrok free tier refuses to start with ERR_NGROK_9009 if any proxy env var is present.
+  for (const k of ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"]) {
+    delete cleanEnv[k];
+  }
+
   const outFd = fs.openSync(logFile, "w");
   const child = spawn(bin, args, {
     detached: true,
     stdio: ["ignore", outFd, outFd],
-    env: { ...process.env, MAC_MCP_PORT: String(port) },
+    env: cleanEnv,
   });
   child.unref();
   fs.closeSync(outFd);
@@ -800,6 +806,9 @@ async function waitForNgrokReady(pid, logFile, { maxWaitMs = 12_000, seq = null 
     if (seq !== null && seq !== switchSeq) return { cancelled: true };
     if (!isPidAlive(pid)) {
       const detail = tailFileSafe(logFile, 280);
+      if (/ERR_NGROK_9009|http_proxy/i.test(detail)) {
+        return { ok: false, error: "ngrok 免费版不支持通过 http_proxy 代理连接（ERR_NGROK_9009）。请关闭系统 HTTP 代理或开启 TUN 模式，也可改用 Cloudflare Tunnel / Tailscale。" };
+      }
       return { ok: false, error: `ngrok 提前退出${detail ? "：" + detail : `，请检查 ${logFile}`}` };
     }
     const probed = await probeNgrok();

@@ -99,12 +99,6 @@ export const AGENT_DICTIONARY = [
     providerId: null, timeoutMs: 300_000,
     channelNote: "无公开派单通道，仅检测安装",
   },
-  {
-    id: "vscode", label: "VS Code", kind: "desktop", channel: "none",
-    bundleNames: ["Visual Studio Code.app"], winExePaths: ["Microsoft VS Code/Code.exe"],
-    providerId: null, timeoutMs: 300_000,
-    channelNote: "无统一结果回收通道，仅检测安装",
-  },
 ];
 
 // Alias kept for backwards compatibility with existing imports/tests.

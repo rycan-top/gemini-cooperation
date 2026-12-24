@@ -5,6 +5,7 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { toolEvents } from "./audit.js";
+import { currentCaller, normalizeMcpCaller } from "./caller_context.js";
 import { addQueueItem } from "./cooperation/db.js";
 import { getEffectiveWorkspaceDir } from "./tools/workspace.js";
 import { assertPathAllowed, resolvePath } from "./utils.js";
@@ -263,9 +264,14 @@ export async function createResearchJob({
     }
   }
 
+  const caller = currentCaller();
+  const sourceClient = normalizeMcpCaller(caller?.clientName || "")
+    || (caller?.clientId === "local" ? "面板手动" : "");
+
   const job = {
     id: jobId,
     title: jobTitle,
+    source_client: sourceClient,
     prompt: cleanPrompt,
     full_prompt: fullPrompt,
     target_requested: cleanTarget,

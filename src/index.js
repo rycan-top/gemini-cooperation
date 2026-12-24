@@ -1,5 +1,8 @@
 import { homeDir } from "./platform.js";
-import { runWithCaller } from "./caller_context.js";
+import { runWithCaller, identifyMcpClient } from "./caller_context.js";
+
+// Cache MCP clientInfo.name seen during `initialize` keyed by OAuth clientId or UA+remote
+const mcpInitClientCache = new Map();
 import "./env.js";
 import http from "node:http";
 import os from "node:os";
@@ -402,8 +405,22 @@ async function startHttp({ host, port, oauth, localPort = null }) {
 
     try {
       const body = await readJsonBody(req);
+      const ua = String(req.headers["user-agent"] || "").slice(0, 120) || null;
+      const remote = req.socket?.remoteAddress || null;
+      const headerClient = String(req.headers["x-mcp-client"] || req.headers["x-client-name"] || "").trim();
+      const cacheKey = (oauthRecord?.clientId && oauthRecord.clientId !== "static")
+        ? `oauth:${oauthRecord.clientId}`
+        : `net:${ua || ""}|${remote || ""}`;
+      let initClientName = mcpInitClientCache.get(cacheKey) || "";
       if (body && typeof body === "object" && !Array.isArray(body)) {
         rpcMethod = typeof body.method === "string" ? body.method : null;
+        if (rpcMethod === "initialize" && typeof body.params?.clientInfo?.name === "string") {
+          initClientName = body.params.clientInfo.name.trim();
+          if (initClientName) {
+            if (mcpInitClientCache.size >= 100) mcpInitClientCache.delete(mcpInitClientCache.keys().next().value);
+            mcpInitClientCache.set(cacheKey, initClientName);
+          }
+        }
         if (rpcMethod === "tools/call" && typeof body.params?.name === "string") {
           toolName = body.params.name;
         }
@@ -425,14 +442,18 @@ async function startHttp({ host, port, oauth, localPort = null }) {
       res.on("finish", writeTraceOnce);
 
       await server.connect(transport);
-      const ua = String(req.headers["user-agent"] || "").slice(0, 80) || null;
-      const remote = req.socket?.remoteAddress || null;
       const viaTunnel = Boolean(req.headers["x-forwarded-for"] || req.headers["cf-connecting-ip"]);
+      const detectedClient = identifyMcpClient({
+        headerClient,
+        initClientName,
+        oauthClientName: oauthRecord?.client_name || "",
+        userAgent: ua || "",
+      });
       const caller = oauthRecord
         ? oauthRecord.clientId === "static"
-          ? { clientId: "static", clientName: "静态令牌客户端", detail: ua || remote }
-          : { clientId: oauthRecord.clientId || "oauth", clientName: oauthRecord.client_name || oauthRecord.clientId, detail: viaTunnel ? null : ua }
-        : { clientId: "local-direct", clientName: "本机直连", detail: ua || remote };
+          ? { clientId: "static", clientName: detectedClient || "静态令牌客户端", detail: detectedClient ? null : (ua || remote) }
+          : { clientId: oauthRecord.clientId || "oauth", clientName: detectedClient || oauthRecord.client_name || oauthRecord.clientId, detail: (viaTunnel || detectedClient) ? null : ua }
+        : { clientId: "local-direct", clientName: detectedClient || "本机直连", detail: detectedClient ? null : (ua || remote) };
       await runWithCaller(caller, () => transport.handleRequest(req, res, body));
     } catch (err) {
       traceError = err?.message || String(err);

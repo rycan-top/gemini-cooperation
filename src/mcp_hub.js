@@ -214,7 +214,7 @@ export function listExternalMcpView(overridePath) {
  * automatically normalizing and merging into `~/.gemini-cooperation/mcp-hub.json`.
  */
 export async function parseAndUpsertExternalMcpInput(
-  { name = "", url = "", transport = "auto", headers = null, auth_header = "", raw_json = "" } = {},
+  { name = "", url = "", command = "", args = "", transport = "streamable_http", headers = null, auth_header = "", raw_json = "" } = {},
   overridePath,
 ) {
   const cfgPath = overridePath || getHubConfigPath();
@@ -263,9 +263,18 @@ export async function parseAndUpsertExternalMcpInput(
         }
       }
     }
+  } else if (transport === "stdio" || (String(command || "").trim() && !String(url || "").trim())) {
+    const cleanCmd = String(command || "").trim();
+    if (!cleanCmd) throw new Error("请填写 stdio 启动命令（如 npx 或 uvx）");
+    const argList = Array.isArray(args)
+      ? args.map((x) => String(x || "").trim()).filter(Boolean)
+      : String(args || "").trim().split(/\s+/).filter(Boolean);
+    const derived = String(name || "").trim() || path.basename(cleanCmd).replace(/[^a-zA-Z0-9_-]/g, "") || "stdio-mcp";
+    cfg[derived] = normalizeServerEntry({ command: cleanCmd, args: argList });
+    added.push(derived);
   } else {
     const cleanUrl = String(url || "").trim();
-    if (!cleanUrl) throw new Error("请填写外部 MCP 的 http(s):// 链接，或切换到 JSON 导入");
+    if (!cleanUrl) throw new Error("请填写外部 MCP 的 http(s):// 链接");
     const derived = String(name || "").trim() || deriveServerNameFromUrl(cleanUrl);
     const mergedHeaders = { ...(headers && typeof headers === "object" ? headers : {}) };
     const cleanAuth = String(auth_header || "").trim();
