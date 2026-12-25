@@ -19,6 +19,7 @@
 export const QUOTA_ALERT_STATE_KEY = "quota_alert_state_v1";
 export const DEFAULT_QUOTA_ALERT_THRESHOLD_PCT = 20;
 export const DEFAULT_QUOTA_ALERT_THRESHOLDS_PCT = [20];
+export const DEFAULT_QUOTA_ALERT_BALANCE = 10;
 export const DEFAULT_QUOTA_ALERT_COOLDOWN_MS = 30 * 60 * 1000;
 export const DEFAULT_QUOTA_ALERT_HYSTERESIS_PCT = 5;
 
@@ -26,6 +27,24 @@ function clampPct(value, fallback) {
   const n = Number(value);
   if (!Number.isFinite(n)) return fallback;
   return Math.max(1, Math.min(80, Math.round(n * 10) / 10));
+}
+
+function clampBalance(value, fallback) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(0.1, Math.min(100_000, Math.round(n * 100) / 100));
+}
+
+export function normalizeBalanceThresholds(raw) {
+  const out = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    const key = String(k || "").trim();
+    if (!key) continue;
+    const val = clampBalance(v, NaN);
+    if (Number.isFinite(val)) out[key] = val;
+  }
+  return out;
 }
 
 export function normalizeQuotaAlertThresholds(raw, fallback = DEFAULT_QUOTA_ALERT_THRESHOLDS_PCT) {
@@ -53,6 +72,19 @@ export function normalizePoolThresholds(raw) {
  * via `pool_thresholds_pct`. Explicit multi-tier `thresholds_pct` arrays are still
  * honoured for backward compatibility.
  */
+export function normalizePoolWindowModes(raw) {
+  const out = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    const key = String(k || "").trim();
+    const mode = String(v || "").trim().toLowerCase();
+    if (key && (mode === "5h" || mode === "weekly" || mode === "both")) {
+      out[key] = mode;
+    }
+  }
+  return out;
+}
+
 export function normalizeQuotaAlertConfig(raw = {}) {
   const cfg = raw && typeof raw === "object" ? raw : {};
   let thresholds;
@@ -64,6 +96,8 @@ export function normalizeQuotaAlertConfig(raw = {}) {
     thresholds = [...DEFAULT_QUOTA_ALERT_THRESHOLDS_PCT];
   }
   const poolThresholds = normalizePoolThresholds(cfg.pool_thresholds_pct);
+  const balanceThresholds = normalizeBalanceThresholds(cfg.balance_thresholds);
+  const poolWindowModes = normalizePoolWindowModes(cfg.pool_window_modes);
   const cooldownRaw = Number(cfg.cooldown_ms ?? (cfg.cooldown_minutes !== undefined ? Number(cfg.cooldown_minutes) * 60_000 : NaN));
   const windowModeRaw = String(cfg.window_mode || "both").trim().toLowerCase();
   return {
@@ -72,6 +106,8 @@ export function normalizeQuotaAlertConfig(raw = {}) {
     thresholds_pct: thresholds,
     threshold_pct: thresholds[0],
     pool_thresholds_pct: poolThresholds,
+    balance_thresholds: balanceThresholds,
+    pool_window_modes: poolWindowModes,
     cooldown_ms: Number.isFinite(cooldownRaw) && cooldownRaw >= 0
       ? Math.min(24 * 3600_000, Math.round(cooldownRaw))
       : DEFAULT_QUOTA_ALERT_COOLDOWN_MS,
@@ -158,6 +194,77 @@ export function extractQuotaReadings(snapshot) {
   return readings;
 }
 
+function inferProviderWindowKind(label) {
+  const s = String(label || "").trim();
+  if (/5\s*(h|小时)/i.test(s)) return "5h";
+  if (/7\s*(d|天)|周|week/i.test(s)) return "weekly";
+  return "pool";
+}
+
+function formatBalanceAmt(amount, currency) {
+  const n = Number(amount);
+  const numStr = Number.isFinite(n) ? (Number.isInteger(n) ? String(n) : n.toFixed(2)) : String(amount ?? "");
+  const cur = String(currency || "").trim().toUpperCase();
+  if (cur === "CNY" || cur === "RMB") return `¥${numStr}`;
+  if (cur === "USD") return `$${numStr}`;
+  return cur ? `${numStr} ${cur}` : numStr;
+}
+
+/**
+ * Extract alert readings from an external provider + account quota snapshot.
+ * Returns [] if the snapshot has an error or lacks reliable window/balance data
+ * so unreliable providers never trigger false alerts.
+ */
+export function extractProviderQuotaReadings(provider, account, snapshot) {
+  const readings = [];
+  if (!provider?.id || !account?.id || !snapshot || snapshot.error) return readings;
+  const poolId = `prov:${provider.id}:${account.id}`;
+  const acctLabel = String(account.label || "").trim();
+  const baseTitle = acctLabel && acctLabel !== "主账号"
+    ? `${provider.name || provider.id} (${acctLabel})`
+    : String(provider.name || provider.id);
+
+  const windows = Array.isArray(snapshot.windows) ? snapshot.windows : [];
+  for (let i = 0; i < windows.length; i += 1) {
+    const w = windows[i];
+    if (w?.usedPercent === null || w?.usedPercent === undefined) continue;
+    const used = Number(w.usedPercent);
+    if (!Number.isFinite(used)) continue;
+    const rem = Math.max(0, Math.min(100, Math.round((100 - used) * 10) / 10));
+    const kind = inferProviderWindowKind(w.label);
+    const idSuffix = kind === "pool" ? `win${i}` : kind;
+    readings.push({
+      id: `${poolId}:${idSuffix}`,
+      pool: poolId,
+      window: kind,
+      unit: "pct",
+      title: baseTitle,
+      window_label: String(w.label || "").trim(),
+      pct: rem,
+      reset: String(w.resetLabel || "").trim(),
+    });
+  }
+
+  if (snapshot.balance && snapshot.balance.amount !== null && snapshot.balance.amount !== undefined) {
+    const amount = Number(snapshot.balance.amount);
+    if (Number.isFinite(amount)) {
+      readings.push({
+        id: `${poolId}:balance`,
+        pool: poolId,
+        window: "pool",
+        unit: "balance",
+        title: baseTitle,
+        window_label: "账户余额",
+        amount,
+        currency: String(snapshot.balance.currency || "").trim(),
+        reset: "",
+      });
+    }
+  }
+
+  return readings;
+}
+
 function emptyState() {
   return { version: 1, entries: {} };
 }
@@ -209,14 +316,18 @@ export function evaluateQuotaAlerts({ readings = [], config = {}, state = null, 
   }
 
   const selected = new Set(cfg.selected_pools);
-  const matchWindow = (kind) =>
-    cfg.window_mode === "both" || kind === "pool" || cfg.window_mode === kind;
+  const matchWindow = (poolId, kind) => {
+    if (kind === "pool") return true;
+    const effMode = cfg.pool_window_modes?.[poolId] || cfg.window_mode;
+    return effMode === "both" || effMode === kind;
+  };
 
   for (const reading of Array.isArray(readings) ? readings : []) {
-    const pct = Number(reading?.pct);
-    if (!reading?.id || !Number.isFinite(pct)) continue;
+    const isBalance = reading?.unit === "balance";
+    const val = isBalance ? Number(reading?.amount) : Number(reading?.pct);
+    if (!reading?.id || !Number.isFinite(val)) continue;
     if (selected.size > 0 && !selected.has(reading.pool)) continue;
-    if (!matchWindow(reading.window)) continue;
+    if (!isBalance && !matchWindow(reading.pool, reading.window)) continue;
 
     let entry = next.entries[reading.id];
     if (!entry) {
@@ -224,34 +335,54 @@ export function evaluateQuotaAlerts({ readings = [], config = {}, state = null, 
       next.entries[reading.id] = entry;
       changed = true;
     }
-    if (entry.last_pct !== pct) {
-      entry.last_pct = pct;
+    if (entry.last_pct !== val) {
+      entry.last_pct = val;
       changed = true;
     }
 
-    const readingThresholds = Object.prototype.hasOwnProperty.call(cfg.pool_thresholds_pct, reading.pool)
-      ? [cfg.pool_thresholds_pct[reading.pool]]
-      : cfg.thresholds_pct;
+    const readingThresholds = isBalance
+      ? [Object.prototype.hasOwnProperty.call(cfg.balance_thresholds, reading.pool)
+        ? cfg.balance_thresholds[reading.pool]
+        : DEFAULT_QUOTA_ALERT_BALANCE]
+      : (Object.prototype.hasOwnProperty.call(cfg.pool_thresholds_pct, reading.pool)
+        ? [cfg.pool_thresholds_pct[reading.pool]]
+        : cfg.thresholds_pct);
 
-    // Re-arm tiers the quota has recovered past (threshold + hysteresis).
+    // Re-arm tiers the quota/balance has recovered past (threshold + hysteresis).
     for (const tierKey of Object.keys(entry.fired)) {
       const tierNum = Number(tierKey);
-      if (Number.isFinite(tierNum) && pct > tierNum + cfg.hysteresis_pct) {
+      const hyst = isBalance ? Math.max(1, Math.round(tierNum * 0.1 * 10) / 10) : cfg.hysteresis_pct;
+      if (Number.isFinite(tierNum) && val > tierNum + hyst) {
         delete entry.fired[tierKey];
         changed = true;
       }
     }
 
-    const crossed = readingThresholds.filter((tier) => pct <= tier);
+    const crossed = readingThresholds.filter((tier) => val <= tier);
     if (crossed.length) {
-      active.push({
-        id: reading.id,
-        pool: reading.pool,
-        window: reading.window,
-        title: `${reading.title}${reading.window_label ? ` ${reading.window_label}` : ""}偏低`,
-        pct,
-        threshold_pct: crossed[crossed.length - 1],
-      });
+      const activeTier = crossed[crossed.length - 1];
+      active.push(isBalance
+        ? {
+            id: reading.id,
+            pool: reading.pool,
+            window: "balance",
+            unit: "balance",
+            title: `${reading.title} 余额偏低`,
+            body: `当前余额 ${formatBalanceAmt(val, reading.currency)}（已跌破 ${formatBalanceAmt(activeTier, reading.currency)} 阈值）。`,
+            amount: val,
+            currency: reading.currency || "",
+            threshold_balance: activeTier,
+          }
+        : {
+            id: reading.id,
+            pool: reading.pool,
+            window: reading.window,
+            unit: "pct",
+            title: `${reading.title}${reading.window_label ? ` ${reading.window_label}` : ""}偏低`,
+            body: `仅剩 ${val.toFixed(1)}%（已跌破 ${activeTier}% 阈值${reading.reset ? `，${reading.reset}` : ""}）。`,
+            pct: val,
+            threshold_pct: activeTier,
+          });
     }
 
     const unfired = crossed.filter((tier) => entry.fired[String(tier)] === undefined);
@@ -273,15 +404,28 @@ export function evaluateQuotaAlerts({ readings = [], config = {}, state = null, 
     entry.last_notified_at = nowMs;
     entry.last_notified_threshold = tier;
     changed = true;
-    notifications.push({
-      id: reading.id,
-      pool: reading.pool,
-      window: reading.window,
-      threshold_pct: tier,
-      pct,
-      title: `额度偏低：${reading.title}${reading.window_label ? ` ${reading.window_label}` : ""}`,
-      body: `仅剩 ${pct.toFixed(1)}%（已跌破 ${tier}% 阈值${reading.reset ? `，${reading.reset}` : ""}），建议切换模型池或账号。`,
-    });
+    notifications.push(isBalance
+      ? {
+          id: reading.id,
+          pool: reading.pool,
+          window: "balance",
+          unit: "balance",
+          threshold_balance: tier,
+          amount: val,
+          currency: reading.currency || "",
+          title: `余额偏低：${reading.title}`,
+          body: `当前余额 ${formatBalanceAmt(val, reading.currency)}（已跌破 ${formatBalanceAmt(tier, reading.currency)} 阈值），建议充值或切换账号。`,
+        }
+      : {
+          id: reading.id,
+          pool: reading.pool,
+          window: reading.window,
+          unit: "pct",
+          threshold_pct: tier,
+          pct: val,
+          title: `额度偏低：${reading.title}${reading.window_label ? ` ${reading.window_label}` : ""}`,
+          body: `仅剩 ${val.toFixed(1)}%（已跌破 ${tier}% 阈值${reading.reset ? `，${reading.reset}` : ""}），建议切换模型池或账号。`,
+        });
   }
 
   return { notifications, active, state: next, changed, config: cfg };
@@ -337,6 +481,49 @@ export async function processQuotaAlerts(snapshot, {
       }
     }
     deliveries.push({ id: note.id, threshold_pct: note.threshold_pct, ...delivery });
+  }
+  return {
+    notifications: result.notifications,
+    active: result.active,
+    deliveries,
+    config: result.config,
+  };
+}
+
+/**
+ * Full pipeline for an external provider + account snapshot: evaluate, persist, deliver.
+ */
+export async function processProviderQuotaAlerts(provider, account, snapshot, {
+  config = {},
+  getSettingFn = null,
+  setSettingFn = null,
+  notifyFn = null,
+  nowMs = Date.now(),
+} = {}) {
+  const readings = extractProviderQuotaReadings(provider, account, snapshot);
+  if (!readings.length) {
+    return { notifications: [], active: [], deliveries: [], config: normalizeQuotaAlertConfig(config) };
+  }
+  const prior = loadQuotaAlertState(getSettingFn);
+  const result = evaluateQuotaAlerts({ readings, config, state: prior, nowMs });
+  if (result.changed) {
+    try {
+      saveQuotaAlertState(setSettingFn, result.state);
+    } catch {
+      // persistence is best-effort
+    }
+  }
+  const deliveries = [];
+  for (const note of result.notifications) {
+    let delivery = { ok: false, channel: "none" };
+    if (typeof notifyFn === "function") {
+      try {
+        delivery = (await notifyFn(note.title, note.body)) || delivery;
+      } catch (err) {
+        delivery = { ok: false, channel: "log", error: err?.message || String(err) };
+      }
+    }
+    deliveries.push({ id: note.id, ...delivery });
   }
   return {
     notifications: result.notifications,

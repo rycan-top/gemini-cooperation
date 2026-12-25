@@ -109,8 +109,8 @@ function defaultConfig() {
       activeAccountId: `${p.id}-main`,
       accounts: [{
         id: `${p.id}-main`,
-        label: p.id === "muse" ? "免费版" : "主账号",
-        plan: p.id === "muse" ? "free" : "",
+        label: "主账号",
+        plan: p.id === "muse" ? "免费版" : "",
         authType: defaultAuthType(p.adapter),
         authRef: `keychain:quota:${p.id}-main`,
       }],
@@ -138,11 +138,39 @@ export function sanitizeConfig(raw) {
         plan: String(a?.plan || "").slice(0, 20),
         authType: AUTH_TYPES.has(a?.authType) ? a.authType : defaultAuthType(adapter),
         authRef: String(a?.authRef || `keychain:quota:${a?.id || id + "-main"}`),
+        ...(a?.fingerprint ? { fingerprint: String(a.fingerprint).slice(0, 32) } : {}),
+        ...(a?.slotRef ? { slotRef: String(a.slotRef).slice(0, 120) } : {}),
+        ...(a?.sourceTool ? { sourceTool: String(a.sourceTool).slice(0, 40) } : {}),
         ...(cal ? { calibration: cal } : {}),
       };
     }).filter((a) => a.id);
     if (!accounts.length) {
       accounts.push({ id: `${id}-main`, label: "主账号", plan: "", authType: defaultAuthType(adapter), authRef: `keychain:quota:${id}-main` });
+    }
+    // Migrate legacy Muse placeholder account named "免费版" (a plan tier, not an account):
+    // if user already added a real account, carry over its calibration/plan and drop the placeholder;
+    // otherwise rename the placeholder label to "主账号" while keeping plan = "免费版".
+    let finalAccounts = accounts;
+    if (id === "muse" || adapter === "muse_app") {
+      const placeholderIdx = finalAccounts.findIndex((a) => a.label === "免费版" && (a.id === "muse-main" || finalAccounts.length > 1));
+      if (placeholderIdx >= 0) {
+        if (finalAccounts.length > 1) {
+          const ph = finalAccounts[placeholderIdx];
+          const remaining = finalAccounts.filter((_, i) => i !== placeholderIdx);
+          const target = remaining.find((a) => a.id === p.activeAccountId) || remaining[0];
+          if (target) {
+            if (!target.calibration && ph.calibration) target.calibration = ph.calibration;
+            if (!target.plan && ph.plan) target.plan = ph.plan === "free" ? "免费版" : ph.plan;
+          }
+          finalAccounts = remaining;
+        } else {
+          finalAccounts[0] = {
+            ...finalAccounts[0],
+            label: "主账号",
+            plan: !finalAccounts[0].plan || finalAccounts[0].plan === "free" ? "免费版" : finalAccounts[0].plan,
+          };
+        }
+      }
     }
     providers.push({
       id, name: String(p.name || id).slice(0, 30),
@@ -150,8 +178,8 @@ export function sanitizeConfig(raw) {
       baseUrl: String(p.baseUrl || "").slice(0, 200),
       enabled: p.enabled !== false,
       order: Number(p.order) || providers.length + 1,
-      activeAccountId: accounts.some((a) => a.id === p.activeAccountId) ? p.activeAccountId : accounts[0].id,
-      accounts,
+      activeAccountId: finalAccounts.some((a) => a.id === p.activeAccountId) ? p.activeAccountId : finalAccounts[0].id,
+      accounts: finalAccounts,
     });
   }
   if (!providers.length) return base;
@@ -643,7 +671,14 @@ export function publicProvidersView() {
     presets: PRESET_PROVIDERS,
     extraPresets: EXTRA_DETECTABLE_PROVIDERS,
     detected: scanInstalledProviders(),
-    providers: cfg.providers.map((p) => ({ ...p, accounts: p.accounts.map((a) => ({ ...a, hasKey: hasAccountSecret(a.authRef) })) })),
+    providers: cfg.providers.map((p) => ({
+      ...p,
+      accounts: p.accounts.map((a) => ({
+        ...a,
+        hasKey: hasAccountSecret(a.authRef),
+        hasCliSlot: hasCliAuthSlot(p.id, a.id),
+      })),
+    })),
   };
 }
 
@@ -895,6 +930,151 @@ export function probeCodexLocalQuota({ codexDir = "", nowMs = Date.now() } = {})
     syncedAt,
     note,
   };
+}
+
+function formatClaudeSubscriptionPlan(rawSub, rawTier = "") {
+  const s = String(rawSub || "").trim();
+  if (s) {
+    const lower = s.toLowerCase();
+    if (lower === "max") return "Claude Max";
+    if (lower === "pro") return "Claude Pro";
+    if (lower === "team") return "Claude Team";
+    if (lower === "enterprise") return "Claude Enterprise";
+    if (lower === "free") return "Claude Free";
+    return s.length <= 20 ? s : s.slice(0, 20);
+  }
+  const t = String(rawTier || "").trim().toLowerCase();
+  if (t.includes("max")) return "Claude Max";
+  if (t.includes("pro")) return "Claude Pro";
+  if (t.includes("team")) return "Claude Team";
+  if (t.includes("enterprise")) return "Claude Enterprise";
+  return "";
+}
+
+/**
+ * Read-only local-file plan/tier detector for a provider.
+ * Strictly returns ONLY { plan, source, reason } — never reads, logs, or returns
+ * tokens, API keys, or other credentials.
+ */
+export function detectLocalProviderPlan(providerId, { codexDir = "", claudeDir = "", home = "", env = process.env } = {}) {
+  const pid = String(providerId || "").trim().toLowerCase();
+  const h = home || homeDir();
+
+  if (pid === "openai" || pid === "codex") {
+    const dir = codexDir || env?.CODEX_HOME || path.join(h, ".codex");
+    const authPath = path.join(dir, "auth.json");
+    if (!fs.existsSync(authPath)) {
+      return { plan: "", source: "", reason: "未找到 ~/.codex/auth.json" };
+    }
+    const probed = probeCodexLocalQuota({ codexDir: dir });
+    if (probed?.plan) {
+      return { plan: probed.plan.slice(0, 20), source: "~/.codex/auth.json", reason: "" };
+    }
+    return { plan: "", source: "", reason: "~/.codex/auth.json 未包含档位字段" };
+  }
+
+  if (pid === "anthropic" || pid === "claude") {
+    const dir = claudeDir || env?.CLAUDE_CONFIG_DIR || path.join(h, ".claude");
+    const credPath = path.join(dir, ".credentials.json");
+    if (fs.existsSync(credPath)) {
+      try {
+        const raw = JSON.parse(fs.readFileSync(credPath, "utf8"));
+        const oauth = raw?.claudeAiOauth || raw?.oauth || null;
+        const plan = formatClaudeSubscriptionPlan(oauth?.subscriptionType || raw?.subscriptionType, oauth?.rateLimitTier || raw?.rateLimitTier);
+        if (plan) {
+          return { plan, source: "~/.claude/.credentials.json", reason: "" };
+        }
+      } catch {
+        // fall through
+      }
+    }
+    return { plan: "", source: "", reason: "未找到 ~/.claude 订阅档位字段" };
+  }
+
+  if (pid === "opencode") {
+    const xdgData = env?.XDG_DATA_HOME || path.join(h, ".local", "share");
+    const candidates = [
+      path.join(xdgData, "opencode", "auth.json"),
+      path.join(h, ".opencode", "auth.json"),
+      path.join(h, ".config", "opencode", "auth.json"),
+    ];
+    for (const p of candidates) {
+      if (!fs.existsSync(p)) continue;
+      try {
+        const raw = JSON.parse(fs.readFileSync(p, "utf8"));
+        if (raw && typeof raw === "object" && (raw["opencode-go"] || raw.opencode)) {
+          return { plan: "Go", source: p.replace(h, "~"), reason: "" };
+        }
+      } catch {
+        // ignore parse errors
+      }
+    }
+    return { plan: "", source: "", reason: "未找到 opencode/auth.json" };
+  }
+
+  if (pid === "deepseek" || pid === "moonshot" || pid === "openrouter" || pid === "siliconflow") {
+    return { plan: "按量", source: "balance_api", reason: "" };
+  }
+
+  return { plan: "", source: "", reason: "该工具暂无公开本地档位文件" };
+}
+
+// --- Per-account CLI auth-file slot snapshots (0600, never exposed to UI/logs) ---
+function resolveCliAuthFileForProvider(providerId, { home = "", env = process.env } = {}) {
+  const pid = String(providerId || "").trim().toLowerCase();
+  const h = home || homeDir();
+  if (pid === "openai" || pid === "codex") {
+    return path.join(env?.CODEX_HOME || path.join(h, ".codex"), "auth.json");
+  }
+  if (pid === "anthropic" || pid === "claude") {
+    return path.join(env?.CLAUDE_CONFIG_DIR || path.join(h, ".claude"), ".credentials.json");
+  }
+  if (pid === "opencode") {
+    const xdgData = env?.XDG_DATA_HOME || path.join(h, ".local", "share");
+    const cands = [
+      path.join(xdgData, "opencode", "auth.json"),
+      path.join(h, ".opencode", "auth.json"),
+      path.join(h, ".config", "opencode", "auth.json"),
+    ];
+    return cands.find((p) => fs.existsSync(p)) || cands[0];
+  }
+  return "";
+}
+
+function cliAuthSlotPath(providerId, accountId) {
+  const safePid = String(providerId || "").replace(/[^a-z0-9_-]/gi, "");
+  const safeAid = String(accountId || "").replace(/[^a-z0-9_-]/gi, "");
+  if (!safePid || !safeAid) return "";
+  return path.join(dataDir(), "cli-auth-slots", safePid, `${safeAid}.json`);
+}
+
+export function hasCliAuthSlot(providerId, accountId) {
+  const p = cliAuthSlotPath(providerId, accountId);
+  return Boolean(p && fs.existsSync(p));
+}
+
+export function bindCliAuthSlot(providerId, accountId, opts = {}) {
+  const srcFile = resolveCliAuthFileForProvider(providerId, opts);
+  if (!srcFile || !fs.existsSync(srcFile)) {
+    return { ok: false, error: "未找到本机 CLI 登录凭证文件，请先在终端登录" };
+  }
+  const dst = cliAuthSlotPath(providerId, accountId);
+  if (!dst) return { ok: false, error: "无效账号 ID" };
+  fs.mkdirSync(path.dirname(dst), { recursive: true, mode: 0o700 });
+  const raw = fs.readFileSync(srcFile, "utf8");
+  fs.writeFileSync(dst, raw, { encoding: "utf8", mode: 0o600 });
+  return { ok: true, slotSaved: true };
+}
+
+export function activateCliAuthSlot(providerId, accountId, opts = {}) {
+  const slot = cliAuthSlotPath(providerId, accountId);
+  if (!slot || !fs.existsSync(slot)) return { ok: false, activated: false };
+  const dstFile = resolveCliAuthFileForProvider(providerId, opts);
+  if (!dstFile) return { ok: false, activated: false };
+  fs.mkdirSync(path.dirname(dstFile), { recursive: true });
+  const raw = fs.readFileSync(slot, "utf8");
+  fs.writeFileSync(dstFile, raw, { encoding: "utf8", mode: 0o600 });
+  return { ok: true, activated: true };
 }
 
 export function probeClaudeLocalQuota({ claudeDir = "", nowMs = Date.now() } = {}) {

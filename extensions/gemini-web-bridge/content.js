@@ -48,8 +48,16 @@
     return new File([bytes], att.name || "attachment", { type: att.mime || "application/octet-stream" });
   }
 
+  function hasComposerImagePreview() {
+    return Boolean(
+      document.querySelector('img[src^="blob:"], .file-preview, [data-test-id*="image-preview"], .image-preview, uploader-file-preview'),
+    );
+  }
+
   async function attachFilesViaPaste(composer, attachments) {
     if (!Array.isArray(attachments) || !attachments.length) return;
+    // Prevent duplicate image paste on retry when the image is already attached in the composer
+    if (hasComposerImagePreview()) return;
     try {
       const dt = new DataTransfer();
       for (const att of attachments) {
@@ -63,7 +71,12 @@
           clipboardData: dt,
         });
         composer.dispatchEvent(pasteEvt);
-        await new Promise((r) => setTimeout(r, 900));
+        // Wait for preview thumbnail to appear (up to 2.5s) before typing text
+        const previewEnd = Date.now() + 2500;
+        while (Date.now() < previewEnd && !hasComposerImagePreview()) {
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        await new Promise((r) => setTimeout(r, 350));
       }
     } catch {
       // ignore if browser blocks synthetic paste; text prompt still goes through
@@ -72,6 +85,8 @@
 
   function insertTextIntoComposer(composer, text) {
     composer.focus();
+    const cur = (composer.tagName === "TEXTAREA" ? composer.value : (composer.innerText || composer.textContent || "")).trim();
+    if (cur === text.trim()) return;
     if (composer.tagName === "TEXTAREA") {
       composer.value = text;
       composer.dispatchEvent(new Event("input", { bubbles: true }));
@@ -114,12 +129,12 @@
     if (textToSend) {
       insertTextIntoComposer(composer, textToSend);
     }
-    // Wait for Angular to enable the send button (up to 4s when images are attached, 1.5s for text)
-    await new Promise((r) => setTimeout(r, 120));
-    const waitEnd = Date.now() + (hasAtts ? 4000 : 1500);
+    // Wait for Angular to finish image upload & enable the send button (up to 10s for images, 2s for text)
+    await new Promise((r) => setTimeout(r, 150));
+    const waitEnd = Date.now() + (hasAtts ? 10000 : 2000);
     let sendBtn = findSendButton();
     while (Date.now() < waitEnd && (isGenerating() || !sendBtn || sendBtn.disabled || sendBtn.getAttribute("aria-disabled") === "true")) {
-      await new Promise((r) => setTimeout(r, 150));
+      await new Promise((r) => setTimeout(r, 180));
       sendBtn = findSendButton();
     }
     const triggerSend = () => {
@@ -128,29 +143,45 @@
         btn.click();
         return true;
       }
-      composer.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }),
-      );
+      if (!hasAtts) {
+        composer.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }),
+        );
+      }
       return false;
     };
     triggerSend();
 
     // Direct queue chat mode: verify composer actually cleared OR Gemini started generating before confirming!
     if (job.mode === "chat") {
-      const verifyDeadline = Date.now() + 2600;
+      const verifyDeadline = Date.now() + (hasAtts ? 5000 : 2800);
       let retried = false;
       while (Date.now() < verifyDeadline) {
         await new Promise((r) => setTimeout(r, 200));
         const curText = (composer.tagName === "TEXTAREA" ? composer.value : (composer.innerText || composer.textContent || "")).trim();
-        if (isGenerating() || (!hasAtts && curText.length === 0) || (hasAtts && curText.length === 0 && !document.querySelector('img[src^="blob:"], .file-preview, [data-test-id*="image-preview"]'))) {
-          return { ok: true, result_markdown: "已发送至 Gemini 网页版" };
+        if (isGenerating() || (!hasAtts && curText.length === 0) || (hasAtts && curText.length === 0 && !hasComposerImagePreview())) {
+          // For newly created chats on /app, wait briefly (up to 2.5s) for Angular to assign /app/<conv_id>
+          let convMatch = location.pathname.match(/\/app\/([A-Za-z0-9_-]{6,})/);
+          if (!convMatch) {
+            const urlDeadline = Date.now() + 2500;
+            while (Date.now() < urlDeadline) {
+              await new Promise((r) => setTimeout(r, 200));
+              convMatch = location.pathname.match(/\/app\/([A-Za-z0-9_-]{6,})/);
+              if (convMatch) break;
+            }
+          }
+          return {
+            ok: true,
+            result_markdown: "已发送至 Gemini 网页版",
+            ...(convMatch ? { conv_id: convMatch[1], tab_url: location.href } : { tab_url: location.href }),
+          };
         }
-        if (!retried && Date.now() > verifyDeadline - 1400) {
+        if (!retried && !isGenerating() && Date.now() > verifyDeadline - 1800) {
           retried = true;
           triggerSend();
         }
       }
-      return { ok: false, error: "Gemini 网页版未确认发送，已保留在队列中重试" };
+      return { ok: false, error: "Gemini 网页版未确认发送，已保留在队列中等待确认" };
     }
 
     // Wait up to 3 minutes for Gemini Web to finish streaming and stabilize
@@ -188,23 +219,52 @@
     return { ok: false, error: "等待 Gemini Web 回复超时（180s）" };
   }
 
-  // Relay silent MAIN-world Gemini usage RPC snapshots to background worker -> Cooperation web-sync
+  // Cache real conversation titles fetched by MAIN-world MaZiqc RPC (works even when sidebar is collapsed!)
+  const rpcConversationsById = new Map();
+  function requestRpcConversationsRefresh() {
+    try {
+      window.postMessage({ source: "macmcp-quota-cmd", type: "refresh-conversations" }, location.origin);
+    } catch {}
+  }
+
+  // Relay silent MAIN-world Gemini usage & conversations RPC snapshots to background worker
   window.addEventListener("message", (ev) => {
     if (ev.source !== window) return;
     const d = ev.data;
     if (d && d.source === "macmcp-quota-main" && d.type === "usage-snapshot" && d.payload) {
       try {
+        const hasMetrics = Boolean(d.payload.daily || d.payload.weekly);
+        const tier = String(d.payload.tier || "").trim();
+        const email = String(d.payload.email || "").trim().toLowerCase();
         chrome.runtime.sendMessage({
           type: "gwb_quota_update",
           payload: {
-            gemini_app: {
-              daily: d.payload.daily || null,
-              weekly: d.payload.weekly || null,
-              source: "gemini_web_rpc_auto",
-            },
+            ...(hasMetrics
+              ? {
+                  gemini_app: {
+                    daily: d.payload.daily || null,
+                    weekly: d.payload.weekly || null,
+                    source: "gemini_web_rpc_auto",
+                  },
+                }
+              : {}),
+            ...(tier ? { tier } : {}),
+            ...(email ? { email } : {}),
           },
         });
       } catch {}
+    } else if (d && d.source === "macmcp-quota-main" && d.type === "conversations-snapshot" && Array.isArray(d.payload?.conversations)) {
+      let changed = false;
+      for (const c of d.payload.conversations) {
+        if (!c || !c.id || !c.title) continue;
+        const clean = String(c.title).replace(/\s+/g, " ").trim().slice(0, 100);
+        if (!clean || isGenericWebTitle(clean)) continue;
+        if (rpcConversationsById.get(c.id) !== clean) {
+          rpcConversationsById.set(c.id, clean);
+          changed = true;
+        }
+      }
+      if (changed) pingBackground();
     }
   });
 
@@ -221,6 +281,13 @@
     if (msg?.type === "gwb_run_job" && msg.job) {
       runResearchJob(msg.job)
         .then((res) => {
+          // Immediately push fresh web_sessions & replay MaZiqc RPC so newly created chat titles echo back fast
+          for (const delay of [1200, 2800, 5000, 8000, 12000, 18000]) {
+            setTimeout(() => {
+              requestRpcConversationsRefresh();
+              pingBackground();
+            }, delay);
+          }
           // Trigger fresh usage RPC right after a reply finishes
           setTimeout(() => {
             window.postMessage({ source: "macmcp-quota-cmd", type: "refresh-usage" }, location.origin);
@@ -233,12 +300,56 @@
     return false;
   });
 
+  const GENERIC_WEB_TITLES = new Set([
+    "google gemini",
+    "gemini",
+    "new chat",
+    "新对话",
+    "新建对话",
+    "新会话",
+    "gemini 网页版",
+    "gemini web",
+  ]);
+  function isGenericWebTitle(t) {
+    const s = String(t || "").replace(/\s+/g, " ").trim().toLowerCase();
+    return !s || GENERIC_WEB_TITLES.has(s);
+  }
+
+  function readActiveHeaderTitle() {
+    // When sidebar is collapsed, Gemini Web displays the active conversation title in the top bar
+    const selectors = [
+      '[data-test-id="conversation-title"]',
+      'conversation-actions-menu .conversation-title',
+      '.conversation-title-container .conversation-title',
+      '.conversation-title-container',
+      'top-bar-actions .conversation-title',
+      'header .conversation-title',
+    ];
+    for (const sel of selectors) {
+      const el = document.querySelector(sel);
+      if (!el) continue;
+      // Skip if inside sidebar
+      if (el.closest?.('bard-sidenav, side-navigation-v2, conversations-list, .conversation-items-container')) continue;
+      const txt = (el.innerText || el.textContent || "")
+        .replace(/\b(?:more_vert|more_horiz|arrow_drop_down|expand_more|keyboard_arrow_down|push_pin|keep|delete|edit)\b/gi, "")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (txt && txt.length >= 1 && txt.length <= 100 && !isGenericWebTitle(txt)) {
+        return txt;
+      }
+    }
+    return "";
+  }
+
   function collectWebConversations() {
     const seen = new Set();
     const list = [];
     const curPath = location.pathname || "";
     const curMatch = curPath.match(/\/app\/([a-zA-Z0-9_-]{6,})/);
     const curId = curMatch ? curMatch[1] : "";
+    const prefixMatch = curPath.match(/^(\/u\/\d+)(?=\/|$)/);
+    const accountPrefix = prefixMatch ? prefixMatch[1] : "";
+    const makeUrl = (id) => "https://gemini.google.com" + accountPrefix + "/app/" + id;
 
     // 1) Scan both anchor links (/app/<id>) AND Angular sidebar conversation items ([data-test-id="conversation"])
     const nodes = document.querySelectorAll('a[href*="/app/"], [data-test-id="conversation"], .conversation-items-container [role="button"], conversations-list [role="listitem"]');
@@ -257,43 +368,68 @@
       }
       if (!id || seen.has(id)) continue;
       const titleEl = el.querySelector?.('.conversation-title, .gds-label-l, [class*="title"]') || el;
-      const title = (titleEl.innerText || titleEl.textContent || "")
+      const domTitle = (titleEl.innerText || titleEl.textContent || "")
         .replace(/\b(?:more_vert|more_horiz|push_pin|keep_off|keep|delete|edit|pin_drop|star|star_border)\b/gi, "")
         .replace(/\s+/g, " ")
         .trim();
-      if (!title || title.length < 1) continue;
+      const title = !isGenericWebTitle(domTitle) ? domTitle : (rpcConversationsById.get(id) || "");
+      if (!title) continue;
       seen.add(id);
       list.push({
         id,
         title: title.slice(0, 80),
-        url: "https://gemini.google.com/app/" + id,
+        url: makeUrl(id),
         active: curId === id,
       });
       if (list.length >= 40) break;
     }
 
-    // 2) Always include the current open /app/<id> chat even if sidebar is collapsed
-    if (curId && !seen.has(curId)) {
-      const docTitle = (document.title || "").replace(/\s*[-–—|]\s*Google\s*Gemini.*$/i, "").replace(/^Gemini\s*[-–—:]?\s*/i, "").trim();
-      list.unshift({
-        id: curId,
-        title: (docTitle || ("网页会话 " + curId.slice(0, 6))).slice(0, 80),
-        url: "https://gemini.google.com/app/" + curId,
-        active: true,
+    // 2) Merge RPC-discovered conversations (covers collapsed sidebar & brand-new chats immediately!)
+    for (const [id, title] of rpcConversationsById.entries()) {
+      if (seen.has(id) || isGenericWebTitle(title)) continue;
+      seen.add(id);
+      list.push({
+        id,
+        title: title.slice(0, 80),
+        url: makeUrl(id),
+        active: curId === id,
       });
+      if (list.length >= 45) break;
     }
+
+    // 3) Always include the current open /app/<id> chat even if sidebar is collapsed
+    if (curId && !seen.has(curId)) {
+      const headerTitle = readActiveHeaderTitle();
+      const docTitle = (document.title || "")
+        .replace(/^\s*Google\s*Gemini\s*$/i, "")
+        .replace(/\s*[-–—|]\s*Google\s*Gemini.*$/i, "")
+        .replace(/^Gemini\s*[-–—:]?\s*/i, "")
+        .trim();
+      const bestTitle = headerTitle || (!isGenericWebTitle(docTitle) ? docTitle : "") || (rpcConversationsById.get(curId) || "");
+      if (bestTitle) {
+        list.unshift({
+          id: curId,
+          title: bestTitle.slice(0, 80),
+          url: makeUrl(curId),
+          active: true,
+        });
+      }
+    }
+    // Keep active chat first for clear ordering
+    list.sort((a, b) => (b.active ? 1 : 0) - (a.active ? 1 : 0));
     return list;
   }
 
   let lastSessionsSig = "";
   let lastSessionsPushAt = 0;
   let lastGeneratingState = null;
+  let lastPathname = location.pathname;
   // Keep MV3 Service Worker awake and polling whenever a Gemini Web tab is open
   function pingBackground() {
     try {
       const convs = collectWebConversations();
       const generating = isGenerating();
-      const sig = location.pathname + "|" + convs.map((c) => c.id + ":" + c.title).join(";");
+      const sig = location.pathname + "|" + convs.map((c) => c.id + ":" + c.title + ":" + (c.active ? 1 : 0)).join(";");
       const msg = { type: "gwb_heartbeat", generating };
       const now = Date.now();
       if (convs.length && (sig !== lastSessionsSig || now - lastSessionsPushAt >= 15000)) {
@@ -307,11 +443,23 @@
   }
   pingBackground();
   setInterval(pingBackground, 2000);
-  // Fast 700ms watcher so flipping generating true->false immediately notifies the queue
+  // Fast 700ms watcher so flipping generating true->false or URL /app/<id> changes immediately notify & fetch title
   setInterval(() => {
     try {
       const g = isGenerating();
+      const p = location.pathname;
+      const pathChanged = p !== lastPathname;
+      if (pathChanged) {
+        lastPathname = p;
+        requestRpcConversationsRefresh();
+        setTimeout(requestRpcConversationsRefresh, 2000);
+        pingBackground();
+      }
       if (lastGeneratingState !== null && g !== lastGeneratingState) {
+        if (!g) {
+          requestRpcConversationsRefresh();
+          setTimeout(requestRpcConversationsRefresh, 1500);
+        }
         pingBackground();
       }
     } catch {}

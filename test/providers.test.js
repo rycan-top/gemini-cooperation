@@ -5,7 +5,7 @@ import path from "node:path";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-providers-"));
 process.env.GC_PROVIDERS_DIR = dir;
-const { loadProvidersConfig, saveProvidersConfig, publicProvidersView, setAccountSecret, fetchQuota, sanitizeConfig, probeCodexLocalQuota, probeClaudeLocalQuota, scanInstalledProviders, enrichWindowPace, getQuotaHistory, fetchOpenCodeGoQuota, parseZhipuPlanQuota, parseKimiCodeQuota, parseMiniMaxPlanQuota } =
+const { loadProvidersConfig, saveProvidersConfig, publicProvidersView, setAccountSecret, fetchQuota, sanitizeConfig, probeCodexLocalQuota, probeClaudeLocalQuota, detectLocalProviderPlan, scanInstalledProviders, enrichWindowPace, getQuotaHistory, fetchOpenCodeGoQuota, parseZhipuPlanQuota, parseKimiCodeQuota, parseMiniMaxPlanQuota } =
   await import("../src/cooperation/providers.js");
 
 // defaults: gemini+muse enabled only
@@ -252,5 +252,73 @@ const mmPlan = parseMiniMaxPlanQuota({
 assert.equal(mmPlan.windows.length, 2);
 assert.equal(mmPlan.windows[0].usedPercent, 18);
 assert.equal(mmPlan.windows[1].usedPercent, 35);
+
+// --- Auto local-file plan/tier detection (no secret leakage, missing file never blocks) ---
+{
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "gc-plan-home-"));
+  const FAKE_SECRET = "FAKE_SECRET_TOKEN_NEVER_LEAK_999";
+  try {
+    // 1. Codex (~/.codex/auth.json -> chatgpt_plan_type)
+    const codexDir = path.join(fakeHome, ".codex");
+    fs.mkdirSync(codexDir, { recursive: true });
+    const jwtPayload = Buffer.from(JSON.stringify({
+      email: "demo@example.com",
+      "https://api.openai.com/auth": { chatgpt_plan_type: "plus" },
+    })).toString("base64url");
+    fs.writeFileSync(path.join(codexDir, "auth.json"), JSON.stringify({
+      auth_mode: "chatgpt",
+      tokens: { id_token: `hdr.${jwtPayload}.sig`, access_token: FAKE_SECRET },
+    }));
+    const codexPlan = detectLocalProviderPlan("openai", { codexDir, home: fakeHome });
+    assert.equal(codexPlan.plan, "Codex plus");
+    assert.ok(!JSON.stringify(codexPlan).includes(FAKE_SECRET), "codex plan detection must never leak secret");
+
+    // 2. Claude (~/.claude/.credentials.json -> claudeAiOauth.subscriptionType)
+    const claudeDir = path.join(fakeHome, ".claude");
+    fs.mkdirSync(claudeDir, { recursive: true });
+    fs.writeFileSync(path.join(claudeDir, ".credentials.json"), JSON.stringify({
+      claudeAiOauth: { subscriptionType: "max", accessToken: FAKE_SECRET, refreshToken: FAKE_SECRET },
+    }));
+    const claudePlan = detectLocalProviderPlan("anthropic", { claudeDir, home: fakeHome });
+    assert.equal(claudePlan.plan, "Claude Max");
+    assert.ok(!JSON.stringify(claudePlan).includes(FAKE_SECRET), "claude plan detection must never leak secret");
+
+    // 3. OpenCode (~/.opencode/auth.json -> opencode-go key presence only)
+    const ocDir = path.join(fakeHome, ".opencode");
+    fs.mkdirSync(ocDir, { recursive: true });
+    fs.writeFileSync(path.join(ocDir, "auth.json"), JSON.stringify({
+      "opencode-go": { key: FAKE_SECRET },
+    }));
+    const ocPlan = detectLocalProviderPlan("opencode", { home: fakeHome, env: {} });
+    assert.equal(ocPlan.plan, "Go");
+    assert.ok(!JSON.stringify(ocPlan).includes(FAKE_SECRET), "opencode plan detection must never leak secret");
+
+    // 4. Missing files return empty plan with reason (never throws or blocks adding)
+    const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), "gc-plan-empty-"));
+    try {
+      const missCodex = detectLocalProviderPlan("openai", { codexDir: path.join(emptyHome, ".codex"), home: emptyHome });
+      assert.equal(missCodex.plan, "");
+      assert.ok(missCodex.reason.length > 0);
+      const missClaude = detectLocalProviderPlan("anthropic", { claudeDir: path.join(emptyHome, ".claude"), home: emptyHome });
+      assert.equal(missClaude.plan, "");
+      assert.ok(missClaude.reason.length > 0);
+    } finally {
+      fs.rmSync(emptyHome, { recursive: true, force: true });
+    }
+
+    // 5. Existing manually-entered plan is preserved when file is missing (never cleared)
+    const c = loadProvidersConfig();
+    const cursorProv = { id: "cursor", name: "Cursor", enabled: true, order: 10, adapter: "manual", activeAccountId: "cursor-1", accounts: [{ id: "cursor-1", label: "主账号", plan: "Pro" }] };
+    c.providers.push(cursorProv);
+    const savedC = saveProvidersConfig(c);
+    assert.equal(savedC.providers.find((x) => x.id === "cursor").accounts[0].plan, "Pro");
+
+    // 6. Add-account form no longer asks user to manually type plan
+    const clientSrc = fs.readFileSync("src/cooperation/web_client_providers.js", "utf8");
+    assert.ok(!clientSrc.includes("data-prov-new-acct-plan"), "add-account form must not have manual plan input");
+  } finally {
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+}
 
 console.log("providers.test.js PASS");

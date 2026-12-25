@@ -45,12 +45,47 @@ async function triggerSilentGeminiQuotaRefresh() {
   } catch {}
 }
 
-async function findOrOpenGeminiTab() {
-  const tabs = await chrome.tabs.query({ url: "https://gemini.google.com/*" });
-  if (tabs.length > 0) {
-    return tabs[0];
+function preserveAccountPrefix(targetUrl, currentTabUrl) {
+  const want = String(targetUrl || "").trim();
+  if (!want || !want.startsWith("https://gemini.google.com/")) return want;
+  if (/^https:\/\/gemini\.google\.com\/u\/\d+\//.test(want)) return want;
+  const m = String(currentTabUrl || "").match(/^https:\/\/gemini\.google\.com(\/u\/\d+)\//);
+  if (!m) return want;
+  return want.replace(/^https:\/\/gemini\.google\.com\//, `https://gemini.google.com${m[1]}/`);
+}
+
+function extractConvIdFromUrl(u) {
+  const m = String(u || "").match(/\/app\/([A-Za-z0-9_-]+)/);
+  return m ? m[1] : "";
+}
+
+async function pickBestGeminiTab(tabs, targetUrl = "") {
+  if (!Array.isArray(tabs) || tabs.length === 0) return null;
+  if (tabs.length === 1) return tabs[0];
+  const wantConvId = extractConvIdFromUrl(targetUrl);
+  if (wantConvId) {
+    const exact = tabs.find((t) => extractConvIdFromUrl(t.url) === wantConvId);
+    if (exact) return exact;
   }
-  return chrome.tabs.create({ url: "https://gemini.google.com/app", active: false });
+  let focusedWinId = null;
+  try {
+    const win = await chrome.windows.getLastFocused();
+    if (win && win.id != null) focusedWinId = win.id;
+  } catch {}
+  if (focusedWinId != null) {
+    const activeInFocused = tabs.find((t) => t.active && t.windowId === focusedWinId);
+    if (activeInFocused) return activeInFocused;
+  }
+  const anyActive = tabs.find((t) => t.active);
+  if (anyActive) return anyActive;
+  return tabs[tabs.length - 1];
+}
+
+async function findOrOpenGeminiTab(targetUrl = "") {
+  const tabs = await chrome.tabs.query({ url: "https://gemini.google.com/*" });
+  const best = await pickBestGeminiTab(tabs, targetUrl);
+  if (best) return best;
+  return chrome.tabs.create({ url: targetUrl || "https://gemini.google.com/app", active: false });
 }
 
 async function waitForTabReady(tabId, timeoutMs = 15000) {
@@ -86,7 +121,8 @@ async function pollOnce() {
   if (busyJobId) return;
   try {
     const tabs = await chrome.tabs.query({ url: "https://gemini.google.com/*" });
-    const tabUrl = tabs[0]?.url || "";
+    const bestTab = await pickBestGeminiTab(tabs);
+    const tabUrl = bestTab?.url || "";
     const busyParam = tabUrl && lastWebGenerating ? "1" : "0";
     const url = `${BRIDGE_BASE}/poll?ext_ver=${encodeURIComponent(EXT_VERSION)}&tab_url=${encodeURIComponent(tabUrl)}&busy=${busyParam}`;
     const res = await fetch(url, { cache: "no-store" });
@@ -100,8 +136,9 @@ async function pollOnce() {
     const job = data.job;
     busyJobId = job.id;
     try {
-      const tab = await findOrOpenGeminiTab();
-      const targetUrl = String(job.target_url || "").trim();
+      const rawTargetUrl = String(job.target_url || "").trim();
+      const tab = await findOrOpenGeminiTab(rawTargetUrl);
+      const targetUrl = preserveAccountPrefix(rawTargetUrl, tab?.url || "");
       if (targetUrl && targetUrl.startsWith("https://gemini.google.com/")) {
         const curUrl = String(tab.url || "").split("?")[0].replace(/\/+$/, "");
         const wantUrl = targetUrl.split("?")[0].replace(/\/+$/, "");
@@ -129,6 +166,8 @@ async function pollOnce() {
         await reportComplete({
           job_id: job.id,
           result_markdown: reply.result_markdown,
+          ...(reply.conv_id ? { conv_id: reply.conv_id } : {}),
+          ...(reply.tab_url ? { tab_url: reply.tab_url } : {}),
         });
       } else {
         await reportComplete({
@@ -156,6 +195,7 @@ async function reinjectOpenGeminiTabs() {
     const tabs = await chrome.tabs.query({ url: "https://gemini.google.com/*" });
     for (const tab of tabs) {
       if (tab.id) {
+        chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["quota_main_world.js"], world: "MAIN" }).catch(() => {});
         chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] }).catch(() => {});
       }
     }
@@ -171,7 +211,8 @@ async function connectBridgeStream() {
   }
   try {
     const tabs = await chrome.tabs.query({ url: "https://gemini.google.com/*" });
-    const tabUrl = tabs[0]?.url || "";
+    const bestTab = await pickBestGeminiTab(tabs);
+    const tabUrl = bestTab?.url || "";
     const url = `${BRIDGE_BASE}/stream?ext_ver=${encodeURIComponent(EXT_VERSION)}&tab_url=${encodeURIComponent(tabUrl)}`;
     const res = await fetch(url, { cache: "no-store" });
     if (!res.ok || !res.body) throw new Error("stream_failed");

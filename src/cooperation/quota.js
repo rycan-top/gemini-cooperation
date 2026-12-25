@@ -296,7 +296,7 @@ function saveFleetSecretsPatch(updates) {
   try { fs.chmodSync(p, 0o600); } catch {}
 }
 
-function loadQuotaNotifyConfig() {
+export function loadQuotaNotifyConfig() {
   try {
     const raw = getSetting(QUOTA_NOTIFY_CONFIG_KEY, "");
     if (raw) {
@@ -330,6 +330,8 @@ export function updateFleetQuotaConfig({
   low_quota_window_mode,
   low_quota_thresholds_pct,
   low_quota_pool_thresholds_pct,
+  low_quota_balance_thresholds,
+  low_quota_pool_window_modes,
   low_quota_cooldown_minutes,
   low_quota_hysteresis_pct,
 } = {}) {
@@ -399,6 +401,8 @@ export function updateFleetQuotaConfig({
     low_quota_window_mode !== undefined ||
     low_quota_thresholds_pct !== undefined ||
     low_quota_pool_thresholds_pct !== undefined ||
+    low_quota_balance_thresholds !== undefined ||
+    low_quota_pool_window_modes !== undefined ||
     low_quota_cooldown_minutes !== undefined ||
     low_quota_hysteresis_pct !== undefined
   ) {
@@ -417,10 +421,26 @@ export function updateFleetQuotaConfig({
         ...normalizeQuotaAlertConfig({ pool_thresholds_pct: low_quota_pool_thresholds_pct }).pool_thresholds_pct,
       };
     }
+    let nextBalanceThresholds = { ...(prev.balance_thresholds || {}) };
+    if (low_quota_balance_thresholds && typeof low_quota_balance_thresholds === "object" && !Array.isArray(low_quota_balance_thresholds)) {
+      nextBalanceThresholds = {
+        ...nextBalanceThresholds,
+        ...normalizeQuotaAlertConfig({ balance_thresholds: low_quota_balance_thresholds }).balance_thresholds,
+      };
+    }
+    let nextPoolWindowModes = { ...(prev.pool_window_modes || {}) };
+    if (low_quota_pool_window_modes && typeof low_quota_pool_window_modes === "object" && !Array.isArray(low_quota_pool_window_modes)) {
+      nextPoolWindowModes = {
+        ...nextPoolWindowModes,
+        ...normalizeQuotaAlertConfig({ pool_window_modes: low_quota_pool_window_modes }).pool_window_modes,
+      };
+    }
     const nextCfg = normalizeQuotaAlertConfig({
       enabled: low_quota_notify_enabled !== undefined ? Boolean(low_quota_notify_enabled) : prev.enabled,
       thresholds_pct: thresholds,
       pool_thresholds_pct: nextPoolThresholds,
+      balance_thresholds: nextBalanceThresholds,
+      pool_window_modes: nextPoolWindowModes,
       selected_pools: low_quota_selected_pools !== undefined ? low_quota_selected_pools : prev.selected_pools,
       window_mode: low_quota_window_mode !== undefined ? low_quota_window_mode : prev.window_mode,
       cooldown_minutes: low_quota_cooldown_minutes !== undefined
@@ -858,6 +878,8 @@ function loadAccountsStore() {
       if (parsed && typeof parsed === "object" && parsed.accounts && typeof parsed.accounts === "object") {
         return {
           active_account_id: String(parsed.active_account_id || ""),
+          agy_active_account_id: String(parsed.agy_active_account_id || ""),
+          gemini_app_active_account_id: String(parsed.gemini_app_active_account_id || ""),
           last_live_account_id: String(parsed.last_live_account_id || ""),
           migrated_legacy: Boolean(parsed.migrated_legacy),
           accounts: parsed.accounts,
@@ -869,6 +891,8 @@ function loadAccountsStore() {
   }
   return {
     active_account_id: "",
+    agy_active_account_id: "",
+    gemini_app_active_account_id: "",
     last_live_account_id: "",
     migrated_legacy: false,
     accounts: {},
@@ -901,9 +925,16 @@ function ensureAccountRecord(store, id, defaults = {}) {
   return store.accounts[cleanId];
 }
 
-function resolveTargetAccountId(store, explicitAccountId = "") {
+function resolveTargetAccountId(store, explicitAccountId = "", scope = "") {
   const explicit = normalizeAccountId(explicitAccountId);
   if (explicit && store.accounts[explicit]) return explicit;
+  const normScope = String(scope || "").trim().toLowerCase();
+  if ((normScope === "antigravity" || normScope === "builtin_antigravity") && store.agy_active_account_id && store.accounts[store.agy_active_account_id]) {
+    return store.agy_active_account_id;
+  }
+  if ((normScope === "gemini_app" || normScope === "builtin_gemini_app") && store.gemini_app_active_account_id && store.accounts[store.gemini_app_active_account_id]) {
+    return store.gemini_app_active_account_id;
+  }
   if (store.active_account_id && store.accounts[store.active_account_id]) return store.active_account_id;
   if (store.last_live_account_id && store.accounts[store.last_live_account_id]) return store.last_live_account_id;
   const firstKey = Object.keys(store.accounts)[0];
@@ -938,21 +969,45 @@ export function upsertQuotaAccount({ id = "", email = "", label = "", tier_overr
   return { ok: true, account: rec, active_account_id: store.active_account_id };
 }
 
-export function switchQuotaAccount(accountId) {
+export function switchQuotaAccount(accountId, scope = "") {
   const store = loadAccountsStore();
   const raw = String(accountId || "").trim();
-  if (raw === "live" && store.last_live_account_id && store.accounts[store.last_live_account_id]) {
-    store.active_account_id = store.last_live_account_id;
-    saveAccountsStore(store);
-    return { ok: true, active_account_id: store.active_account_id };
-  }
-  const cleanId = normalizeAccountId(raw);
-  if (!cleanId || !store.accounts[cleanId]) {
+  const normScope = String(scope || "").trim().toLowerCase();
+  const targetId = (raw === "live" && store.last_live_account_id && store.accounts[store.last_live_account_id])
+    ? store.last_live_account_id
+    : normalizeAccountId(raw);
+  if (!targetId || !store.accounts[targetId]) {
     throw new Error(`Account not found: ${accountId}`);
   }
-  store.active_account_id = cleanId;
+  const fallbackOther =
+    (store.active_account_id && store.accounts[store.active_account_id])
+      ? store.active_account_id
+      : ((store.last_live_account_id && store.accounts[store.last_live_account_id]) ? store.last_live_account_id : targetId);
+
+  if (normScope === "antigravity" || normScope === "builtin_antigravity") {
+    if (!store.gemini_app_active_account_id || !store.accounts[store.gemini_app_active_account_id]) {
+      store.gemini_app_active_account_id = fallbackOther;
+    }
+    store.agy_active_account_id = targetId;
+    store.active_account_id = targetId;
+  } else if (normScope === "gemini_app" || normScope === "builtin_gemini_app") {
+    if (!store.agy_active_account_id || !store.accounts[store.agy_active_account_id]) {
+      store.agy_active_account_id = fallbackOther;
+    }
+    store.gemini_app_active_account_id = targetId;
+  } else {
+    store.active_account_id = targetId;
+    store.agy_active_account_id = targetId;
+    store.gemini_app_active_account_id = targetId;
+  }
   saveAccountsStore(store);
-  return { ok: true, active_account_id: cleanId };
+  return {
+    ok: true,
+    active_account_id: store.active_account_id,
+    agy_active_account_id: store.agy_active_account_id,
+    gemini_app_active_account_id: store.gemini_app_active_account_id,
+    scope: normScope || "all",
+  };
 }
 
 export function deleteQuotaAccount(accountId) {
@@ -969,12 +1024,13 @@ export function deleteQuotaAccount(accountId) {
     throw new Error("当前 Antigravity 实时登录账号会自动同步，无法删除");
   }
   delete store.accounts[cleanId];
-  if (store.active_account_id === cleanId) {
-    store.active_account_id =
-      (store.last_live_account_id && store.accounts[store.last_live_account_id])
-        ? store.last_live_account_id
-        : Object.keys(store.accounts)[0] || "";
-  }
+  const fallbackId =
+    (store.last_live_account_id && store.accounts[store.last_live_account_id])
+      ? store.last_live_account_id
+      : Object.keys(store.accounts)[0] || "";
+  if (store.active_account_id === cleanId) store.active_account_id = fallbackId;
+  if (store.agy_active_account_id === cleanId) store.agy_active_account_id = fallbackId;
+  if (store.gemini_app_active_account_id === cleanId) store.gemini_app_active_account_id = fallbackId;
   saveAccountsStore(store);
   return { ok: true, deleted: true, active_account_id: store.active_account_id };
 }
@@ -994,7 +1050,7 @@ export function updateManualEntitlementUsage({
   const clocks = computeResetClocks();
   const periodStamp = period === "day" ? clocks.dayPeriod : (period === "static" ? "static" : clocks.monthPeriod);
   const store = loadAccountsStore();
-  const targetId = resolveTargetAccountId(store, account_id);
+  const targetId = resolveTargetAccountId(store, account_id, "gemini_app");
   const rec = ensureAccountRecord(store, targetId);
   if (!rec.manual_usage || typeof rec.manual_usage !== "object") rec.manual_usage = {};
 
@@ -1141,7 +1197,7 @@ export function saveGeminiAppOfficialQuota({
     synced_at: new Date().toISOString(),
   };
   const store = loadAccountsStore();
-  const targetId = resolveTargetAccountId(store, account_id);
+  const targetId = resolveTargetAccountId(store, account_id, "gemini_app");
   const rec = ensureAccountRecord(store, targetId);
 
   // A-first priority: if Channel A (Chrome Web Extension) is online and pushed fresh data recently (< 45s),
@@ -1174,11 +1230,20 @@ export function saveWebQuotaTelemetry({
   gemini_app = null,
   entitlements = null,
   tier = "",
+  email = "",
   account_id = "",
   source = "web_auto",
 } = {}) {
   const store = loadAccountsStore();
-  const targetId = resolveTargetAccountId(store, account_id);
+  // If extension reports the exact logged-in Google email and it matches an existing account profile,
+  // route quota & detected tier directly to that account (prevents cross-account mixing!).
+  const cleanEmail = String(email || "").trim().toLowerCase();
+  const matchedByEmail = cleanEmail
+    ? Object.values(store.accounts).find(
+        (a) => a && (String(a.email || "").trim().toLowerCase() === cleanEmail || a.id === cleanEmail),
+      )
+    : null;
+  const targetId = resolveTargetAccountId(store, account_id || matchedByEmail?.id || "", "gemini_app");
   const rec = ensureAccountRecord(store, targetId);
   const nowIso = new Date().toISOString();
   let updatedAny = false;
@@ -1206,9 +1271,18 @@ export function saveWebQuotaTelemetry({
 
   if (tier && typeof tier === "string") {
     const tLow = tier.toLowerCase();
-    if (tLow.includes("ultra")) freshRec.detected_tier = "Google AI Ultra";
-    else if (tLow.includes("pro")) freshRec.detected_tier = "Google AI Pro";
-    else if (tLow.includes("free")) freshRec.detected_tier = "Google AI Free";
+    const nextTier = tLow.includes("ultra")
+      ? "Google AI Ultra"
+      : (tLow.includes("pro") || tLow.includes("advanced"))
+        ? "Google AI Pro"
+        : tLow.includes("free")
+          ? "Google AI Free"
+          : "";
+    if (nextTier && freshRec.detected_tier !== nextTier) {
+      freshRec.detected_tier = nextTier;
+      freshRec.updated_at = nowIso;
+      updatedAny = true;
+    }
   }
 
   if (entitlements && typeof entitlements === "object") {
@@ -1261,7 +1335,7 @@ export function setQuotaTierOverride(tier = "auto", account_id = "") {
   const allowed = new Set(["auto", "free", "pro", "ultra"]);
   const next = allowed.has(clean) ? clean : "auto";
   const store = loadAccountsStore();
-  const targetId = resolveTargetAccountId(store, account_id);
+  const targetId = resolveTargetAccountId(store, account_id, "gemini_app");
   const rec = ensureAccountRecord(store, targetId);
   rec.tier_override = next;
   rec.updated_at = new Date().toISOString();
@@ -1462,7 +1536,7 @@ function buildAccountsSummaryList(store, liveId, activeId) {
 }
 
 function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountContext) {
-  const { store, activeRec, isLiveAccount, liveId } = accountContext;
+  const { store, activeRec, isLiveAccount, liveId, gemRec = activeRec, isGemLive = isLiveAccount } = accountContext;
   const rawPools = isLiveAccount && Array.isArray(rawData?.pools) ? rawData.pools : [];
   const clocks = computeResetClocks();
   const manualMap = activeRec?.manual_usage && typeof activeRec.manual_usage === "object" ? activeRec.manual_usage : {};
@@ -1478,6 +1552,24 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
   const isUltra = tierCode === "ultra";
   const isFree = tierCode === "free";
 
+  const gemDetectedTierName = String(gemRec?.detected_tier || "").trim();
+  const gemTierOverride = gemRec?.tier_override || "auto";
+  const gemTierCode = resolveTierCode(gemDetectedTierName, gemTierOverride);
+  const gemAccountTier = tierDisplayName(gemTierCode, gemDetectedTierName);
+  const gemAccountObj = {
+    id: gemRec?.id || liveId,
+    label: gemRec?.label || "",
+    tier: gemAccountTier,
+    tier_code: gemTierCode,
+    tier_detected: gemTierCode !== "unknown",
+    detected_tier: gemDetectedTierName,
+    tier_override: gemTierOverride,
+    email: gemRec?.email || "",
+    is_ultra: gemTierCode === "ultra",
+    is_live: Boolean(isGemLive),
+    snapshot_at: isGemLive ? "" : (gemRec?.gemini_app_official?.synced_at || gemRec?.updated_at || ""),
+  };
+
   // Tier-specific concrete caps for shared Google AI entitlements
   const flowCap = isUltra ? 25000 : (isFree ? 100 : 1000);
   const drCap = isUltra ? 200 : (isFree ? 5 : 20);
@@ -1490,8 +1582,8 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
   const aiStudioDefaultCreditUsd = isUltra ? 100 : (isFree ? 0 : 10);
   const benefitsMoreUrl = "https://one.google.com/benefits?g1_landing_page=2";
 
-  // Gemini.app official dual-window quota (per-account) + local turn stats + A/B silent channel priority status
-  const officialGem = activeRec?.gemini_app_official || null;
+  // Gemini.app official dual-window quota (per-account, independent of Antigravity account) + local turn stats + A/B silent channel priority status
+  const officialGem = gemRec?.gemini_app_official || null;
   const hasOfficialGem = Boolean(
     officialGem && (officialGem.current_used_pct !== null || officialGem.weekly_used_pct !== null),
   );
@@ -2122,7 +2214,13 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
   const lowAlerts = [];
   const selectedPoolSet = new Set(Array.isArray(notifyConfig.selected_pools) ? notifyConfig.selected_pools : []);
   const winMode = notifyConfig.window_mode || "both";
-  const matchWindow = (kind) => winMode === "both" || winMode === kind;
+  const poolWinModes = (notifyConfig.pool_window_modes && typeof notifyConfig.pool_window_modes === "object")
+    ? notifyConfig.pool_window_modes
+    : {};
+  const matchWindow = (poolId, kind) => {
+    const eff = poolWinModes[poolId] || winMode;
+    return eff === "both" || eff === kind;
+  };
   const fallbackThreshold = Number.isFinite(Number(notifyConfig.threshold_pct)) ? Number(notifyConfig.threshold_pct) : 20;
   const poolThresholdsMap = (notifyConfig.pool_thresholds_pct && typeof notifyConfig.pool_thresholds_pct === "object")
     ? notifyConfig.pool_thresholds_pct
@@ -2136,7 +2234,7 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
       if (selectedPoolSet.size > 0 && !selectedPoolSet.has(p.pool)) continue;
       const poolLimit = thresholdForPool(p.pool);
       for (const w of Array.isArray(p.windows) ? p.windows : []) {
-        if (!matchWindow(w.kind)) continue;
+        if (!matchWindow(p.pool, w.kind)) continue;
         if (w.pct !== null && w.pct !== undefined && Number.isFinite(Number(w.pct)) && Number(w.pct) <= poolLimit) {
           lowAlerts.push({
             id: `${p.pool}_${w.kind}`,
@@ -2152,7 +2250,7 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
     }
     if ((selectedPoolSet.size === 0 || selectedPoolSet.has("gemini_app")) && geminiApp.official_synced) {
       const gemLimit = thresholdForPool("gemini_app");
-      if (matchWindow("5h") && geminiApp.current_remaining_pct !== null && geminiApp.current_remaining_pct <= gemLimit) {
+      if (matchWindow("gemini_app", "5h") && geminiApp.current_remaining_pct !== null && geminiApp.current_remaining_pct <= gemLimit) {
         lowAlerts.push({
           id: "gemini_app_5h",
           pool: "gemini_app",
@@ -2163,7 +2261,7 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
           threshold_pct: gemLimit,
         });
       }
-      if (matchWindow("weekly") && geminiApp.weekly_remaining_pct !== null && geminiApp.weekly_remaining_pct <= gemLimit) {
+      if (matchWindow("gemini_app", "weekly") && geminiApp.weekly_remaining_pct !== null && geminiApp.weekly_remaining_pct <= gemLimit) {
         lowAlerts.push({
           id: "gemini_app_weekly",
           pool: "gemini_app",
@@ -2177,20 +2275,24 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
     }
   }
 
+  const agyAccountObj = {
+    id: activeRec?.id || liveId,
+    label: accountLabel,
+    tier: accountTier,
+    tier_code: tierCode,
+    tier_detected: tierDetected,
+    detected_tier: detectedTierName,
+    tier_override: tierOverride,
+    email: accountEmail,
+    is_ultra: isUltra,
+    is_live: isLiveAccount,
+    snapshot_at: isLiveAccount ? "" : (activeRec?.agy_snapshot?.fetched_at || ""),
+  };
+
   return {
-    account: {
-      id: activeRec?.id || liveId,
-      label: accountLabel,
-      tier: accountTier,
-      tier_code: tierCode,
-      tier_detected: tierDetected,
-      detected_tier: detectedTierName,
-      tier_override: tierOverride,
-      email: accountEmail,
-      is_ultra: isUltra,
-      is_live: isLiveAccount,
-      snapshot_at: isLiveAccount ? "" : (activeRec?.agy_snapshot?.fetched_at || ""),
-    },
+    account: agyAccountObj,
+    agy_account: agyAccountObj,
+    gemini_app_account: gemAccountObj,
     accounts_summary,
     recommended_account_id,
     agy_pools: activeAgyPools,
@@ -2310,15 +2412,20 @@ export function formatQuotaSnapshot(rawData, source = "embedded_fleet_cli", { ac
     title: hoverParts.join(" · "),
   });
 
-  const activeId = resolveTargetAccountId(store, accountId);
+  const activeId = resolveTargetAccountId(store, accountId, "antigravity");
   const activeRec = store.accounts[activeId] || ensureAccountRecord(store, activeId);
   const isLiveAccount = activeId === liveId;
+  const gemActiveId = resolveTargetAccountId(store, accountId, "gemini_app");
+  const gemRec = store.accounts[gemActiveId] || activeRec;
+  const isGemLive = gemActiveId === liveId;
 
   const dashboard = buildProEntitlementsAndGeminiApp(safeRaw, structuredPools, {
     store,
     activeRec,
     isLiveAccount,
     liveId,
+    gemRec,
+    isGemLive,
   });
 
   if (!isLiveAccount) {
