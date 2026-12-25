@@ -35,6 +35,7 @@
     "build:dmg:intel": "bash apps/gemini-cooperation-menubar/build.sh --both --arch x86_64",
     "build:notarize": "bash apps/gemini-cooperation-menubar/build.sh --dmg --notarize",
     "release:appcast": "node scripts/generate-appcast.mjs",
+    "release:check-notes": "node scripts/check-release-notes.mjs",
     "doctor": "node src/index.js --doctor",
     "tunnel:start": "./bin/start-gemini-tunnel",
     "tunnel:stop": "./bin/stop-gemini-tunnel",

@@ -318,26 +318,26 @@ jobs:
           SPARKLE_ED_SIGNATURE: ${{ steps.eddsa.outputs.signature }}
         run: |
           VER="${{ steps.meta.outputs.version }}"
+          node scripts/check-release-notes.mjs --version "${VER}"
+          USER_NOTES="$(node scripts/check-release-notes.mjs --version "${VER}" --format plain)"
           DMG_PATH="dist/Gemini-Cooperation-${VER}-arm64-standalone.dmg"
-          NOTES="Gemini Cooperation v${VER} macOS 独立安装镜像（Apple Silicon 精简版；Intel 及轻量版见 Release 附件）。"
-          if [[ "${{ steps.notary.outputs.enabled }}" == "true" ]]; then
-            NOTES="${NOTES} 已通过 Apple Developer ID 签名与公证。"
-          else
-            NOTES="${NOTES} 当前为社区开源构建；若首次打开提示未验证开发者，可在系统设置 → 隐私与安全性中点击“仍要打开”。"
-          fi
           node scripts/generate-appcast.mjs \
             --version "${VER}" \
             --dmg "${DMG_PATH}" \
             --repo "${{ github.repository }}" \
             --output "dist/appcast.xml" \
             --checksums "dist/SHA256SUMS.txt" \
-            --notes "${NOTES}"
+            --notes "${USER_NOTES}"
           (cd dist && shasum -a 256 Gemini-Cooperation-*.dmg > SHA256SUMS.txt)
 
       - name: Generate release notes body
         run: |
           VER="${{ steps.meta.outputs.version }}"
-          cat > dist/RELEASE_BODY.md <<BODY
+          USER_NOTES_MD="$(node scripts/check-release-notes.mjs --version "${VER}" --format markdown)"
+          {
+            echo "${USER_NOTES_MD}"
+            echo ""
+            cat <<BODY
           ### macOS 安装包（macOS 13+）
 
           - **轻量通用版（推荐，已装 Node.js 22+，约 4–5 MB）**：\`Gemini-Cooperation-${VER}-universal-lite.dmg\`（Apple Silicon + Intel 通用）
@@ -352,6 +352,7 @@ jobs:
 
           > Windows 用户请克隆仓库后双击 \`start-windows.bat\`（见 docs/windows.md）。
           BODY
+          } > dist/RELEASE_BODY.md
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2

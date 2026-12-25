@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isCommitStyleLine } from "./release_notes.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PKG_PATH = path.resolve(__dirname, "..", "..", "package.json");
@@ -101,7 +102,7 @@ export function parseAppcastXml(xml) {
     size_bytes: lenAttr ? Number(lenAttr[1]) : 0,
     ed_signature: unescapeXml(sigAttr?.[1] || ""),
     published_at: unescapeXml(pubMatch?.[1] || ""),
-    notes: descMatch ? stripHtml(descMatch[1]).slice(0, 800) : "",
+    notes: descMatch ? stripHtml(descMatch[1]).slice(0, 2400) : "",
   };
 }
 
@@ -119,14 +120,14 @@ export function cleanReleaseNotes(raw) {
   let skipSection = false;
   for (const rawLine of lines) {
     const line = rawLine.trim();
-    if (/^#{1,4}\s*(安装说明|校验|校验和|sha[- ]?256|checksum|download|安装方式|macOS\s*安全提示)/i.test(line)) {
+    if (/^#{1,4}\s*(安装说明|校验|校验和|sha[- ]?256|checksum|download|安装方式|macOS\s*安全提示|macOS\s*安装包)/i.test(line)) {
       skipSection = true;
       continue;
     }
     if (/^#{1,4}\s+/.test(line)) {
       skipSection = false;
       const heading = line.replace(/^#{1,4}\s+/, "").trim();
-      if (heading && !/^(v?\d+\.\d+\.\d+|gemini cooperation)/i.test(heading)) {
+      if (heading && !/^(v?\d+\.\d+\.\d+|gemini cooperation|what's changed|full changelog)/i.test(heading)) {
         kept.push(heading);
       }
       continue;
@@ -134,7 +135,7 @@ export function cleanReleaseNotes(raw) {
     if (skipSection) continue;
     if (!line) continue;
     if (/[0-9a-f]{40,64}/i.test(line)) continue;
-    if (/未验证开发者|无法验证开发者|xattr\s+-|Gatekeeper|SHA-?256|SHA256SUMS|standalone\.dmg|universal-lite\.dmg/i.test(line)) {
+    if (/未验证开发者|无法验证开发者|xattr\s+-|Gatekeeper|SHA-?256|SHA256SUMS|standalone\.dmg|universal-lite\.dmg|Full Changelog:/i.test(line)) {
       continue;
     }
     if (/^```/.test(line) || /^\|[-\s|:]+\|$/.test(line)) continue;
@@ -142,10 +143,11 @@ export function cleanReleaseNotes(raw) {
       .replace(/\*\*([^*]+)\*\*/g, "$1")
       .replace(/`([^`]+)`/g, "$1")
       .replace(/^[-*]\s+/, "• ");
-    if (cleaned) kept.push(cleaned);
-    if (kept.length >= 10) break;
+    if (!cleaned || isCommitStyleLine(cleaned)) continue;
+    kept.push(cleaned);
+    if (kept.length >= 30) break;
   }
-  return kept.join("\n").slice(0, 460).trim();
+  return kept.join("\n").slice(0, 1800).trim();
 }
 
 async function fetchWithTimeout(url, opts = {}, timeoutMs = 6000) {
@@ -237,7 +239,7 @@ export async function checkForUpdates({
             size_bytes: Number(dmgAsset?.size || 0),
             ed_signature: "",
             published_at: String(data?.published_at || ""),
-            notes: String(data?.body || "").trim().slice(0, 800),
+            notes: String(data?.body || "").trim().slice(0, 2400),
           },
         };
       }

@@ -50,6 +50,10 @@ jobs:
         if: runner.os == 'Linux'
         run: npm run typecheck
 
+      - name: Validate user-facing release notes
+        if: runner.os == 'Linux'
+        run: npm run release:check-notes
+
       - name: Run core tests (test:core)
         env:
           # /dev/null does not exist on Windows; env.js treats a missing file as

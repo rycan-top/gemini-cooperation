@@ -96,13 +96,22 @@ npm run build:notarize
 | `SPARKLE_PUBLIC_ED_KEY` | 自动更新推荐 | Sparkle EdDSA 公钥（写入 `Info.plist`） |
 | `SPARKLE_PRIVATE_ED_KEY` | 自动更新推荐 | Sparkle EdDSA 私钥（用于 CI 签署 `.dmg`） |
 
-### 发布新版本
+### 发布新版本（必写用户向更新说明）
 
-只需更新 `package.json` 中的 `version` 并推送标签即可自动触发构建、生成 `appcast.xml`、`SHA256SUMS.txt` 并发布 GitHub Release：
+- **谁来写**：提交版本号变更的发版人 / PR 作者。
+- **写在哪里**：仓库根目录 `RELEASE_NOTES.md` 文件顶部。
+- **格式要求**：使用 `## [vX.Y.Z] - YYYY-MM-DD` 标题，并按 `### 新增功能`、`### 体验优化`、`### 问题修复` 分组列点，面向普通用户描述本次功能与体验变化；**禁止**直接粘贴 `feat(...)` / `fix(...)` 等技术 commit 信息或 `TODO` 占位符。
+- **自动校验拦截**：
+  - 本地可运行 `npm run release:check-notes` 预先检查；
+  - CI（`.github/workflows/ci.yml`）、热更新发布（`.github/workflows/hot-update.yml`，`REQUIRE_RELEASE_NOTES=1`）和正式发版流水线（`.github/workflows/release.yml`）都会自动执行 `scripts/check-release-notes.mjs`，缺少或不符合规范的更新说明会直接失败并拦截发版；
+  - 校验通过后，结构化更新说明会自动注入 `hot-manifest.json`、`appcast.xml` 和 GitHub Release 正文，并在 App 内更新弹窗中分组展示。
+
+只需更新 `RELEASE_NOTES.md` 与 `package.json` 中的 `version` 并推送标签即可自动触发构建、生成 `appcast.xml`、`SHA256SUMS.txt` 并发布 GitHub Release：
 
 ```bash
-git tag v1.5.1
-git push origin v1.5.1
+npm run release:check-notes
+git tag v1.5.19
+git push origin v1.5.19
 ```
 
 也可以手动在本地生成 `appcast.xml`：

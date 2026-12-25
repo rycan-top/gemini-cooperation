@@ -7,6 +7,7 @@ on:
     paths:
       - "src/**"
       - "package.json"
+      - "RELEASE_NOTES.md"
       - "bin/**"
       - "extensions/**"
       - "scripts/build-hot-bundle.mjs"
@@ -53,6 +54,7 @@ jobs:
           COOPERATION_GITHUB_REPO: ${{ github.repository }}
           HOT_MIN_SHELL_VERSION: ${{ inputs.min_shell_version || '1.5.1' }}
           HOT_RELEASE_TAG: hot-latest
+          REQUIRE_RELEASE_NOTES: "1"
           HOT_BUNDLE_SIGNING_KEY: ${{ secrets.HOT_BUNDLE_SIGNING_KEY }}
         run: node scripts/build-hot-bundle.mjs
 

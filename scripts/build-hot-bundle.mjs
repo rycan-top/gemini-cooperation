@@ -10,6 +10,11 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import {
+  formatStructuredNotesPlain,
+  isCommitStyleLine,
+  validateReleaseNotesForVersion,
+} from "../src/cooperation/release_notes.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
@@ -33,7 +38,40 @@ const commitFull = gitOut(["rev-parse", "HEAD"], "local");
 const commitShort = commitFull.slice(0, 8);
 const stamp = new Date().toISOString().replace(/[-:T.Z]/g, "").slice(0, 14);
 const build = String(process.env.HOT_BUILD || `${stamp}-${commitShort}`);
-const notes = String(process.env.HOT_NOTES || gitOut(["log", "-1", "--pretty=%s"], `Hot update ${version}`)).slice(0, 300);
+
+function resolveHotReleaseNotes() {
+  const explicit = String(process.env.HOT_NOTES || "").trim();
+  if (explicit) {
+    const filtered = explicit
+      .split(/\r?\n/)
+      .filter((line) => !isCommitStyleLine(line))
+      .join("\n")
+      .trim();
+    return filtered.slice(0, 1800);
+  }
+  const notesFile = path.join(REPO_ROOT, "RELEASE_NOTES.md");
+  const requireNotes = process.env.REQUIRE_RELEASE_NOTES === "1";
+  if (!fs.existsSync(notesFile)) {
+    if (requireNotes) {
+      console.error("[build-hot-bundle] 缺少 RELEASE_NOTES.md，已拦截发版。");
+      process.exit(1);
+    }
+    return "";
+  }
+  const md = fs.readFileSync(notesFile, "utf8");
+  const check = validateReleaseNotesForVersion(md, version);
+  if (!check.ok) {
+    if (requireNotes) {
+      console.error(`[build-hot-bundle] RELEASE_NOTES.md 校验未通过（v${version}）：`);
+      for (const err of check.errors) console.error(`  - ${err}`);
+      process.exit(1);
+    }
+    return "";
+  }
+  return formatStructuredNotesPlain(check.entry).slice(0, 1800);
+}
+
+const notes = resolveHotReleaseNotes();
 
 fs.mkdirSync(DIST_DIR, { recursive: true });
 
