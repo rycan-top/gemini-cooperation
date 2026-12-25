@@ -22,6 +22,44 @@
   let extraSourcesEnabled = Boolean(window.__NEWS_EXTRA_SOURCES_ENABLED__);
   const expandedDayMore = {};  // dayKey -> true when user expanded beyond Top 8
   const DAY_TOP_LIMIT = 8;
+  const FEED_CACHE_TTL_MS = 30_000;
+  const feedViewCache = new Map(); // cacheKey -> { data, at }
+  let currentItemById = new Map();
+  let currentDaysList = [];
+
+  function feedCacheKey(tab = activeTab, sub = subFilter, lang = langFilter, unread = onlyUnread, q = searchQuery) {
+    return [tab, sub || "all", lang || "all", unread ? "1" : "0", String(q || "").trim()].join("|");
+  }
+  function invalidateFeedViewCache() {
+    feedViewCache.clear();
+  }
+  function switchNewsViewInstant({ nextTab = activeTab, nextSub = subFilter, nextLang = langFilter, nextUnread = onlyUnread } = {}) {
+    activeTab = nextTab;
+    subFilter = nextSub;
+    langFilter = nextLang;
+    onlyUnread = nextUnread;
+    const key = feedCacheKey();
+    const cached = feedViewCache.get(key);
+    if (cached && Date.now() - cached.at < FEED_CACHE_TTL_MS && cached.data) {
+      feedData = cached.data;
+      renderNewsHub();
+      return;
+    }
+    // Immediate visual highlight on clicked tab/filter before network completes
+    const root = document.getElementById("newsHubRoot");
+    if (root) {
+      root.querySelectorAll("[data-news-sub]").forEach((b) => {
+        b.classList.toggle("active", (b.dataset.newsSub || "hot") === activeTab);
+      });
+      root.querySelectorAll("[data-sub-filter]").forEach((b) => {
+        b.classList.toggle("active", (b.dataset.subFilter || "all") === subFilter);
+      });
+      root.querySelectorAll("[data-lang-filter]").forEach((b) => {
+        b.classList.toggle("active", (b.dataset.langFilter || "all") === langFilter);
+      });
+    }
+    fetchFeed({ force: false, silent: true });
+  }
 
   // Session-only fold states: everything starts collapsed on initial page entry.
   // Keeping dailyBriefOpen in state prevents re-renders (e.g. toggling "今天")
@@ -38,8 +76,9 @@
     const st = newsDayFolds[dayFoldKey(dayKey)];
     if (st === "open") return false;
     if (st === "collapsed") return true;
-    // Auto-expand the latest day on Official tab (including 全部大厂) or any specific sub-filter
-    if (idx === 0 && (activeTab === "official" || (subFilter && subFilter !== "all"))) return false;
+    // Auto-expand the latest day (idx === 0) across all tabs & filters (including 今日精华 · 全部精华);
+    // older days stay collapsed by default until manually expanded or searched.
+    if (idx === 0) return false;
     return true;
   }
 
@@ -263,6 +302,7 @@
         body: JSON.stringify({ state: nextState }),
       });
       if (!res?.ok) return;
+      invalidateFeedViewCache();
       applyLocalItemState(item.id, nextState, res.tab_counts, res.total_unread);
       if (nextState === "deleted") {
         showUndoDelete(item, prevState);
@@ -286,6 +326,7 @@
         method: "POST",
         body: JSON.stringify({ state: prevState || "unread" }),
       });
+      invalidateFeedViewCache();
       toast("已撤销删除");
       await fetchFeed({ force: false, silent: true });
     } catch {
@@ -302,6 +343,7 @@
         body: JSON.stringify(body),
       });
       if (res?.ok) {
+        invalidateFeedViewCache();
         toast("已将 " + dayKey + " 标记为已读（" + (res.updated_count || 0) + " 条）");
         await fetchFeed({ force: false, silent: true });
       }
@@ -843,7 +885,7 @@
         const markReadBtn = day.unread_count > 0 && activeTab !== "kept"
           ? '<button type="button" class="btn xs news-day-read-btn" data-mark-day="' + esc(day.day_key) + '">本天已读</button>'
           : "";
-        const capEnabled = !searchQuery.trim() && (activeTab === "hot" || activeTab === "official");
+        const capEnabled = !searchQuery.trim();
         const isMoreOpen = Boolean(expandedDayMore[day.day_key]);
         const visibleItems = capEnabled && !isMoreOpen && day.items.length > DAY_TOP_LIMIT
           ? day.items.slice(0, DAY_TOP_LIMIT)
@@ -971,61 +1013,14 @@
 
     root.innerHTML = toolbarHtml + '<div class="news-content">' + bodyHtml + "</div>" + renderUndoBar();
 
-    // Index current items by ID for fast event binding
-    const itemById = new Map();
+    // Index current items & days for O(1) delegated event lookup (no per-card listener loops)
+    currentItemById = new Map();
+    currentDaysList = currentDays;
     for (const day of feedData?.days || []) {
-      for (const it of day.items || []) itemById.set(it.id, it);
+      for (const it of day.items || []) currentItemById.set(it.id, it);
     }
 
-    root.querySelectorAll("[data-news-sub]").forEach((btn) => {
-      btn.onclick = () => {
-        const nextTab = btn.dataset.newsSub || "hot";
-        if (nextTab === activeTab) return;
-        activeTab = nextTab;
-        subFilter = "all";
-        langFilter = "all";
-        fetchFeed({ force: false, silent: true });
-      };
-    });
-
-    root.querySelectorAll("[data-sub-filter]").forEach((btn) => {
-      btn.onclick = () => {
-        subFilter = btn.dataset.subFilter || "all";
-        langFilter = "all";
-        fetchFeed({ force: false, silent: true });
-      };
-    });
-
-    root.querySelectorAll("[data-lang-filter]").forEach((btn) => {
-      btn.onclick = () => {
-        langFilter = btn.dataset.langFilter || "all";
-        fetchFeed({ force: false, silent: true });
-      };
-    });
-
-    const toggleUnreadBtn = document.getElementById("btnOnlyUnread");
-    if (toggleUnreadBtn) {
-      toggleUnreadBtn.onclick = () => {
-        onlyUnread = !onlyUnread;
-        fetchFeed({ force: false, silent: true });
-      };
-    }
-
-    const drawerBtn = document.getElementById("btnToggleSourceDrawer");
-    if (drawerBtn) {
-      drawerBtn.onclick = () => {
-        showSourceDrawer = !showSourceDrawer;
-        renderNewsHub();
-      };
-    }
-
-    const closeDrawerBtn = document.getElementById("btnCloseSourceDrawer");
-    if (closeDrawerBtn) {
-      closeDrawerBtn.onclick = () => {
-        showSourceDrawer = false;
-        renderNewsHub();
-      };
-    }
+    bindDelegatedNewsRoot(root);
 
     const drawerExtraChk = document.getElementById("chkDrawerExtraSources");
     if (drawerExtraChk) {
@@ -1044,6 +1039,7 @@
             body: JSON.stringify({ news_extra_sources_enabled: on }),
           });
           window.__NEWS_EXTRA_SOURCES_ENABLED__ = on;
+          invalidateFeedViewCache();
           toast(on ? "✓ 已开启 GitHub 与开发者论坛标签" : "✓ 已隐藏 GitHub 与开发者论坛");
           await fetchFeed({ force: on, silent: true });
         } catch (err) {
@@ -1054,43 +1050,6 @@
           toast("保存失败：" + (err?.message || err));
         }
       };
-    }
-
-    const digestBtn = document.getElementById("btnNewsDigestBrief");
-    if (digestBtn) {
-      digestBtn.onclick = () => {
-        fillQueueInput(buildDailyDigestPrompt(), "已打包今日精华填入队列（↵ 发送给 Gemini 生成 3 分钟简报）");
-      };
-    }
-
-    root.querySelectorAll("[data-day-more]").forEach((btn) => {
-      btn.onclick = () => {
-        const dk = btn.dataset.dayMore || "";
-        if (!dk) return;
-        expandedDayMore[dk] = !expandedDayMore[dk];
-        renderNewsHub();
-      };
-    });
-
-    const quickRunBtn = document.getElementById("btnQuickRunFlash");
-    if (quickRunBtn) {
-      quickRunBtn.onclick = () => {
-        const hasFallbackOnly = !(feedData?.summarizer?.pending_count > 0) && (feedData?.summarizer?.fallback_count > 0);
-        triggerManualSummarize(hasFallbackOnly);
-      };
-    }
-
-    const runFlashBtn = document.getElementById("btnRunFlashSummarize");
-    if (runFlashBtn) {
-      runFlashBtn.onclick = () => {
-        const hasFallbackOnly = !(feedData?.summarizer?.pending_count > 0) && (feedData?.summarizer?.fallback_count > 0);
-        triggerManualSummarize(hasFallbackOnly);
-      };
-    }
-
-    const refreshBtn = document.getElementById("btnNewsForceRefresh");
-    if (refreshBtn) {
-      refreshBtn.onclick = () => refreshNewsTab(true);
     }
 
     const searchInput = document.getElementById("newsSearchInput");
@@ -1111,57 +1070,6 @@
       };
     }
 
-    root.querySelectorAll("[data-intel-ask]").forEach((btn) => {
-      btn.onclick = () => {
-        const id = Number(btn.dataset.intelAsk || 0);
-        const item = itemById.get(id);
-        askGeminiByIntelId(id, item ? {
-          title: item.title,
-          source: item.source_label,
-          summary: item.summary,
-          url: item.url,
-        } : null);
-      };
-    });
-
-    root.querySelectorAll("[data-news-ask-raw]").forEach((btn) => {
-      btn.onclick = () => {
-        try {
-          const payload = JSON.parse(decodeURIComponent(btn.dataset.newsAskRaw || ""));
-          askGeminiAboutItem(payload);
-        } catch {}
-      };
-    });
-
-    root.querySelectorAll("[data-intel-keep]").forEach((btn) => {
-      btn.onclick = () => {
-        const id = Number(btn.dataset.intelKeep || 0);
-        const item = itemById.get(id);
-        if (!item) return;
-        const nextState = item.user_state === "kept" ? "read" : "kept";
-        mutateItemState(item, nextState);
-      };
-    });
-
-    root.querySelectorAll("[data-intel-del]").forEach((btn) => {
-      btn.onclick = () => {
-        const id = Number(btn.dataset.intelDel || 0);
-        const item = itemById.get(id);
-        if (!item) return;
-        mutateItemState(item, "deleted");
-      };
-    });
-
-    root.querySelectorAll("[data-mark-read]").forEach((el) => {
-      el.addEventListener("click", () => {
-        const id = Number(el.dataset.markRead || 0);
-        const item = itemById.get(id);
-        if (item && item.user_state === "unread") {
-          mutateItemState(item, "read", { silent: true });
-        }
-      });
-    });
-
     const dailyCard = document.getElementById("newsDailyBriefCard");
     if (dailyCard) {
       dailyCard.addEventListener("toggle", () => {
@@ -1170,35 +1078,142 @@
         if (lbl) lbl.textContent = dailyBriefOpen ? "收起" : "展开";
       });
     }
+  }
 
-    const toggleAllDaysEl = document.getElementById("btnToggleAllNewsDays");
-    if (toggleAllDaysEl) {
-      toggleAllDaysEl.onclick = () => toggleAllDayFolds(currentDays);
-    }
+  function bindDelegatedNewsRoot(root) {
+    if (!root || root.dataset.newsDelegated === "1") return;
+    root.dataset.newsDelegated = "1";
+    root.addEventListener("click", async (e) => {
+      const target = e.target;
+      if (!target || typeof target.closest !== "function") return;
 
-    root.querySelectorAll("[data-toggle-day]").forEach((hdr) => {
-      hdr.onclick = (e) => {
-        if (e.target.closest("button, a, input")) return;
-        toggleDayFold(hdr.dataset.toggleDay || "", Number(hdr.dataset.dayIdx || 0));
-      };
-      hdr.onkeydown = (e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          toggleDayFold(hdr.dataset.toggleDay || "", Number(hdr.dataset.dayIdx || 0));
-        }
-      };
-    });
+      const tabBtn = target.closest("[data-news-sub]");
+      if (tabBtn) {
+        const nextTab = tabBtn.dataset.newsSub || "hot";
+        if (nextTab === activeTab) return;
+        switchNewsViewInstant({ nextTab, nextSub: "all", nextLang: "all" });
+        return;
+      }
 
-    root.querySelectorAll("[data-mark-day]").forEach((btn) => {
-      btn.onclick = (e) => {
+      const subBtn = target.closest("[data-sub-filter]");
+      if (subBtn) {
+        const nextSub = subBtn.dataset.subFilter || "all";
+        if (nextSub === subFilter && langFilter === "all") return;
+        switchNewsViewInstant({ nextSub, nextLang: "all" });
+        return;
+      }
+
+      const langBtn = target.closest("[data-lang-filter]");
+      if (langBtn) {
+        const nextLang = langBtn.dataset.langFilter || "all";
+        if (nextLang === langFilter) return;
+        switchNewsViewInstant({ nextLang });
+        return;
+      }
+
+      if (target.closest("#btnOnlyUnread")) {
+        switchNewsViewInstant({ nextUnread: !onlyUnread });
+        return;
+      }
+
+      if (target.closest("#btnToggleSourceDrawer")) {
+        showSourceDrawer = !showSourceDrawer;
+        renderNewsHub();
+        return;
+      }
+      if (target.closest("#btnCloseSourceDrawer")) {
+        showSourceDrawer = false;
+        renderNewsHub();
+        return;
+      }
+      if (target.closest("#btnNewsDigestBrief")) {
+        fillQueueInput(buildDailyDigestPrompt(), "已打包今日精华填入队列（↵ 发送给 Gemini 生成 3 分钟简报）");
+        return;
+      }
+      if (target.closest("#btnQuickRunFlash") || target.closest("#btnRunFlashSummarize")) {
+        const hasFallbackOnly = !(feedData?.summarizer?.pending_count > 0) && (feedData?.summarizer?.fallback_count > 0);
+        triggerManualSummarize(hasFallbackOnly);
+        return;
+      }
+      if (target.closest("#btnNewsForceRefresh")) {
+        refreshNewsTab(true);
+        return;
+      }
+      if (target.closest("#btnToggleAllNewsDays")) {
+        toggleAllDayFolds(currentDaysList);
+        return;
+      }
+      if (target.closest("#btnUndoDeleteNews")) {
+        undoLastDelete();
+        return;
+      }
+
+      const moreBtn = target.closest("[data-day-more]");
+      if (moreBtn) {
+        const dk = moreBtn.dataset.dayMore || "";
+        if (!dk) return;
+        expandedDayMore[dk] = !expandedDayMore[dk];
+        renderNewsHub();
+        return;
+      }
+
+      const markDayBtn = target.closest("[data-mark-day]");
+      if (markDayBtn) {
         e.stopPropagation();
-        markDayAllRead(btn.dataset.markDay || "");
-      };
-    });
+        markDayAllRead(markDayBtn.dataset.markDay || "");
+        return;
+      }
 
-    root.querySelectorAll("[data-copy-clone]").forEach((btn) => {
-      btn.onclick = async () => {
-        const repoUrl = btn.dataset.copyClone || "";
+      const dayHdr = target.closest("[data-toggle-day]");
+      if (dayHdr && !target.closest("button, a, input")) {
+        toggleDayFold(dayHdr.dataset.toggleDay || "", Number(dayHdr.dataset.dayIdx || 0));
+        return;
+      }
+
+      const askBtn = target.closest("[data-intel-ask]");
+      if (askBtn) {
+        const id = Number(askBtn.dataset.intelAsk || 0);
+        const item = currentItemById.get(id);
+        askGeminiByIntelId(id, item ? {
+          title: item.title,
+          source: item.source_label,
+          summary: item.summary,
+          url: item.url,
+        } : null);
+        return;
+      }
+
+      const askRawBtn = target.closest("[data-news-ask-raw]");
+      if (askRawBtn) {
+        try {
+          const payload = JSON.parse(decodeURIComponent(askRawBtn.dataset.newsAskRaw || ""));
+          askGeminiAboutItem(payload);
+        } catch {}
+        return;
+      }
+
+      const keepBtn = target.closest("[data-intel-keep]");
+      if (keepBtn) {
+        const id = Number(keepBtn.dataset.intelKeep || 0);
+        const item = currentItemById.get(id);
+        if (!item) return;
+        const nextState = item.user_state === "kept" ? "read" : "kept";
+        mutateItemState(item, nextState);
+        return;
+      }
+
+      const delBtn = target.closest("[data-intel-del]");
+      if (delBtn) {
+        const id = Number(delBtn.dataset.intelDel || 0);
+        const item = currentItemById.get(id);
+        if (!item) return;
+        mutateItemState(item, "deleted");
+        return;
+      }
+
+      const cloneBtn = target.closest("[data-copy-clone]");
+      if (cloneBtn) {
+        const repoUrl = cloneBtn.dataset.copyClone || "";
         const cmd = "git clone --depth 1 " + repoUrl;
         if (typeof copyText === "function") {
           await copyText(cmd);
@@ -1206,13 +1221,27 @@
           await navigator.clipboard.writeText(cmd);
         }
         toast("已复制只读克隆命令：" + cmd);
-      };
+        return;
+      }
+
+      const markReadEl = target.closest("[data-mark-read]");
+      if (markReadEl) {
+        const id = Number(markReadEl.dataset.markRead || 0);
+        const item = currentItemById.get(id);
+        if (item && item.user_state === "unread") {
+          mutateItemState(item, "read", { silent: true });
+        }
+      }
     });
 
-    const undoBtn = document.getElementById("btnUndoDeleteNews");
-    if (undoBtn) {
-      undoBtn.onclick = () => undoLastDelete();
-    }
+    root.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      const dayHdr = e.target?.closest?.("[data-toggle-day]");
+      if (dayHdr && !e.target.closest("button, a, input")) {
+        e.preventDefault();
+        toggleDayFold(dayHdr.dataset.toggleDay || "", Number(dayHdr.dataset.dayIdx || 0));
+      }
+    });
   }
 
   function renderQuotaResetSlot() {
@@ -1241,8 +1270,10 @@
   async function fetchFeed({ force = false, silent = false } = {}) {
     if (!newsEnabled) return;
     if (loadingNews && force) return;
+    if (force) invalidateFeedViewCache();
     const mySeq = ++newsFetchSeq;
     const requestedTab = activeTab;
+    const requestedKey = feedCacheKey(requestedTab, subFilter, langFilter, onlyUnread, searchQuery);
     loadingNews = true;
     if (!silent) renderNewsHub();
     try {
@@ -1268,6 +1299,7 @@
         }
       }
       feedData = data;
+      feedViewCache.set(requestedKey, { data, at: Date.now() });
       if (data?.resets) {
         resetsData = data.resets;
         renderQuotaResetSlot();

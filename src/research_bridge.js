@@ -29,6 +29,8 @@ let webBridgeState = {
   extension_version: "",
   busy: false,
   last_sent_at_ms: 0,
+  active_job_id: "",
+  active_job_since_ms: 0,
 };
 
 const liveBridgeStreams = new Set();
@@ -54,8 +56,8 @@ export function unregisterWebBridgeStream(conn, onOffline = null) {
   liveBridgeStreams.delete(conn);
   if (liveBridgeStreams.size === 0) {
     if (bridgeDisconnectTimer) clearTimeout(bridgeDisconnectTimer);
-    // Short 2.5s grace window so seamless stream reconnects never flicker "未连接 / 待开网页",
-    // while disabling the extension still flips offline within ~2.5s.
+    // 8s grace window so MV3 service worker SSE reconnects never flicker "未连接 / 网页版断连",
+    // while disabling the extension still flips offline cleanly.
     bridgeDisconnectTimer = setTimeout(() => {
       bridgeDisconnectTimer = null;
       if (liveBridgeStreams.size === 0) {
@@ -63,7 +65,7 @@ export function unregisterWebBridgeStream(conn, onOffline = null) {
         webBridgeState.tab_url = "";
         if (typeof onOffline === "function") onOffline(getWebBridgeStatus());
       }
-    }, 2500);
+    }, 8000);
   }
   return getWebBridgeStatus();
 }
@@ -82,22 +84,52 @@ function loadWebSessionsFromDisk() {
 
 let webSessionsState = loadWebSessionsFromDisk();
 
+const GENERIC_WEB_SESSION_TITLES = new Set([
+  "",
+  "google gemini",
+  "gemini",
+  "new chat",
+  "新对话",
+  "新建对话",
+  "新会话",
+  "gemini 网页版",
+  "gemini 网页版（新会话）",
+  "gemini web",
+  "gemini web (new chat)",
+]);
+
+function isGenericWebSessionTitle(t) {
+  return GENERIC_WEB_SESSION_TITLES.has(String(t || "").replace(/\s+/g, " ").trim().toLowerCase());
+}
+
 export function recordWebSessions({ conversations = [], active_url = "" } = {}) {
   const stripIconLigatures = (t) =>
     String(t || "")
       .replace(/\b(?:more_vert|more_horiz|push_pin|keep_off|keep|delete|edit|pin_drop|star|star_border)\b/gi, "")
       .replace(/\s+/g, " ")
       .trim();
+  const prevById = new Map();
+  for (const prev of (Array.isArray(webSessionsState?.conversations) ? webSessionsState.conversations : [])) {
+    if (prev && prev.id && !isGenericWebSessionTitle(prev.title)) {
+      prevById.set(prev.id, prev.title);
+    }
+  }
   const clean = Array.isArray(conversations)
     ? conversations
-        .filter((c) => c && c.id && stripIconLigatures(c.title))
+        .filter((c) => c && c.id)
         .slice(0, 50)
-        .map((c) => ({
-          id: String(c.id).slice(0, 80),
-          title: stripIconLigatures(c.title).slice(0, 100),
-          url: String(c.url || `https://gemini.google.com/app/${c.id}`).slice(0, 240),
-          active: Boolean(c.active),
-        }))
+        .map((c) => {
+          const id = String(c.id).slice(0, 80);
+          const rawTitle = stripIconLigatures(c.title).slice(0, 100);
+          const title = !isGenericWebSessionTitle(rawTitle) ? rawTitle : (prevById.get(id) || "");
+          return {
+            id,
+            title,
+            url: String(c.url || `https://gemini.google.com/app/${id}`).slice(0, 240),
+            active: Boolean(c.active),
+          };
+        })
+        .filter((c) => Boolean(c.title))
     : [];
   webSessionsState = {
     conversations: clean,
@@ -158,13 +190,18 @@ export function getWebBridgeStatus() {
   const online =
     liveBridgeStreams.size > 0 ||
     Boolean(webBridgeState.last_seen_ms && Date.now() - webBridgeState.last_seen_ms < WEB_BRIDGE_TTL_MS);
-  const inPostSendCooldown = Boolean(webBridgeState.last_sent_at_ms && Date.now() - webBridgeState.last_sent_at_ms < 4500);
+  const inPostSendCooldown = Boolean(webBridgeState.last_sent_at_ms && Date.now() - webBridgeState.last_sent_at_ms < 6000);
+  const hasActiveJob = Boolean(
+    webBridgeState.active_job_id &&
+    webBridgeState.active_job_since_ms &&
+    Date.now() - webBridgeState.active_job_since_ms < 25_000,
+  );
   return {
     online,
     live_stream: liveBridgeStreams.size > 0,
     last_seen_at: webBridgeState.last_seen_ms ? new Date(webBridgeState.last_seen_ms).toISOString() : null,
     tab_url: online ? (webBridgeState.tab_url || "") : "",
-    busy: online ? Boolean(webBridgeState.busy || inPostSendCooldown) : false,
+    busy: online ? Boolean(webBridgeState.busy || inPostSendCooldown || hasActiveJob) : false,
     extension_version: webBridgeState.extension_version || "",
   };
 }
@@ -172,11 +209,13 @@ export function getWebBridgeStatus() {
 export function markWebBridgeOffline() {
   webBridgeState.last_seen_ms = 0;
   webBridgeState.tab_url = "";
+  webBridgeState.active_job_id = "";
+  webBridgeState.active_job_since_ms = 0;
   return getWebBridgeStatus();
 }
 
 export async function waitForWebBridgeClaim(jobId, timeoutMs = 7500) {
-  const deadline = Date.now() + Math.max(1500, Math.min(15000, Number(timeoutMs) || 7500));
+  const deadline = Date.now() + Math.max(1500, Math.min(25000, Number(timeoutMs) || 7500));
   let everClaimed = false;
   while (Date.now() < deadline) {
     const cur = loadJobSync(jobId);
@@ -585,11 +624,15 @@ export function getResearchJobStatus(jobId) {
  */
 export async function completeResearchJob(
   jobId,
-  { result_markdown = "", status = "completed", source = "manual", error = "" } = {},
+  { result_markdown = "", status = "completed", source = "manual", error = "", conv_id = "", tab_url = "" } = {},
 ) {
   const job = loadJobSync(jobId);
   if (!job) {
     return { ok: false, error: `Research job not found: ${jobId}` };
+  }
+  if (webBridgeState.active_job_id === jobId) {
+    webBridgeState.active_job_id = "";
+    webBridgeState.active_job_since_ms = 0;
   }
 
   const cleanStatus = ["completed", "failed", "cancelled", "needs_attention"].includes(status)
@@ -604,6 +647,8 @@ export async function completeResearchJob(
   job.status = cleanStatus;
   job.result_source = String(source || "manual");
   job.error = String(error || "").trim();
+  if (conv_id) job.conv_id = String(conv_id).trim().slice(0, 80);
+  if (tab_url) job.tab_url = String(tab_url).trim().slice(0, 300);
   job.updated_at = new Date().toISOString();
 
   if (cleanStatus === "completed") {
@@ -686,6 +731,8 @@ export function pollNextWebBridgeJob({ tab_url = "", extension_version = "", bus
 
   next.status = "running";
   next.updated_at = new Date().toISOString();
+  webBridgeState.active_job_id = next.id;
+  webBridgeState.active_job_since_ms = Date.now();
   saveJobSync(next);
   webBridgeState.last_sent_at_ms = Date.now();
   webBridgeState.busy = true;

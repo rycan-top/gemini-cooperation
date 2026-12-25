@@ -13,7 +13,7 @@ import {
   waitForWebBridgeClaim,
 } from "../../research_bridge.js";
 import { consumeWebQuotaRefreshFlag } from "../quota.js";
-import { organizeConversation } from "../db.js";
+import { backfillWebQueueSessionTitle, organizeConversation } from "../db.js";
 import { readJsonBody, sendJson } from "./helpers.js";
 
 function sendBridgeJson(req, res, status, payload) {
@@ -99,6 +99,7 @@ export async function handleResearchBridgeRoutes(req, res, pathname, url, ctx) {
   if (pathname === "/api/cooperation/research/bridge/sessions" && req.method === "POST") {
     const body = await readJsonBody(req).catch(() => ({}));
     const saved = recordWebSessions(body || {});
+    let backfilled = 0;
     for (const c of saved.conversations) {
       try {
         organizeConversation({
@@ -106,11 +107,25 @@ export async function handleResearchBridgeRoutes(req, res, pathname, url, ctx) {
           gemini_conv_id: c.id,
           session_key: `web:${c.id}`,
         });
+        const bf = backfillWebQueueSessionTitle({
+          gemini_conv_id: c.id,
+          session_key: `web:${c.id}`,
+          session_title: c.title,
+          active: Boolean(c.active),
+        });
+        backfilled += Number(bf?.updated || 0);
       } catch {
         // non-fatal if db busy
       }
     }
-    sendBridgeJson(req, res, 200, { ok: true, count: saved.conversations.length });
+    const activeConv = saved.conversations.find((c) => c && c.active) || null;
+    ctx.broadcastSse?.("research_job", {
+      sessions_updated: true,
+      active_conv_id: activeConv?.id || "",
+      active_title: activeConv?.title || "",
+      backfilled,
+    });
+    sendBridgeJson(req, res, 200, { ok: true, count: saved.conversations.length, backfilled });
     return true;
   }
 
@@ -153,6 +168,8 @@ export async function handleResearchBridgeRoutes(req, res, pathname, url, ctx) {
       status,
       source: "gemini_web_bridge",
       error: body?.error || "",
+      conv_id: body?.conv_id || "",
+      tab_url: body?.tab_url || "",
     });
     ctx.broadcastSse?.("research_job", outcome.job || { id: jobId, status });
     sendBridgeJson(req, res, outcome.ok ? 200 : 400, outcome);
@@ -189,6 +206,16 @@ export async function handleResearchBridgeRoutes(req, res, pathname, url, ctx) {
             ok: false,
             claimed: true,
             error: claimRes.job.error || "Gemini 网页版未能接收消息",
+          });
+          return true;
+        }
+        if (claimRes.job && claimRes.job.mode === "chat" && claimRes.job.status === "running") {
+          sendJson(res, 200, {
+            ok: false,
+            claimed: true,
+            ambiguous: true,
+            job: claimRes.job,
+            error: "Gemini 网页版仍在上传/处理中，暂未确认是否发出（已保留待确认，避免重复发送）",
           });
           return true;
         }

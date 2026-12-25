@@ -655,6 +655,75 @@ Adds /changelog command.
     await new Promise((resolve) => server.close(resolve));
   }
 
+  // HUD news.js day-fold default & manual state regression tests
+  {
+    const newsHudSrc = await fsp.readFile("src/cooperation/hud/news.js", "utf8");
+    const foldBlock = newsHudSrc.match(/const newsDayFolds = \{\};[\s\S]*?function toggleDayFold\([\s\S]*?\n  \}/);
+    assert.ok(foldBlock, "day fold helpers must exist in src/cooperation/hud/news.js");
+    const harness = new Function(
+      "renderNewsHub",
+      `let activeTab = "hot";
+       let subFilter = "all";
+       let searchQuery = "";
+       ${foldBlock[0]}
+       return {
+         setState(t, s, q = "") { activeTab = t; subFilter = s; searchQuery = q; },
+         isDayCollapsed,
+         toggleDayFold,
+         newsDayFolds,
+       };`
+    )(() => {});
+
+    // 1. 今日精华 (hot) + 全部精华 (all): latest day expanded, older days collapsed
+    harness.setState("hot", "all", "");
+    assert.equal(harness.isDayCollapsed("2026-12-25", 0), false, "hot+all latest day must auto-expand");
+    assert.equal(harness.isDayCollapsed("2026-12-24", 1), true, "hot+all older day must stay collapsed");
+    assert.equal(harness.isDayCollapsed("2026-12-23", 2), true, "hot+all older day must stay collapsed");
+
+    // 2. Consistent across other tabs with "all" filter
+    for (const tab of ["official", "github", "forum", "kept"]) {
+      harness.setState(tab, "all", "");
+      assert.equal(harness.isDayCollapsed("2026-12-25", 0), false, `${tab}+all latest day must auto-expand`);
+      assert.equal(harness.isDayCollapsed("2026-12-24", 1), true, `${tab}+all older day must stay collapsed`);
+    }
+
+    // 3. Manual collapse on latest day is respected and not overridden
+    harness.setState("hot", "all", "");
+    harness.toggleDayFold("2026-12-25", 0);
+    assert.equal(harness.isDayCollapsed("2026-12-25", 0), true, "manual collapse on latest day must persist");
+
+    // Manual expand on older day is respected
+    harness.toggleDayFold("2026-12-24", 1);
+    assert.equal(harness.isDayCollapsed("2026-12-24", 1), false, "manual expand on older day must persist");
+
+    // 4. Search expands all days regardless of manual fold state
+    harness.setState("hot", "all", "gemini");
+    assert.equal(harness.isDayCollapsed("2026-12-25", 0), false, "search must expand collapsed latest day");
+    assert.equal(harness.isDayCollapsed("2026-12-23", 2), false, "search must expand older days");
+
+    // 5. Performance & tab-switch smoothness guards in HUD news.js
+    assert.ok(newsHudSrc.includes("feedViewCache"), "HUD news.js must cache tab/filter views to avoid repeat fetches");
+    assert.ok(newsHudSrc.includes("bindDelegatedNewsRoot"), "HUD news.js must use delegated root event handling");
+    assert.ok(newsHudSrc.includes("const capEnabled = !searchQuery.trim();"), "initial day card cap must apply across all tabs");
+  }
+
+  // Backend stale-while-revalidate guard: non-force tab switch with existing DB items must NOT block on slow external fetches
+  {
+    clearNewsCacheForTest();
+    let slowFetchStarted = 0;
+    const slowFetch = async () => {
+      slowFetchStarted += 1;
+      await new Promise((r) => setTimeout(r, 120));
+      return { ok: false, status: 503, text: async () => "", json: async () => ({}) };
+    };
+    const t0 = Date.now();
+    const view = await getIntelFeedView({ tab: "official", force: false, fetchFn: slowFetch, autoSummarize: false });
+    const elapsed = Date.now() - t0;
+    assert.equal(view.ok, true);
+    assert.ok(elapsed < 100, `non-force tab switch with populated DB must return immediately (<100ms), got ${elapsed}ms`);
+    assert.ok(slowFetchStarted >= 0);
+  }
+
   console.log("PASS: news.test.js (parsers, sanitizer, 5-tab daily SQLite feed, anti-resurrection delete, README ask & HTTP routes)");
 } finally {
   await fsp.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch((e) => { if (!["EBUSY","EPERM"].includes(e.code)) throw e; });

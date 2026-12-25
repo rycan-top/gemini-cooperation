@@ -1,4 +1,5 @@
 import {
+  buildKeepaliveCliCommand,
   buildSshCliCommand,
   deleteHost,
   getCachedSnapshots,
@@ -6,9 +7,22 @@ import {
   openHostInTerminal,
   probeAllHosts,
   probeHost,
+  runHostKeepalive,
+  setHostKeepaliveConfig,
+  startHostKeepaliveScheduler,
   upsertHost,
 } from "../hosts.js";
 import { readJsonBody, sendJson } from "./helpers.js";
+
+function serializeHost(h) {
+  return {
+    ...h,
+    sshCommand: buildSshCliCommand(h),
+    keepaliveCommand: buildKeepaliveCliCommand(h),
+  };
+}
+
+startHostKeepaliveScheduler();
 
 /**
  * Local-only SSH Host Monitoring routes (/api/cooperation/hosts*).
@@ -17,7 +31,7 @@ export async function handleHostsRoutes(req, res, pathname, url, ctx = {}) {
   if (!pathname.startsWith("/api/cooperation/hosts")) return false;
 
   if (pathname === "/api/cooperation/hosts" && req.method === "GET") {
-    const hosts = listHosts().map((h) => ({ ...h, sshCommand: buildSshCliCommand(h) }));
+    const hosts = listHosts().map(serializeHost);
     sendJson(res, 200, {
       ok: true,
       hosts,
@@ -38,7 +52,7 @@ export async function handleHostsRoutes(req, res, pathname, url, ctx = {}) {
       const snapshot = await probeHost(target);
       sendJson(res, 200, {
         ok: true,
-        host: { ...target, sshCommand: buildSshCliCommand(target) },
+        host: serializeHost(target),
         snapshot,
         snapshots: getCachedSnapshots(),
       });
@@ -47,7 +61,7 @@ export async function handleHostsRoutes(req, res, pathname, url, ctx = {}) {
     const snapshots = await probeAllHosts();
     sendJson(res, 200, {
       ok: true,
-      hosts: hosts.map((h) => ({ ...h, sshCommand: buildSshCliCommand(h) })),
+      hosts: hosts.map(serializeHost),
       snapshots,
     });
     return true;
@@ -60,8 +74,8 @@ export async function handleHostsRoutes(req, res, pathname, url, ctx = {}) {
       const { host, hosts } = upsertHost(body);
       sendJson(res, 200, {
         ok: true,
-        host: { ...host, sshCommand: buildSshCliCommand(host) },
-        hosts: hosts.map((h) => ({ ...h, sshCommand: buildSshCliCommand(h) })),
+        host: serializeHost(host),
+        hosts: hosts.map(serializeHost),
       });
     } catch (err) {
       sendJson(res, 400, { ok: false, error: err?.message || "保存主机配置失败" });
@@ -74,7 +88,7 @@ export async function handleHostsRoutes(req, res, pathname, url, ctx = {}) {
     try {
       const body = await readJsonBody(req);
       let target = body;
-      if (body?.id && !body?.host) {
+      if (body?.id && !body?.host && !body?.sshCommand) {
         const found = listHosts().find((h) => h.id === String(body.id));
         if (!found) {
           sendJson(res, 404, { ok: false, error: "主机不存在" });
@@ -86,6 +100,48 @@ export async function handleHostsRoutes(req, res, pathname, url, ctx = {}) {
       sendJson(res, 200, { ok: true, snapshot });
     } catch (err) {
       sendJson(res, 400, { ok: false, error: err?.message || "测试连接失败" });
+    }
+    return true;
+  }
+
+  if (pathname === "/api/cooperation/hosts/keepalive" && req.method === "POST") {
+    if (ctx.verifyMutationAuth && !ctx.verifyMutationAuth(req, res)) return true;
+    try {
+      const body = await readJsonBody(req);
+      const id = String(body?.id || "").trim();
+      const found = listHosts().find((h) => h.id === id);
+      if (!found) {
+        sendJson(res, 404, { ok: false, error: "主机不存在" });
+        return true;
+      }
+      if (body?.action === "toggle") {
+        const toggled = setHostKeepaliveConfig(id, {
+          enabled: body.enabled,
+          intervalHours: body.intervalHours,
+          logPath: body.logPath,
+        });
+        if (!toggled.ok) {
+          sendJson(res, 400, toggled);
+          return true;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          host: serializeHost(toggled.host),
+          hosts: toggled.hosts.map(serializeHost),
+        });
+        return true;
+      }
+      const result = await runHostKeepalive(found, { persist: true });
+      const freshHosts = listHosts();
+      const freshHost = freshHosts.find((h) => h.id === id) || found;
+      sendJson(res, 200, {
+        ok: result.ok,
+        result,
+        host: serializeHost(freshHost),
+        hosts: freshHosts.map(serializeHost),
+      });
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: err?.message || "执行保活失败" });
     }
     return true;
   }
@@ -118,7 +174,7 @@ export async function handleHostsRoutes(req, res, pathname, url, ctx = {}) {
     }
     sendJson(res, 200, {
       ok: true,
-      hosts: hosts.map((h) => ({ ...h, sshCommand: buildSshCliCommand(h) })),
+      hosts: hosts.map(serializeHost),
     });
     return true;
   }

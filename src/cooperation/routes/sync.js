@@ -167,7 +167,7 @@ export async function handleSyncRoutes(req, res, pathname, url, ctx) {
   if (pathname === "/api/cooperation/quota/accounts/switch" && req.method === "POST") {
     if (!ctx.verifyMutationAuth(req, res)) return true;
     const body = await readJsonBody(req);
-    const switched = switchQuotaAccount(body?.account_id || body?.id || "");
+    const switched = switchQuotaAccount(body?.account_id || body?.id || "", body?.scope || "");
     const refreshed = await getCooperationQuota({ force: false });
     sendJson(res, 200, { ...switched, quota: refreshed });
     return true;

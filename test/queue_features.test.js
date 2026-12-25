@@ -11,6 +11,7 @@ process.env.GEMINI_COOPERATION_SYNC_PATH = path.join(tmpRoot, "sync", "backup.js
 
 const {
   addQueueItem,
+  backfillWebQueueSessionTitle,
   claimNextQueueItem,
   cleanupQueueItemAttachments,
   composeQueueItemSendText,
@@ -390,6 +391,124 @@ try {
   const client = fs.readFileSync(new URL("../src/cooperation/web_client_send.js", import.meta.url), "utf8");
   assert.ok(client.includes("data-q-pause"), "queue UI renders per-item pause/resume button");
   assert.ok(client.includes("paused_blocked"), "client handles server paused_blocked response");
+}
+
+// --- Web new-chat first message title backfill & single-group merge ---
+{
+  // 1. Desktop (Gemini.app) message with real title stays untouched
+  const appMsg = addQueueItem({
+    content: "desktop first msg",
+    status: "sent",
+    session_key: "sess_desktop_real",
+    session_title: "Desktop Real Chat",
+    gemini_conv_id: "conv_desk_1",
+    target_channel: "app",
+  });
+
+  // 2. Web new-chat first message sent before Gemini Web assigned /app/<id> & title
+  const webMsg1 = addQueueItem({
+    content: "123",
+    status: "sent",
+    session_key: "sess_gemini_web",
+    session_title: "Gemini 网页版",
+    gemini_conv_id: "",
+    target_channel: "web",
+  });
+
+  // 3. Generic title backfill must be ignored
+  const noop = backfillWebQueueSessionTitle({
+    gemini_conv_id: "conv_web_start",
+    session_key: "web:conv_web_start",
+    session_title: "Gemini 网页版",
+    active: true,
+  });
+  assert.equal(noop.updated, 0, "generic placeholder title must not trigger backfill");
+
+  // 4. Web sessions sync arrives with real generated title ("Starting a Task", active=true)
+  const bf = backfillWebQueueSessionTitle({
+    gemini_conv_id: "conv_web_start",
+    session_key: "web:conv_web_start",
+    session_title: "Starting a Task",
+    active: true,
+  });
+  assert.equal(bf.updated, 1, "first web placeholder message must be backfilled");
+
+  // 5. Second message sent to the same web chat with real title
+  const webMsg2 = addQueueItem({
+    content: "123123",
+    status: "sent",
+    session_key: "web:conv_web_start",
+    session_title: "Starting a Task",
+    gemini_conv_id: "conv_web_start",
+    target_channel: "web",
+  });
+
+  const updated1 = getQueueItemById(webMsg1.id);
+  const updated2 = getQueueItemById(webMsg2.id);
+  assert.equal(updated1.session_title, "Starting a Task");
+  assert.equal(updated1.session_key, "web:conv_web_start");
+  assert.equal(updated1.gemini_conv_id, "conv_web_start");
+  assert.equal(updated2.session_title, "Starting a Task");
+  // Both messages normalize to the exact same Done group
+  const doneTitles = new Set([updated1.session_title.toLowerCase(), updated2.session_title.toLowerCase()]);
+  assert.equal(doneTitles.size, 1, "first and second web messages must merge into a single Done group");
+
+  // 6. Historical item with gemini_conv_id & stale generic title backfills even when active=false
+  const histWeb = addQueueItem({
+    content: "old web msg with id",
+    status: "done",
+    session_key: "web:conv_hist_42",
+    session_title: "Gemini 网页版（新会话）",
+    gemini_conv_id: "conv_hist_42",
+    target_channel: "web",
+  });
+  const bfHist = backfillWebQueueSessionTitle({
+    gemini_conv_id: "conv_hist_42",
+    session_key: "web:conv_hist_42",
+    session_title: "Historical Resolved Title",
+    active: false,
+  });
+  assert.equal(bfHist.updated, 1);
+  assert.equal(getQueueItemById(histWeb.id).session_title, "Historical Resolved Title");
+
+  // 7. Desktop message was never affected by web backfill
+  const deskAfter = getQueueItemById(appMsg.id);
+  assert.equal(deskAfter.session_title, "Desktop Real Chat");
+  assert.equal(deskAfter.session_key, "sess_desktop_real");
+}
+
+// --- Web bridge multi-account URL preservation, image dedup & verbatim-only dispatch ---
+{
+  const bgSrc = fs.readFileSync(new URL("../extensions/gemini-web-bridge/background.js", import.meta.url), "utf8");
+  const fnMatch = bgSrc.match(/function preserveAccountPrefix[\s\S]*?\n\}/);
+  assert.ok(fnMatch, "preserveAccountPrefix must exist in background.js");
+  const preserveAccountPrefix = new Function(`${fnMatch[0]}; return preserveAccountPrefix;`)();
+  assert.equal(
+    preserveAccountPrefix("https://gemini.google.com/app", "https://gemini.google.com/u/1/app/abc123"),
+    "https://gemini.google.com/u/1/app",
+    "new-chat URL must preserve /u/1/ account prefix instead of forcing Account A",
+  );
+  assert.equal(
+    preserveAccountPrefix("https://gemini.google.com/app/xyz789", "https://gemini.google.com/u/2/app"),
+    "https://gemini.google.com/u/2/app/xyz789",
+    "chat URL must preserve /u/2/ account prefix",
+  );
+  assert.equal(
+    preserveAccountPrefix("https://gemini.google.com/u/0/app/xyz", "https://gemini.google.com/u/2/app"),
+    "https://gemini.google.com/u/0/app/xyz",
+    "explicit /u/N/ target URL must not be rewritten",
+  );
+  assert.ok(bgSrc.includes("pickBestGeminiTab"), "background.js must pick active/focused Gemini tab instead of tabs[0]");
+
+  const contentSrc = fs.readFileSync(new URL("../extensions/gemini-web-bridge/content.js", import.meta.url), "utf8");
+  assert.ok(contentSrc.includes("if (hasComposerImagePreview()) return;"), "content.js must skip duplicate image paste on retry");
+
+  const { composeTaskPrompt } = await import("../src/tools/task_attachments.js");
+  assert.equal(
+    composeTaskPrompt({ prompt: "", userVerbatim: "直接把这句话原样发给 agy" }),
+    "直接把这句话原样发给 agy",
+    "verbatim-only forwarding must pass user text directly without extra summary wrapper",
+  );
 }
 
 console.log("queue_features.test.js passed");

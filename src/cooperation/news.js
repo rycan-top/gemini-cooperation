@@ -125,6 +125,7 @@ const HF_OFFICIAL_ORGS = [
 let memoryCache = null;
 const readmeCache = new Map();
 let lastPruneAt = 0;
+let bgNewsSyncInFlight = null;
 
 function getCachePath() {
   return process.env.MAC_MCP_NEWS_CACHE_PATH?.trim() || DEFAULT_CACHE_PATH;
@@ -168,6 +169,7 @@ async function saveDiskCache(cacheObj) {
 export function clearNewsCacheForTest() {
   memoryCache = null;
   readmeCache.clear();
+  bgNewsSyncInFlight = null;
 }
 
 export function decodeHtmlEntities(input) {
@@ -1952,6 +1954,37 @@ export async function getCooperationNews({ section = "all", force = false, fetch
  * Unified 5-Tab daily timeline view backed by SQLite (day_key DESC, published_at DESC),
  * with unread yellow markers, source labels, kept/deleted state machine, daily briefing, and source health.
  */
+function buildCachedRawPayload(includeMetrics = true) {
+  const cacheObj = loadDiskCache();
+  const keys = includeMetrics ? ["aihot", "resets", "releases", "metrics"] : ["aihot", "resets", "releases"];
+  const now = Date.now();
+  const sourceStatus = {};
+  const sectionMeta = {};
+  let anyMissingOrStale = false;
+  let latestFetchedMs = 0;
+  const payload = { ok: true, fetched_at: new Date(now).toISOString() };
+  for (const k of keys) {
+    const rec = cacheObj.sections?.[k];
+    const ttl = SECTION_TTL_MS[k] || 10 * 60_000;
+    const fresh = Boolean(rec && rec.data && now - Number(rec.fetched_at || 0) < ttl);
+    if (!fresh) anyMissingOrStale = true;
+    if (rec?.fetched_at && Number(rec.fetched_at) > latestFetchedMs) {
+      latestFetchedMs = Number(rec.fetched_at);
+    }
+    payload[k] = rec?.data || null;
+    Object.assign(sourceStatus, rec?.status || {});
+    sectionMeta[k] = {
+      fetched_at: rec?.fetched_at ? new Date(rec.fetched_at).toISOString() : null,
+      cached: Boolean(rec?.data),
+      stale: !fresh,
+    };
+  }
+  if (latestFetchedMs > 0) payload.fetched_at = new Date(latestFetchedMs).toISOString();
+  payload.source_status = sourceStatus;
+  payload.meta = sectionMeta;
+  return { payload, anyMissingOrStale };
+}
+
 export async function getIntelFeedView({
   tab = "hot",
   onlyUnread = false,
@@ -1965,13 +1998,34 @@ export async function getIntelFeedView({
   includeExtraSources = true,
 } = {}) {
   const existingCount = countIntelItems();
-  const raw = await getCooperationNews({
-    section: "all",
-    force: Boolean(force),
-    fetchFn,
-    syncDb: Boolean(force) || existingCount === 0 || true,
-    includeMetrics: Boolean(includeExtraSources),
-  });
+  let raw;
+  if (!force && existingCount > 0) {
+    // Stale-while-revalidate: serve SQLite feed immediately (<1ms) on tab/filter switches
+    // without blocking on external RSS/GitHub/AIHOT fetches; refresh in background if stale.
+    const cachedSnap = buildCachedRawPayload(Boolean(includeExtraSources));
+    raw = cachedSnap.payload;
+    if (cachedSnap.anyMissingOrStale && !bgNewsSyncInFlight) {
+      bgNewsSyncInFlight = getCooperationNews({
+        section: "all",
+        force: false,
+        fetchFn,
+        syncDb: true,
+        includeMetrics: Boolean(includeExtraSources),
+      })
+        .catch(() => {})
+        .finally(() => {
+          bgNewsSyncInFlight = null;
+        });
+    }
+  } else {
+    raw = await getCooperationNews({
+      section: "all",
+      force: Boolean(force),
+      fetchFn,
+      syncDb: true,
+      includeMetrics: Boolean(includeExtraSources),
+    });
+  }
 
   if (autoSummarize && ["official", "github", "forum"].includes(tab)) {
     triggerBackgroundSummarize({

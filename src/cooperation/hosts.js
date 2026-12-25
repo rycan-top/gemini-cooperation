@@ -10,8 +10,120 @@ const execFileAsync = promisify(execFile);
 
 const HOST_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,252}$/;
 const USER_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const LOG_PATH_RE = /^[A-Za-z0-9_./~$-]{1,128}$/;
 const SSH_TIMEOUT_MS = 10_000;
 const CPU_SAMPLE_MS = 250;
+const DEFAULT_KEEPALIVE_INTERVAL_HOURS = 24;
+
+function tokenizeShellWords(input) {
+  const tokens = [];
+  let cur = "";
+  let quote = "";
+  const s = String(input || "").trim();
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    if (quote) {
+      if (ch === "\\" && quote === '"' && i + 1 < s.length) {
+        cur += s[++i];
+      } else if (ch === quote) {
+        quote = "";
+      } else {
+        cur += ch;
+      }
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (cur) {
+        tokens.push(cur);
+        cur = "";
+      }
+    } else if (ch === "\\" && i + 1 < s.length) {
+      cur += s[++i];
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur) tokens.push(cur);
+  return tokens;
+}
+
+/**
+ * Parse a user-supplied SSH command such as:
+ *   ssh -i ~/.ssh/id_ed25519 root@us-lax01.altare.global -p 26560
+ *   ssh -p 2222 ubuntu@198.51.100.10
+ * Never reads or returns private key content; only extracts connection target & optional key path.
+ */
+export function parseSshCommand(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return null;
+  if (/[\0\r\n]/.test(s)) {
+    throw new Error("SSH 命令不能包含换行或非法字符");
+  }
+  const tokens = tokenizeShellWords(s);
+  if (!tokens.length) return null;
+  let idx = 0;
+  if (/^(?:\/[^\s]*\/)?ssh(?:\.exe)?$/i.test(tokens[0])) {
+    idx = 1;
+  }
+  let user = "";
+  let host = "";
+  let port = null;
+  let keyPath = "";
+  for (; idx < tokens.length; idx += 1) {
+    const tk = tokens[idx];
+    if ((tk === "-p" || tk === "-P") && tokens[idx + 1]) {
+      port = Number(tokens[++idx]);
+    } else if (/^-p(\d+)$/.test(tk)) {
+      port = Number(tk.slice(2));
+    } else if (tk === "-i" && tokens[idx + 1]) {
+      keyPath = String(tokens[++idx]).trim();
+    } else if (/^-i(.+)$/.test(tk)) {
+      keyPath = tk.slice(2).trim();
+    } else if (tk === "-l" && tokens[idx + 1]) {
+      user = String(tokens[++idx]).trim();
+    } else if (/^-[IoFJbBcDEeLmOQRSWw]$/.test(tk) && tokens[idx + 1]) {
+      idx += 1; // skip value of other ssh flags
+    } else if (tk.startsWith("-")) {
+      continue;
+    } else if (!host) {
+      if (tk.includes("@")) {
+        const at = tk.lastIndexOf("@");
+        if (!user) user = tk.slice(0, at);
+        host = tk.slice(at + 1);
+      } else {
+        host = tk;
+      }
+    } else {
+      // Non-flag token after user@host is the remote command; stop parsing ssh options.
+      break;
+    }
+  }
+  if (!host) return null;
+  return {
+    user: user || "",
+    host,
+    port: Number.isInteger(port) ? port : null,
+    keyPath,
+  };
+}
+
+export function defaultKeepaliveLogPath(user = "root") {
+  return String(user || "root").trim() === "root" ? "/root/keepalive.log" : "$HOME/keepalive.log";
+}
+
+export function buildKeepaliveRemoteCommand(rawHost) {
+  const h = validateHostInput(rawHost);
+  const logPath = h.keepaliveLogPath || defaultKeepaliveLogPath(h.user);
+  return `date >> ${logPath}; echo "alive $(hostname)" >> ${logPath}; echo "alive $(hostname)"`;
+}
+
+export function buildKeepaliveCliCommand(rawHost, opts = {}) {
+  const h = validateHostInput(rawHost);
+  const sshBase = buildSshCliCommand(h, opts);
+  const logPath = h.keepaliveLogPath || defaultKeepaliveLogPath(h.user);
+  const remote = `date >> ${logPath}; echo "alive $(hostname)" >> ${logPath}`;
+  return `${sshBase} '${remote}'`;
+}
 
 // Cached last probe snapshot & previous network counters per host ID (in-memory only)
 const snapshotCache = new Map();
@@ -227,27 +339,64 @@ function buildSshProxyCommand(proxy, platform = process.platform) {
 }
 
 export function validateHostInput(raw = {}) {
-  const host = String(raw.host || "").trim();
+  let merged = { ...raw };
+  const cmdSource = String(raw.sshCommand || "").trim()
+    || (/^ssh(?:\.exe)?\s+/i.test(String(raw.host || "").trim()) ? String(raw.host || "").trim() : "");
+  if (cmdSource) {
+    const parsed = parseSshCommand(cmdSource);
+    if (!parsed || !parsed.host) {
+      throw new Error("无法解析 SSH 命令，请输入例如：ssh -i ~/.ssh/id_ed25519 root@host -p 22");
+    }
+    merged.host = parsed.host;
+    if (parsed.user) merged.user = parsed.user;
+    if (parsed.port !== null && parsed.port !== undefined) merged.port = parsed.port;
+    if (parsed.keyPath) merged.keyPath = parsed.keyPath;
+  }
+
+  const host = String(merged.host || "").trim();
   if (!host || !HOST_RE.test(host)) {
     throw new Error("主机地址格式无效（仅支持域名或 IP，不能包含空格或特殊字符）");
   }
-  const user = String(raw.user || "root").trim() || "root";
+  const user = String(merged.user || "root").trim() || "root";
   if (!USER_RE.test(user)) {
     throw new Error("SSH 用户名格式无效");
   }
-  const portNum = raw.port === "" || raw.port === undefined || raw.port === null ? 22 : Number(raw.port);
+  const portNum = merged.port === "" || merged.port === undefined || merged.port === null ? 22 : Number(merged.port);
   if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
     throw new Error("SSH 端口必须是 1-65535 之间的整数");
   }
-  const privateKey = normalizePrivateKey(raw.privateKey);
-  const keyPath = privateKey ? "" : String(raw.keyPath ?? "").trim();
+  const privateKey = normalizePrivateKey(merged.privateKey);
+  const keyPath = privateKey ? "" : String(merged.keyPath ?? "").trim();
   if (/[\0\r\n]/.test(keyPath)) {
     throw new Error("私钥路径包含非法字符");
   }
-  const name = String(raw.name || "").trim().slice(0, 60) || host;
-  const notes = String(raw.notes || "").trim().slice(0, 200);
-  const id = String(raw.id || "").trim() || `host_${crypto.randomBytes(6).toString("hex")}`;
-  return { id, name, host, port: portNum, user, privateKey, keyPath, notes };
+  const name = String(merged.name || "").trim().slice(0, 60) || host;
+  const notes = String(merged.notes || "").trim().slice(0, 200);
+  const id = String(merged.id || "").trim() || `host_${crypto.randomBytes(6).toString("hex")}`;
+  const keepaliveEnabled = Boolean(merged.keepaliveEnabled);
+  const intervalRaw = merged.keepaliveIntervalHours === undefined || merged.keepaliveIntervalHours === ""
+    ? DEFAULT_KEEPALIVE_INTERVAL_HOURS
+    : Number(merged.keepaliveIntervalHours);
+  const keepaliveIntervalHours = Number.isFinite(intervalRaw)
+    ? Math.max(1, Math.min(168, Math.round(intervalRaw)))
+    : DEFAULT_KEEPALIVE_INTERVAL_HOURS;
+  const rawLogPath = String(merged.keepaliveLogPath || "").trim();
+  const keepaliveLogPath = rawLogPath && LOG_PATH_RE.test(rawLogPath)
+    ? rawLogPath
+    : defaultKeepaliveLogPath(user);
+  return {
+    id,
+    name,
+    host,
+    port: portNum,
+    user,
+    privateKey,
+    keyPath,
+    notes,
+    keepaliveEnabled,
+    keepaliveIntervalHours,
+    keepaliveLogPath,
+  };
 }
 
 export function loadHostsConfig() {
@@ -741,4 +890,163 @@ export async function openHostInTerminal(rawHost) {
   `;
   await execFileAsync("osascript", ["-e", script], { timeout: 8000 });
   return { ok: true, command: cmd };
+}
+
+/**
+ * Execute lightweight real-activity SSH keepalive:
+ *   date >> /root/keepalive.log; echo "alive $(hostname)" >> /root/keepalive.log
+ */
+export async function runHostKeepalive(
+  rawHost,
+  { execFileFn = execFileAsync, detectProxyFn = null, platform = process.platform, persist = true } = {},
+) {
+  const hostCfg = validateHostInput(rawHost);
+  const checkedAt = new Date().toISOString();
+  const ctlDir = getSshControlDir();
+  let tempKeyPath = "";
+  let resolvedKey = "";
+
+  if (hostCfg.privateKey) {
+    tempKeyPath = path.join(ctlDir, `ka-${process.pid}-${crypto.randomBytes(6).toString("hex")}.pem`);
+    fs.writeFileSync(tempKeyPath, `${hostCfg.privateKey}\n`, { encoding: "utf8", mode: 0o600 });
+    try { fs.chmodSync(tempKeyPath, 0o600); } catch {}
+    resolvedKey = tempKeyPath;
+  } else if (hostCfg.keyPath) {
+    resolvedKey = path.resolve(expandTilde(hostCfg.keyPath));
+    if (!fs.existsSync(resolvedKey)) {
+      const errMsg = `本机未找到私钥文件：${hostCfg.keyPath}`;
+      const updated = persist ? updateHostKeepaliveMeta(hostCfg.id, { at: checkedAt, ok: false, output: errMsg }) : null;
+      return { ok: false, id: hostCfg.id, checkedAt, error: errMsg, output: "", command: buildKeepaliveCliCommand(hostCfg, { platform }), host: updated };
+    }
+  }
+
+  let systemProxy = null;
+  if (typeof detectProxyFn === "function") {
+    systemProxy = await detectProxyFn(hostCfg.host);
+  } else if (execFileFn === execFileAsync) {
+    systemProxy = await detectSystemSshProxy(hostCfg.host, { platform });
+  }
+  const proxyCmd = buildSshProxyCommand(systemProxy, platform);
+  const remoteCmd = buildKeepaliveRemoteCommand(hostCfg);
+
+  const buildArgs = (useProxyCmd) => {
+    const args = [
+      "-p", String(hostCfg.port),
+      "-o", "BatchMode=yes",
+      "-o", "ConnectTimeout=8",
+      "-o", "StrictHostKeyChecking=accept-new",
+      "-o", "ControlMaster=no",
+      "-o", "ControlPath=none",
+    ];
+    if (useProxyCmd) args.push("-o", `ProxyCommand=${useProxyCmd}`);
+    if (resolvedKey) args.push("-i", resolvedKey, "-o", "IdentitiesOnly=yes");
+    args.push(`${hostCfg.user}@${hostCfg.host}`, remoteCmd);
+    return args;
+  };
+
+  try {
+    let stdout = "";
+    try {
+      const res = await execFileFn("ssh", buildArgs(proxyCmd), { timeout: SSH_TIMEOUT_MS, maxBuffer: 64 * 1024 });
+      stdout = String(res?.stdout || "").trim();
+    } catch (firstErr) {
+      const msg = String(firstErr?.stderr || firstErr?.message || "").toLowerCase();
+      const isProxyLocalErr = Boolean(proxyCmd) && (
+        msg.includes("nc:") || msg.includes("proxy") || msg.includes("kex_exchange_identification") || msg.includes("connection closed by unknown")
+      );
+      if (!isProxyLocalErr) throw firstErr;
+      const resDirect = await execFileFn("ssh", buildArgs(""), { timeout: SSH_TIMEOUT_MS, maxBuffer: 64 * 1024 });
+      stdout = String(resDirect?.stdout || "").trim();
+    }
+    const line = stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean).pop() || `alive ${hostCfg.host}`;
+    const updated = persist ? updateHostKeepaliveMeta(hostCfg.id, { at: checkedAt, ok: true, output: line }) : null;
+    return {
+      ok: true,
+      id: hostCfg.id,
+      checkedAt,
+      output: line,
+      command: buildKeepaliveCliCommand(hostCfg, { platform }),
+      host: updated,
+    };
+  } catch (err) {
+    const errMsg = formatSshError(err, hostCfg);
+    const updated = persist ? updateHostKeepaliveMeta(hostCfg.id, { at: checkedAt, ok: false, output: errMsg }) : null;
+    return {
+      ok: false,
+      id: hostCfg.id,
+      checkedAt,
+      error: errMsg,
+      output: "",
+      command: buildKeepaliveCliCommand(hostCfg, { platform }),
+      host: updated,
+    };
+  } finally {
+    if (tempKeyPath) {
+      try { fs.unlinkSync(tempKeyPath); } catch {}
+    }
+  }
+}
+
+function updateHostKeepaliveMeta(hostId, { at, ok, output }) {
+  const cfg = loadHostsConfig();
+  const idx = cfg.hosts.findIndex((h) => h.id === hostId);
+  if (idx < 0) return null;
+  cfg.hosts[idx] = {
+    ...cfg.hosts[idx],
+    lastKeepaliveAt: at,
+    lastKeepaliveOk: Boolean(ok),
+    lastKeepaliveOutput: String(output || "").slice(0, 180),
+  };
+  saveHostsConfig(cfg);
+  return cfg.hosts[idx];
+}
+
+export function setHostKeepaliveConfig(hostId, { enabled, intervalHours, logPath } = {}) {
+  const cfg = loadHostsConfig();
+  const idx = cfg.hosts.findIndex((h) => h.id === String(hostId || "").trim());
+  if (idx < 0) return { ok: false, error: "主机不存在" };
+  const cur = cfg.hosts[idx];
+  const next = { ...cur };
+  if (enabled !== undefined) next.keepaliveEnabled = Boolean(enabled);
+  if (intervalHours !== undefined && intervalHours !== "") {
+    const n = Number(intervalHours);
+    if (Number.isFinite(n)) next.keepaliveIntervalHours = Math.max(1, Math.min(168, Math.round(n)));
+  }
+  if (logPath !== undefined) {
+    const clean = String(logPath || "").trim();
+    next.keepaliveLogPath = clean && LOG_PATH_RE.test(clean) ? clean : defaultKeepaliveLogPath(cur.user);
+  }
+  next.updatedAt = new Date().toISOString();
+  cfg.hosts[idx] = next;
+  saveHostsConfig(cfg);
+  return { ok: true, host: next, hosts: cfg.hosts };
+}
+
+export async function runDueHostKeepalives({ nowMs = Date.now(), execFileFn = execFileAsync, detectProxyFn = null } = {}) {
+  const hosts = listHosts();
+  const results = [];
+  for (const h of hosts) {
+    if (!h.keepaliveEnabled) continue;
+    const intervalMs = Math.max(1, Number(h.keepaliveIntervalHours) || DEFAULT_KEEPALIVE_INTERVAL_HOURS) * 3600_000;
+    const lastMs = h.lastKeepaliveAt ? Date.parse(h.lastKeepaliveAt) : 0;
+    if (Number.isFinite(lastMs) && lastMs > 0 && (nowMs - lastMs) < intervalMs) {
+      continue;
+    }
+    const r = await runHostKeepalive(h, { execFileFn, detectProxyFn, persist: true });
+    results.push(r);
+  }
+  return results;
+}
+
+let _keepaliveSchedulerTimer = null;
+export function startHostKeepaliveScheduler() {
+  if (_keepaliveSchedulerTimer || process.env.GC_DISABLE_KEEPALIVE_SCHEDULER === "1") return;
+  // Check once 45s after boot, then every 15 minutes (each host runs at most once per 24h)
+  const tick = () => {
+    runDueHostKeepalives().catch(() => {});
+  };
+  const bootTimer = setTimeout(tick, 45_000);
+  bootTimer.unref?.();
+  _keepaliveSchedulerTimer = setInterval(tick, 15 * 60_000);
+  _keepaliveSchedulerTimer.unref?.();
 }

@@ -4,6 +4,8 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import {
+  buildKeepaliveCliCommand,
+  buildKeepaliveRemoteCommand,
   buildSshCliCommand,
   deleteHost,
   getHostKeysDir,
@@ -11,7 +13,11 @@ import {
   listHosts,
   parseRemoteProbeOutput,
   parseScutilProxyOutput,
+  parseSshCommand,
   probeHost,
+  runDueHostKeepalives,
+  runHostKeepalive,
+  setHostKeepaliveConfig,
   upsertHost,
   validateHostInput,
 } from "../src/cooperation/hosts.js";
@@ -234,15 +240,31 @@ try {
         "X-Cooperation-Token": token,
       },
       body: JSON.stringify({
-        name: "Backup VPS",
-        host: "198.51.100.10",
-        port: 2222,
-        user: "ubuntu",
-        keyPath: "",
+        name: "Altare Keepalive VPS",
+        sshCommand: "ssh -i ~/.ssh/id_ed25519 root@us-lax01.altare.global -p 26560",
+        keepaliveEnabled: true,
       }),
     })).json();
     assert.equal(postRes.ok, true);
     assert.equal(postRes.hosts.length, 2);
+    assert.equal(postRes.host.host, "us-lax01.altare.global");
+    assert.equal(postRes.host.port, 26560);
+    assert.equal(postRes.host.user, "root");
+    assert.equal(postRes.host.keyPath, "~/.ssh/id_ed25519");
+    assert.equal(postRes.host.keepaliveEnabled, true);
+    assert.ok(postRes.host.keepaliveCommand.includes('date >> /root/keepalive.log; echo "alive $(hostname)" >> /root/keepalive.log'));
+
+    // Toggle keepalive via HTTP route
+    const toggleRes = await (await fetch(`${base}/api/cooperation/hosts/keepalive`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Cooperation-Token": token,
+      },
+      body: JSON.stringify({ id: postRes.host.id, action: "toggle", enabled: false }),
+    })).json();
+    assert.equal(toggleRes.ok, true);
+    assert.equal(toggleRes.host.keepaliveEnabled, false);
 
     const delRes = await (await fetch(`${base}/api/cooperation/hosts/${encodeURIComponent(postRes.host.id)}`, {
       method: "DELETE",
@@ -254,11 +276,54 @@ try {
     server.close();
   }
 
+  // 6. SSH command parser + daily keepalive execution & 24h interval guard
+  const parsedCmd = parseSshCommand("ssh -i ~/.ssh/id_ed25519 root@us-lax01.altare.global -p 26560");
+  assert.deepEqual(parsedCmd, {
+    user: "root",
+    host: "us-lax01.altare.global",
+    port: 26560,
+    keyPath: "~/.ssh/id_ed25519",
+  });
+  const kaRemote = buildKeepaliveRemoteCommand(added.host);
+  assert.ok(kaRemote.includes('date >> /root/keepalive.log; echo "alive $(hostname)" >> /root/keepalive.log'));
+  assert.ok(buildKeepaliveCliCommand(added.host).includes("keepalive.log"));
+
+  setHostKeepaliveConfig(added.host.id, { enabled: true, intervalHours: 24 });
+  let kaCalls = 0;
+  const due1 = await runDueHostKeepalives({
+    nowMs: Date.now(),
+    execFileFn: async (bin, args) => {
+      kaCalls += 1;
+      assert.equal(bin, "ssh");
+      assert.ok(args[args.length - 1].includes('date >> /root/keepalive.log; echo "alive $(hostname)" >> /root/keepalive.log'));
+      return { stdout: "alive us-lax01\n", stderr: "" };
+    },
+  });
+  assert.equal(due1.length, 1);
+  assert.equal(due1[0].ok, true);
+  assert.equal(due1[0].output, "alive us-lax01");
+  assert.equal(kaCalls, 1);
+
+  // Within 24h window -> must NOT spam another SSH login!
+  const due2 = await runDueHostKeepalives({
+    nowMs: Date.now() + 3600_000,
+    execFileFn: async () => { kaCalls += 1; return { stdout: "alive us-lax01\n", stderr: "" }; },
+  });
+  assert.equal(due2.length, 0);
+  assert.equal(kaCalls, 1);
+
+  // Explicit runHostKeepalive works on demand
+  const manualKa = await runHostKeepalive(added.host, {
+    execFileFn: async () => ({ stdout: "alive us-lax01\n", stderr: "" }),
+  });
+  assert.equal(manualKa.ok, true);
+  assert.equal(listHosts()[0].lastKeepaliveOk, true);
+
   deleteHost(added.host.id);
   assert.equal(listHosts().length, 0);
   await assert.rejects(() => fsp.access(materializedKeyFile), "materialized key file should be deleted with host");
 
-  console.log("PASS: hosts.test.js (validation, CRUD, probe parser, mocked SSH, HTTP routes & HUD)");
+  console.log("PASS: hosts.test.js (validation, SSH cmd, CRUD, keepalive, probe parser, mocked SSH, HTTP routes & HUD)");
 } finally {
   await fsp.rm(tmpDir, { recursive: true, force: true });
 }

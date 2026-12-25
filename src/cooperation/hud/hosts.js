@@ -10,6 +10,11 @@
   let snapshots = {};
   let loadingAll = false;
   let probingIds = new Set();
+  let keepaliveBusyIds = new Set();
+  let pendingDeleteId = "";
+  let pendingDeleteTimer = null;
+  let deletedIds = new Set();
+  let hostsMutationSeq = 0;
   let pollTimer = null;
   let tabActive = false;
   let lastRefreshedAt = null;
@@ -54,6 +59,17 @@
     }
   }
 
+  function fmtDateTimeShort(iso) {
+    if (!iso) return "";
+    try {
+      const d = new Date(iso);
+      const pad = (n) => String(n).padStart(2, "0");
+      return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    } catch {
+      return "";
+    }
+  }
+
   function pctTone(pct) {
     const v = Number(pct) || 0;
     if (v >= 85) return "danger";
@@ -78,9 +94,95 @@
     dot.style.display = "inline-block";
   }
 
+  function tokenizeSshWords(input) {
+    const tokens = [];
+    let cur = "";
+    let quote = "";
+    const s = String(input || "").trim();
+    for (let i = 0; i < s.length; i += 1) {
+      const ch = s[i];
+      if (quote) {
+        if (ch === "\\" && quote === '"' && i + 1 < s.length) {
+          cur += s[++i];
+        } else if (ch === quote) {
+          quote = "";
+        } else {
+          cur += ch;
+        }
+      } else if (ch === "'" || ch === '"') {
+        quote = ch;
+      } else if (/\s/.test(ch)) {
+        if (cur) {
+          tokens.push(cur);
+          cur = "";
+        }
+      } else if (ch === "\\" && i + 1 < s.length) {
+        cur += s[++i];
+      } else {
+        cur += ch;
+      }
+    }
+    if (cur) tokens.push(cur);
+    return tokens;
+  }
+
+  function parseSshCommandInput(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return null;
+    const tokens = tokenizeSshWords(s);
+    if (!tokens.length) return null;
+    let idx = /^(?:\/[^\s]*\/)?ssh(?:\.exe)?$/i.test(tokens[0]) ? 1 : 0;
+    let user = "";
+    let host = "";
+    let port = 22;
+    let keyPath = "";
+    for (; idx < tokens.length; idx += 1) {
+      const tk = tokens[idx];
+      if ((tk === "-p" || tk === "-P") && tokens[idx + 1]) {
+        const p = Number(tokens[++idx]);
+        if (Number.isInteger(p) && p >= 1 && p <= 65535) port = p;
+      } else if (/^-p(\d+)$/.test(tk)) {
+        port = Number(tk.slice(2));
+      } else if (tk === "-i" && tokens[idx + 1]) {
+        keyPath = tokens[++idx];
+      } else if (/^-i(.+)$/.test(tk)) {
+        keyPath = tk.slice(2);
+      } else if (tk === "-l" && tokens[idx + 1]) {
+        user = tokens[++idx];
+      } else if (/^-[IoFJbBcDEeLmOQRSWw]$/.test(tk) && tokens[idx + 1]) {
+        idx += 1;
+      } else if (tk.startsWith("-")) {
+        continue;
+      } else if (!host) {
+        if (tk.includes("@")) {
+          const at = tk.lastIndexOf("@");
+          if (!user) user = tk.slice(0, at);
+          host = tk.slice(at + 1);
+        } else {
+          host = tk;
+        }
+      } else {
+        break;
+      }
+    }
+    if (!host) return null;
+    return { user: user || "root", host, port, keyPath };
+  }
+
+  function formatEditableSshCmd(h) {
+    if (!h) return "";
+    const parts = ["ssh"];
+    if (h.keyPath) parts.push("-i", h.keyPath);
+    parts.push(`${h.user || "root"}@${h.host}`);
+    if (h.port && Number(h.port) !== 22) parts.push("-p", String(h.port));
+    return parts.join(" ");
+  }
+
   function renderHostCard(h) {
     const snap = snapshots[h.id] || null;
     const isProbing = probingIds.has(h.id);
+    const isKeepaliveBusy = keepaliveBusyIds.has(h.id);
+    const isConfirmDel = pendingDeleteId === h.id;
     const statusCls = !snap ? "pending" : (snap.ok ? "online" : "offline");
     const statusText = isProbing
       ? "采集中…"
@@ -90,7 +192,7 @@
           ? `在线 · ${snap.latencyMs}ms`
           : "离线";
     const m = snap?.ok ? snap.metrics : null;
-    const addr = `${h.user}@${h.host}:${h.port}`;
+    const cmdLine = formatEditableSshCmd(h);
 
     let bodyHtml = "";
     if (m) {
@@ -162,12 +264,34 @@
       bodyHtml = `
         <div class="host-error-box">
           <div class="host-error-msg">${esc(snap.error || "无法连接到远端服务器")}</div>
-          <div class="host-error-hint">检查时间 ${esc(fmtClock(snap.checkedAt))} · 密钥 <code>${esc(h.privateKey ? "已填私钥" : (h.keyPath || "默认 ssh-agent"))}</code></div>
+          <div class="host-error-hint">检查时间 ${esc(fmtClock(snap.checkedAt))} · 密钥 <code>${esc(h.keyPath || "默认本机 ssh / ssh-agent")}</code></div>
         </div>
       `;
     } else {
       bodyHtml = `<div class="host-pending-box">${isProbing ? "正在通过 SSH 采集系统状态…" : "点击右侧「刷新」拉取实时状态"}</div>`;
     }
+
+    const kaOn = Boolean(h.keepaliveEnabled);
+    const kaLog = h.keepaliveLogPath || (h.user === "root" ? "/root/keepalive.log" : "$HOME/keepalive.log");
+    const kaParts = [];
+    kaParts.push(kaOn ? `每日自动保活已开启（写入 ${kaLog}）` : "每日自动保活未开启");
+    if (h.lastKeepaliveAt) {
+      const kaTime = fmtDateTimeShort(h.lastKeepaliveAt);
+      kaParts.push(
+        h.lastKeepaliveOk
+          ? `最近保活 ${kaTime}${h.lastKeepaliveOutput ? ` · ${h.lastKeepaliveOutput}` : ""}`
+          : `最近保活失败 ${kaTime}${h.lastKeepaliveOutput ? ` · ${h.lastKeepaliveOutput}` : ""}`,
+      );
+    }
+    const keepaliveBarHtml = `
+      <div class="host-keepalive-bar${kaOn ? " is-on" : ""}${h.lastKeepaliveAt && h.lastKeepaliveOk === false ? " is-err" : ""}">
+        <span class="host-keepalive-text">${esc(kaParts.join(" · "))}</span>
+        <div class="host-keepalive-acts">
+          <button class="btn xs${kaOn ? " is-keepalive-on" : " ghost"}" type="button" data-host-act="toggle-keepalive" data-host-id="${esc(h.id)}" title="每天自动 SSH 登录一次写入 keepalive.log">${kaOn ? "● 自动保活中" : "开启每日保活"}</button>
+          <button class="btn xs" type="button" data-host-act="run-keepalive" data-host-id="${esc(h.id)}" ${isKeepaliveBusy ? "disabled" : ""} title="立即执行一次轻量 SSH 保活写入日志">${isKeepaliveBusy ? "保活中…" : "立即保活"}</button>
+        </div>
+      </div>
+    `;
 
     return `
       <article class="host-card" data-host-id="${esc(h.id)}">
@@ -176,7 +300,7 @@
             <span class="host-status-dot ${statusCls}" aria-hidden="true"></span>
             <div class="host-card-ident">
               <div class="host-card-name">${esc(h.name || h.host)}</div>
-              <div class="host-card-addr">${esc(addr)}</div>
+              <div class="host-card-addr" title="${esc(cmdLine)}">${esc(cmdLine)}</div>
             </div>
           </div>
           <div class="host-card-actions">
@@ -185,12 +309,21 @@
             <button class="btn xs" type="button" data-host-act="copy" data-host-id="${esc(h.id)}" title="复制 SSH 命令">复制</button>
             <button class="btn xs" type="button" data-host-act="refresh" data-host-id="${esc(h.id)}" ${isProbing ? "disabled" : ""}>刷新</button>
             <button class="btn xs" type="button" data-host-act="edit" data-host-id="${esc(h.id)}">编辑</button>
-            <button class="btn xs danger" type="button" data-host-act="delete" data-host-id="${esc(h.id)}">删除</button>
+            <button class="btn xs danger${isConfirmDel ? " is-confirm-del" : ""}" type="button" data-host-act="delete" data-host-id="${esc(h.id)}">${isConfirmDel ? "确认删除？" : "删除"}</button>
           </div>
         </div>
         ${bodyHtml}
+        ${keepaliveBarHtml}
       </article>
     `;
+  }
+
+  function clearPendingDelete() {
+    pendingDeleteId = "";
+    if (pendingDeleteTimer) {
+      clearTimeout(pendingDeleteTimer);
+      pendingDeleteTimer = null;
+    }
   }
 
   function renderHostsView() {
@@ -206,7 +339,7 @@
       ? `<div class="host-card-list">${hosts.map(renderHostCard).join("")}</div>`
       : `<div class="empty host-empty">
           <div style="font-size:13px;font-weight:600;color:var(--text);margin-bottom:6px;">还没有配置远程服务器</div>
-          <div style="margin-bottom:12px;">通过本机 SSH 密钥直连采集 CPU、内存、磁盘、网络与进程，零服务端 Agent、私钥不出本机。</div>
+          <div style="margin-bottom:12px;">直接填入本机 SSH 命令即可监控资源并开启每日自动保活，无需输入私钥、零服务端 Agent。</div>
           <button id="btnEmptyAddHost" class="btn primary sm" type="button">+ 添加服务器</button>
         </div>`;
 
@@ -234,12 +367,17 @@
         const id = btn.dataset.hostId;
         const target = hosts.find((x) => x.id === id);
         if (!target) return;
+
+        if (act !== "delete" && pendingDeleteId) {
+          clearPendingDelete();
+        }
+
         if (act === "refresh") {
           await refreshSingleHost(id);
         } else if (act === "edit") {
           openHostModal(target);
         } else if (act === "copy") {
-          const cmd = target.sshCommand || `ssh -p ${target.port} ${target.user}@${target.host}`;
+          const cmd = target.sshCommand || formatEditableSshCmd(target);
           copyText(cmd);
           toast("✓ 已复制 SSH 命令");
         } else if (act === "terminal") {
@@ -253,16 +391,87 @@
           } catch (err) {
             toast("打开终端失败：" + (err?.message || err));
           }
+        } else if (act === "toggle-keepalive") {
+          const nextOn = !target.keepaliveEnabled;
+          const prevOn = target.keepaliveEnabled;
+          target.keepaliveEnabled = nextOn;
+          hostsMutationSeq += 1;
+          renderHostsView();
+          try {
+            const res = await api("/api/cooperation/hosts/keepalive", {
+              method: "POST",
+              body: JSON.stringify({ id, action: "toggle", enabled: nextOn }),
+            });
+            if (Array.isArray(res?.hosts)) {
+              hosts = res.hosts.filter((x) => !deletedIds.has(x.id));
+            }
+            renderHostsView();
+            toast(nextOn ? "✓ 已开启每日自动保活（每天轻量登录写一次日志）" : "已关闭自动保活");
+          } catch (err) {
+            target.keepaliveEnabled = prevOn;
+            renderHostsView();
+            toast("切换自动保活失败：" + (err?.message || err));
+          }
+        } else if (act === "run-keepalive") {
+          if (keepaliveBusyIds.has(id)) return;
+          keepaliveBusyIds.add(id);
+          renderHostsView();
+          try {
+            const res = await api("/api/cooperation/hosts/keepalive", {
+              method: "POST",
+              body: JSON.stringify({ id, action: "run" }),
+            });
+            if (Array.isArray(res?.hosts)) {
+              hosts = res.hosts.filter((x) => !deletedIds.has(x.id));
+            }
+            if (res?.ok) {
+              toast(`✓ 保活成功：${res.result?.output || target.name || target.host}`);
+            } else {
+              toast(`保活失败：${res?.result?.error || res?.error || "SSH 执行失败"}`);
+            }
+          } catch (err) {
+            toast("保活失败：" + (err?.message || err));
+          } finally {
+            keepaliveBusyIds.delete(id);
+            renderHostsView();
+          }
         } else if (act === "delete") {
-          if (!confirm(`确定删除服务器「${target.name || target.host}」吗？`)) return;
+          // Two-click inline confirm (WKWebView does not support window.confirm reliably!)
+          if (pendingDeleteId !== id) {
+            clearPendingDelete();
+            pendingDeleteId = id;
+            pendingDeleteTimer = setTimeout(() => {
+              pendingDeleteId = "";
+              pendingDeleteTimer = null;
+              renderHostsView();
+            }, 4000);
+            renderHostsView();
+            return;
+          }
+          clearPendingDelete();
+          // Optimistic instant removal so UI reacts immediately and in-flight refreshes cannot resurrect it
+          const backupHosts = hosts.slice();
+          const backupSnap = snapshots[id];
+          deletedIds.add(id);
+          hostsMutationSeq += 1;
+          hosts = hosts.filter((x) => x.id !== id);
+          delete snapshots[id];
+          updateTabDot();
+          renderHostsView();
           try {
             const res = await api(`/api/cooperation/hosts/${encodeURIComponent(id)}`, { method: "DELETE" });
-            hosts = res?.hosts || hosts.filter((x) => x.id !== id);
-            delete snapshots[id];
+            if (Array.isArray(res?.hosts)) {
+              hosts = res.hosts.filter((x) => !deletedIds.has(x.id));
+            }
             updateTabDot();
             renderHostsView();
             toast("✓ 已删除服务器");
           } catch (err) {
+            deletedIds.delete(id);
+            hosts = backupHosts;
+            if (backupSnap) snapshots[id] = backupSnap;
+            updateTabDot();
+            renderHostsView();
             toast("删除失败：" + (err?.message || err));
           }
         }
@@ -273,9 +482,11 @@
   }
 
   async function loadHostsList() {
+    const seq = hostsMutationSeq;
     try {
       const res = await api("/api/cooperation/hosts");
-      hosts = Array.isArray(res?.hosts) ? res.hosts : [];
+      if (seq !== hostsMutationSeq) return;
+      hosts = (Array.isArray(res?.hosts) ? res.hosts : []).filter((x) => !deletedIds.has(x.id));
       snapshots = res?.snapshots && typeof res.snapshots === "object" ? res.snapshots : {};
       renderHostsView();
     } catch (err) {
@@ -289,13 +500,20 @@
       await loadHostsList();
       if (!hosts.length) return;
     }
+    const seq = hostsMutationSeq;
     loadingAll = true;
     hosts.forEach((h) => probingIds.add(h.id));
     renderHostsView();
     try {
       const res = await api("/api/cooperation/hosts/metrics");
-      if (Array.isArray(res?.hosts)) hosts = res.hosts;
-      if (res?.snapshots) snapshots = { ...snapshots, ...res.snapshots };
+      if (seq === hostsMutationSeq && Array.isArray(res?.hosts)) {
+        hosts = res.hosts.filter((x) => !deletedIds.has(x.id));
+      }
+      if (res?.snapshots) {
+        for (const [k, v] of Object.entries(res.snapshots)) {
+          if (!deletedIds.has(k)) snapshots[k] = v;
+        }
+      }
       lastRefreshedAt = new Date().toISOString();
       if (manual) toast("✓ 服务器状态已刷新");
     } catch (err) {
@@ -308,12 +526,12 @@
   }
 
   async function refreshSingleHost(id) {
-    if (probingIds.has(id)) return;
+    if (probingIds.has(id) || deletedIds.has(id)) return;
     probingIds.add(id);
     renderHostsView();
     try {
       const res = await api(`/api/cooperation/hosts/metrics?id=${encodeURIComponent(id)}`);
-      if (res?.snapshot) snapshots[id] = res.snapshot;
+      if (!deletedIds.has(id) && res?.snapshot) snapshots[id] = res.snapshot;
       lastRefreshedAt = new Date().toISOString();
     } catch (err) {
       toast("采集失败：" + (err?.message || err));
@@ -323,17 +541,40 @@
     }
   }
 
+  function updateParsedPreview() {
+    const cmdInput = document.getElementById("hostSshCmdInput");
+    const preview = document.getElementById("hostParsedPreview");
+    if (!cmdInput || !preview) return;
+    const raw = cmdInput.value.trim();
+    if (!raw) {
+      preview.style.display = "none";
+      preview.textContent = "";
+      return;
+    }
+    const parsed = parseSshCommandInput(raw);
+    preview.style.display = "block";
+    if (!parsed) {
+      preview.className = "host-parsed-preview is-err";
+      preview.textContent = "未能解析主机地址，请输入如：ssh -i ~/.ssh/id_ed25519 root@host -p 22";
+      return;
+    }
+    preview.className = "host-parsed-preview";
+    preview.textContent = `解析目标：${parsed.user}@${parsed.host}:${parsed.port}` + (parsed.keyPath ? ` · 密钥 ${parsed.keyPath}` : " · 默认 ssh-agent");
+  }
+
   function openHostModal(hostObj) {
     const dlg = document.getElementById("hostModalDialog");
     if (!dlg) return;
     editingHostId = hostObj?.id || null;
     const titleEl = document.getElementById("hostModalTitle");
     if (titleEl) titleEl.textContent = editingHostId ? "编辑远程服务器" : "添加远程服务器";
-    document.getElementById("hostNameInput").value = hostObj?.name || "";
-    document.getElementById("hostAddrInput").value = hostObj?.host || "";
-    document.getElementById("hostPortInput").value = hostObj?.port ?? 22;
-    document.getElementById("hostUserInput").value = hostObj?.user || "root";
-    document.getElementById("hostKeyInput").value = hostObj?.privateKey || "";
+    const nameEl = document.getElementById("hostNameInput");
+    const cmdEl = document.getElementById("hostSshCmdInput");
+    const kaEl = document.getElementById("hostKeepaliveChk");
+    if (nameEl) nameEl.value = hostObj?.name || "";
+    if (cmdEl) cmdEl.value = hostObj ? formatEditableSshCmd(hostObj) : "";
+    if (kaEl) kaEl.checked = Boolean(hostObj?.keepaliveEnabled);
+    updateParsedPreview();
     const testOut = document.getElementById("hostTestResult");
     if (testOut) {
       testOut.style.display = "none";
@@ -343,49 +584,19 @@
     try { dlg.showModal(); } catch { dlg.setAttribute("open", "open"); }
   }
 
-  function parseSshCommandInput(raw) {
-    const s = String(raw || "").trim();
-    if (!s) return null;
-    if (!/^ssh\s+/i.test(s) && !s.includes("@") && !/\s-p\s+\d+/.test(s)) return null;
-    const tokens = s.replace(/^ssh\s+/i, "").split(/\s+/).filter(Boolean);
-    let user = "", host = "", port = "";
-    for (let i = 0; i < tokens.length; i += 1) {
-      const tk = tokens[i];
-      if ((tk === "-p" || tk === "-P") && tokens[i + 1]) {
-        port = tokens[++i];
-      } else if (/^-p(\d+)$/.test(tk)) {
-        port = tk.slice(2);
-      } else if (tk === "-l" && tokens[i + 1]) {
-        user = tokens[++i];
-      } else if (/^-[iIoFJbBcDEeLmOQRSWw]$/.test(tk) && tokens[i + 1]) {
-        i += 1; // skip value of other ssh flags
-      } else if (tk.startsWith("-")) {
-        continue;
-      } else if (!host) {
-        if (tk.includes("@")) {
-          const idx = tk.lastIndexOf("@");
-          if (!user) user = tk.slice(0, idx);
-          host = tk.slice(idx + 1);
-        } else {
-          host = tk;
-        }
-      }
-    }
-    if (!host) return null;
-    return { user, host, port: port && /^\d+$/.test(port) ? Number(port) : null };
-  }
-
   function readModalForm() {
-    const rawAddr = document.getElementById("hostAddrInput")?.value?.trim() || "";
-    const parsed = parseSshCommandInput(rawAddr);
+    const sshCommand = document.getElementById("hostSshCmdInput")?.value?.trim() || "";
+    const parsed = parseSshCommandInput(sshCommand);
     return {
       ...(editingHostId ? { id: editingHostId } : {}),
       name: document.getElementById("hostNameInput")?.value?.trim() || "",
-      host: parsed?.host || rawAddr,
-      port: parsed?.port || Number(document.getElementById("hostPortInput")?.value || 22),
-      user: parsed?.user || document.getElementById("hostUserInput")?.value?.trim() || "root",
-      privateKey: document.getElementById("hostKeyInput")?.value?.trim() || "",
-      keyPath: "",
+      sshCommand,
+      host: parsed?.host || "",
+      port: parsed?.port || 22,
+      user: parsed?.user || "root",
+      keyPath: parsed?.keyPath || "",
+      privateKey: "",
+      keepaliveEnabled: Boolean(document.getElementById("hostKeepaliveChk")?.checked),
     };
   }
 
@@ -394,21 +605,14 @@
     if (!dlg) return;
     document.getElementById("btnCloseHostModal")?.addEventListener("click", () => dlg.close());
     document.getElementById("btnCancelHostModal")?.addEventListener("click", () => dlg.close());
-    const addrInput = document.getElementById("hostAddrInput");
-    addrInput?.addEventListener("input", () => {
-      const parsed = parseSshCommandInput(addrInput.value);
-      if (!parsed) return;
-      addrInput.value = parsed.host;
-      if (parsed.user) document.getElementById("hostUserInput").value = parsed.user;
-      if (parsed.port) document.getElementById("hostPortInput").value = parsed.port;
-    });
+    document.getElementById("hostSshCmdInput")?.addEventListener("input", updateParsedPreview);
 
     document.getElementById("btnTestHostConn")?.addEventListener("click", async () => {
       const btn = document.getElementById("btnTestHostConn");
       const out = document.getElementById("hostTestResult");
       const payload = readModalForm();
       if (!payload.host) {
-        toast("请先填写服务器地址");
+        toast("请先填写有效的 SSH 连接命令");
         return;
       }
       if (btn) { btn.disabled = true; btn.textContent = "测试中…"; }
@@ -448,17 +652,19 @@
       const saveBtn = document.getElementById("btnSaveHostModal");
       const payload = readModalForm();
       if (!payload.host) {
-        toast("请填写服务器地址");
+        toast("请填写有效的 SSH 连接命令");
         return;
       }
       if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = "保存中…"; }
       try {
+        hostsMutationSeq += 1;
         const res = await api("/api/cooperation/hosts", {
           method: "POST",
           body: JSON.stringify(payload),
         });
         if (!res?.ok) throw new Error(res?.error || "保存失败");
-        hosts = res.hosts || hosts;
+        if (res.host?.id) deletedIds.delete(res.host.id);
+        hosts = (res.hosts || hosts).filter((x) => !deletedIds.has(x.id));
         dlg.close();
         renderHostsView();
         toast(`✓ 已保存服务器：${res.host?.name || payload.host}`);

@@ -910,7 +910,7 @@ export function organizeConversation({
 
     const updated = getConversationById(existing.id);
     // When Gemini auto-renames a conversation (same gemini_conv_id, new title/session_key),
-    // keep active queue items in sync so they don't stay orphaned under the stale prompt title.
+    // keep active AND completed queue items in sync so they don't stay orphaned under the stale/generic title.
     if (
       cleanGeminiId &&
       (nextSessionKey !== existing.session_key || nextTitle !== existing.title)
@@ -920,7 +920,7 @@ export function organizeConversation({
           .prepare(
             `UPDATE queue_items
              SET session_key = ?, session_title = ?, updated_at = ?
-             WHERE status IN ('pending', 'in_progress')
+             WHERE status IN ('pending', 'in_progress', 'sent', 'done')
                AND (gemini_conv_id = ? OR (? != '' AND ? != 'sess_default' AND session_key = ?))`,
           )
           .run(
@@ -981,6 +981,124 @@ export function organizeConversation({
   }
   emitChange("conversations", "created", created.id);
   return created;
+}
+
+const GENERIC_WEB_QUEUE_TITLES = new Set([
+  "",
+  "gemini 网页版",
+  "gemini 网页版（新会话）",
+  "gemini web",
+  "gemini web (new chat)",
+  "新对话",
+  "新建对话",
+  "新会话",
+  "默认会话",
+  "gemini",
+  "google gemini",
+]);
+
+export function isGenericQueueSessionTitle(title) {
+  return GENERIC_WEB_QUEUE_TITLES.has(String(title || "").trim().toLowerCase());
+}
+
+/**
+ * Backfill real conversation titles onto Gemini Web queue items (including completed/sent
+ * items) once the real chat title and conv_id become known.
+ *
+ * Pass 1 (exact match, any age): updates any queue item already bound to `gemini_conv_id`
+ *   or `session_key` (`web:<conv_id>`) whose title is missing, generic, or stale.
+ * Pass 2 (active new-chat placeholder, recent window): when `active === true`, binds
+ *   recent generic web placeholder items (`sess_gemini_web` / `web_new` with empty
+ *   `gemini_conv_id`) to this newly active web conversation so message #1 merges into
+ *   the same group as message #2+.
+ */
+export function backfillWebQueueSessionTitle({
+  gemini_conv_id = "",
+  session_key = "",
+  session_title = "",
+  active = false,
+  windowMs = 15 * 60 * 1000,
+  nowMs = Date.now(),
+} = {}) {
+  const cleanTitle = String(session_title || "").trim();
+  if (!cleanTitle || isGenericQueueSessionTitle(cleanTitle)) {
+    return { updated: 0 };
+  }
+  const cleanConvId = String(gemini_conv_id || "").trim();
+  const targetKey = String(session_key || "").trim() || (cleanConvId ? `web:${cleanConvId}` : "");
+  if (!cleanConvId && !targetKey) {
+    return { updated: 0 };
+  }
+
+  const db = getDb();
+  const ts = nowIso();
+  let totalUpdated = 0;
+
+  // Pass 1: exact match by gemini_conv_id or session_key (covers all historical items with an ID)
+  const exactRes = db
+    .prepare(
+      `UPDATE queue_items
+       SET session_key = CASE WHEN ? != '' THEN ? ELSE session_key END,
+           gemini_conv_id = CASE WHEN ? != '' THEN ? ELSE gemini_conv_id END,
+           session_title = ?,
+           updated_at = ?
+       WHERE (
+         (? != '' AND gemini_conv_id = ?)
+         OR (? != '' AND ? != 'sess_default' AND session_key = ?)
+       )
+       AND (
+         session_title != ?
+         OR (? != '' AND gemini_conv_id != ?)
+         OR (? != '' AND session_key != ?)
+       )`,
+    )
+    .run(
+      targetKey, targetKey,
+      cleanConvId, cleanConvId,
+      cleanTitle,
+      ts,
+      cleanConvId, cleanConvId,
+      targetKey, targetKey, targetKey,
+      cleanTitle,
+      cleanConvId, cleanConvId,
+      targetKey, targetKey,
+    );
+  totalUpdated += Number(exactRes?.changes || 0);
+
+  // Pass 2: active web new-chat placeholder items (sent before Gemini Web assigned /app/<id> & title)
+  if (active) {
+    const cutoffIso = new Date(nowMs - Math.max(60_000, Number(windowMs) || 15 * 60 * 1000)).toISOString();
+    const candidates = db
+      .prepare(
+        `SELECT id, session_key, session_title, gemini_conv_id, target_channel, created_at, updated_at
+         FROM queue_items
+         WHERE (gemini_conv_id IS NULL OR gemini_conv_id = '')
+           AND (
+             target_channel = 'web'
+             OR session_key IN ('sess_gemini_web', 'web_new')
+           )
+           AND (updated_at >= ? OR created_at >= ?)`,
+      )
+      .all(cutoffIso, cutoffIso);
+
+    const updateStmt = db.prepare(
+      `UPDATE queue_items
+       SET session_key = ?, session_title = ?, gemini_conv_id = ?, updated_at = ?
+       WHERE id = ?`,
+    );
+    for (const row of candidates) {
+      if (!isGenericQueueSessionTitle(row.session_title) && row.session_key !== "sess_gemini_web" && row.session_key !== "web_new") {
+        continue;
+      }
+      const r = updateStmt.run(targetKey, cleanTitle, cleanConvId, ts, row.id);
+      totalUpdated += Number(r?.changes || 0);
+    }
+  }
+
+  if (totalUpdated > 0) {
+    emitChange("queue", "session_renamed", cleanConvId || targetKey);
+  }
+  return { updated: totalUpdated };
 }
 
 export function listConversations({
