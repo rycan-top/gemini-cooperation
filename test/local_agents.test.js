@@ -28,11 +28,11 @@ const {
   _setDesktopRunnerForTest,
 } = await import("../src/tools/local_agents.js");
 
-// 1. Recognition dictionary: 8 CLI + 4 desktop (no VS Code), channels assigned, no auto-approve flags
+// 1. Recognition dictionary: Top-18 CLI + Top-20 Desktop mainstream agents (38 total, no VS Code), channels assigned, no auto-approve flags
 assert.equal(AGENT_DICTIONARY, AGENT_PRESETS);
-assert.equal(AGENT_DICTIONARY.length, 12);
-assert.equal(AGENT_DICTIONARY.filter((p) => p.kind === "cli").length, 8);
-assert.equal(AGENT_DICTIONARY.filter((p) => p.kind === "desktop").length, 4);
+assert.equal(AGENT_DICTIONARY.length, 38);
+assert.equal(AGENT_DICTIONARY.filter((p) => p.kind === "cli").length, 18);
+assert.equal(AGENT_DICTIONARY.filter((p) => p.kind === "desktop").length, 20);
 const byId = Object.fromEntries(AGENT_DICTIONARY.map((p) => [p.id, p]));
 assert.equal(byId["antigravity-desktop"].channel, "cdp");
 assert.equal(byId["gemini-app"].channel, "queue");
@@ -45,9 +45,12 @@ for (const p of AGENT_DICTIONARY) {
   assert.ok(!/dangerously|yes-always|--yolo/.test(args), `${p.id} must not auto-approve`);
 }
 
-// 2. Platform filtering: macOS never surfaces .cmd/.exe
+// 2. Platform filtering: macOS never surfaces .cmd/.exe; win32 never surfaces bare cmd
 assert.deepEqual(platformBinNames(byId.codex, "darwin"), ["codex"]);
 assert.ok(platformBinNames(byId.codex, "win32").includes("codex.cmd"));
+assert.ok(platformBinNames(byId["command-code"], "darwin").includes("cmd"));
+assert.ok(!platformBinNames(byId["command-code"], "win32").includes("cmd"));
+assert.ok(!platformBinNames(byId["command-code"], "win32").includes("cmd.exe"));
 
 // 3. Model config parsing: names only, secrets never returned
 const home = path.join(tmp, "home");
@@ -229,31 +232,75 @@ assert.ok(Array.isArray(done.git_status_short));
 const persisted = getAgentTask(run.task_id);
 assert.equal(persisted.status, "completed");
 
-// 9. Unified CDP dispatch -> status -> wait routing
+// 9. Unified CDP dispatch -> status -> wait routing + universal images & user_verbatim forwarding
 const fakeApp = path.join(home, "Applications", "Antigravity.app");
 fs.mkdirSync(fakeApp, { recursive: true });
 if (isWin) { const exeDir = path.join(home, "Applications", "Antigravity"); fs.mkdirSync(exeDir, { recursive: true }); fs.writeFileSync(path.join(exeDir, "Antigravity.exe"), "fake"); }
 await detectAgents({ force: true, ...isoScan });
 let cdpPolls = 0;
+let capturedDesktopArgs = null;
 _setDesktopRunnerForTest({
-  start: async () => ({ task_id: "desktop-t-1", conversation_id: "conv-1", status: "running" }),
+  start: async (args) => {
+    capturedDesktopArgs = args;
+    return { task_id: "desktop-t-1", conversation_id: "conv-1", status: "running", images_attached_via: "cdp_file_input", images_count: (args.images || []).length };
+  },
   getStatus: async ({ task_id }) => {
     cdpPolls += 1;
     if (cdpPolls === 1) return { task_id, status: "running", is_generating: true, response: "partial" };
     return { task_id, status: "completed", is_generating: false, response: "cdp-final-answer" };
   },
 });
+const tinyPngB64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 const cdpRun = await dispatchAgent({
-  agent: "antigravity-desktop", prompt: "check ui", workspace_dir: ws, user_confirmed: true,
+  agent: "antigravity-desktop",
+  prompt: "check ui",
+  user_verbatim: "这是用户原话，不能改写",
+  images: [{ base64: tinyPngB64, mime_type: "image/png", filename: "shot.png" }],
+  workspace_dir: ws,
+  user_confirmed: true,
 });
 assert.equal(cdpRun.ok, true);
 assert.equal(cdpRun.task_id, "desktop-t-1");
+assert.equal(cdpRun.images_attached_via, "cdp_file_input");
+assert.equal(cdpRun.images_count, 1);
+assert.equal(cdpRun.has_user_verbatim, true);
+assert.equal(capturedDesktopArgs.user_verbatim, "这是用户原话，不能改写");
+assert.equal(capturedDesktopArgs.images.length, 1);
 const cdpFirst = await getAgentTaskStatus(cdpRun.task_id);
 assert.equal(cdpFirst.status, "running");
 assert.equal(cdpFirst.channel, "cdp");
 const cdpDone = await waitAgentTask(cdpRun.task_id, 10_000);
 assert.equal(cdpDone.status, "completed");
 assert.equal(cdpDone.output, "cdp-final-answer");
+
+// 10. Universal images + user_verbatim on CLI agents (native cli_flag on codex vs prompt_path_fallback on agy)
+const codexImgRun = await dispatchAgent({
+  agent: "codex",
+  prompt: "inspect screenshot",
+  user_verbatim: "原话：看这张图",
+  images: [{ base64: tinyPngB64, mime_type: "image/png", filename: "ui.png" }],
+  workspace_dir: ws,
+  user_confirmed: true,
+});
+assert.equal(codexImgRun.ok, true);
+assert.equal(codexImgRun.images_attached_via, "cli_flag");
+assert.equal(codexImgRun.images_count, 1);
+assert.equal(codexImgRun.has_user_verbatim, true);
+await waitAgentTask(codexImgRun.task_id, 15_000);
+
+const agyImgRun = await dispatchAgent({
+  agent: "agy",
+  prompt: "inspect screenshot",
+  user_verbatim: "原话：看这张图",
+  images: [{ base64: tinyPngB64, mime_type: "image/png", filename: "ui2.png" }],
+  workspace_dir: ws,
+  user_confirmed: true,
+});
+assert.equal(agyImgRun.ok, true);
+assert.equal(agyImgRun.images_attached_via, "prompt_path_fallback");
+assert.equal(agyImgRun.images_count, 1);
+assert.equal(agyImgRun.has_user_verbatim, true);
+await waitAgentTask(agyImgRun.task_id, 15_000);
 
 _setDesktopRunnerForTest(null);
 _setQuotaLoaderForTest(null);

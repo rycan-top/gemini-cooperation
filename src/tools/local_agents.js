@@ -19,18 +19,33 @@ import { distillAndPersistLog } from "../harness.js";
 import { getControlState } from "../control.js";
 import { requestPinApproval } from "../pin_gate.js";
 import { homeDir, resolveGit } from "../platform.js";
+import {
+  platformBinNames as sharedPlatformBinNames,
+  findCliBinary,
+  findDesktopBundle,
+} from "../local_tools_scanner.js";
 import { assertPathAllowed, resolvePath, textResult } from "../utils.js";
 import { getEffectiveWorkspaceDir } from "./workspace.js";
 import { isDesktopCdpEnabled, runStartDesktopTask, runGetDesktopTaskStatus } from "./desktop.js";
+import {
+  TASK_IMAGES_SCHEMA,
+  USER_VERBATIM_SCHEMA,
+  stageTaskImages,
+  composeTaskPrompt,
+} from "./task_attachments.js";
 
 const execFileAsync = promisify(execFile);
 
 // ------------------------------------------------------ recognition dict
-// Dictionary only recognizes discovered binaries/apps; entries not found
-// on the machine are never surfaced in the UI or agent list.
+// Curated Top-20+ mainstream AI Agents catalog (CLI + Desktop).
+// Fact-based detection: only tools actually installed on the machine are
+// surfaced in the UI or agent list. Every CLI entry declares how it receives
+// prompts and (optionally) native image flags; CLIs without native image flags
+// automatically receive staged absolute image paths in the prompt.
 // channel: "cli" spawn a CLI subprocess | "cdp" Antigravity Desktop CDP |
 // "queue" cooperation queue (Gemini.app) | "none" detect-only, no dispatch.
 export const AGENT_DICTIONARY = [
+  // ---- Top mainstream CLI agents (18) ----
   {
     id: "agy", label: "Antigravity CLI", kind: "cli", channel: "cli",
     binNames: ["agy"], providerId: "gemini", timeoutMs: 600_000,
@@ -52,7 +67,35 @@ export const AGENT_DICTIONARY = [
     id: "codex", label: "OpenAI Codex CLI", kind: "cli", channel: "cli",
     binNames: ["codex"], providerId: "openai", timeoutMs: 300_000,
     modelConfig: { file: ".codex/config.toml", format: "codex-toml" },
-    buildArgs: (prompt, model) => ["exec", ...(model ? ["--model", model] : []), prompt],
+    buildImageArgs: (imagePaths) => imagePaths.flatMap((p) => ["-i", p]),
+    buildArgs: (prompt, model, imagePaths = []) => [
+      "exec",
+      ...(model ? ["--model", model] : []),
+      ...imagePaths.flatMap((p) => ["-i", p]),
+      prompt,
+    ],
+  },
+  {
+    id: "opencode", label: "OpenCode CLI", kind: "cli", channel: "cli",
+    binNames: ["opencode"], providerId: "opencode", timeoutMs: 300_000,
+    buildImageArgs: (imagePaths) => imagePaths.flatMap((p) => ["-f", p]),
+    buildArgs: (prompt, model, imagePaths = []) => [
+      "run",
+      ...(model ? ["-m", model] : []),
+      ...imagePaths.flatMap((p) => ["-f", p]),
+      prompt,
+    ],
+  },
+  {
+    id: "command-code", label: "Command Code CLI", kind: "cli", channel: "cli",
+    binNames: ["command-code", "commandCode"], unixOnlyBinNames: ["cmd"],
+    providerId: "command-code", timeoutMs: 300_000,
+    buildArgs: (prompt, model) => ["-p", prompt, ...(model ? ["--model", model] : [])],
+  },
+  {
+    id: "cursor-agent", label: "Cursor CLI", kind: "cli", channel: "cli",
+    binNames: ["cursor-agent"], providerId: "cursor", timeoutMs: 300_000,
+    buildArgs: (prompt, model) => ["-p", prompt, ...(model ? ["--model", model] : [])],
   },
   {
     id: "cline", label: "Cline CLI", kind: "cli", channel: "cli",
@@ -60,23 +103,61 @@ export const AGENT_DICTIONARY = [
     buildArgs: (prompt) => [prompt],
   },
   {
-    id: "opencode", label: "OpenCode CLI", kind: "cli", channel: "cli",
-    binNames: ["opencode"], providerId: null, timeoutMs: 300_000,
-    buildArgs: (prompt, model) => ["run", ...(model ? ["-m", model] : []), prompt],
-  },
-  {
     id: "aider", label: "Aider CLI", kind: "cli", channel: "cli",
     binNames: ["aider"], providerId: null, timeoutMs: 300_000,
-    buildArgs: (prompt, model) => [
+    buildImageArgs: (imagePaths) => imagePaths.flatMap((p) => ["--read", p]),
+    buildArgs: (prompt, model, imagePaths = []) => [
       "--message", prompt, "--no-auto-commits",
       ...(model ? ["--model", model] : []),
+      ...imagePaths.flatMap((p) => ["--read", p]),
     ],
   },
   {
+    id: "kimi", label: "Kimi Code CLI", kind: "cli", channel: "cli",
+    binNames: ["kimi"], providerId: "kimi-code", timeoutMs: 300_000,
+    buildArgs: (prompt, model) => ["-p", prompt, ...(model ? ["--model", model] : [])],
+  },
+  {
+    id: "qwen", label: "Qwen Code CLI", kind: "cli", channel: "cli",
+    binNames: ["qwen"], providerId: "qwen", timeoutMs: 300_000,
+    buildArgs: (prompt, model) => ["-p", prompt, ...(model ? ["-m", model] : [])],
+  },
+  {
+    id: "grok", label: "Grok CLI", kind: "cli", channel: "cli",
+    binNames: ["grok"], providerId: "xai", timeoutMs: 300_000,
+    buildArgs: (prompt, model) => ["-p", prompt, ...(model ? ["--model", model] : [])],
+  },
+  {
+    id: "copilot", label: "GitHub Copilot CLI", kind: "cli", channel: "cli",
+    binNames: ["copilot"], providerId: "github-copilot", timeoutMs: 300_000,
+    buildArgs: (prompt) => ["-p", prompt],
+  },
+  {
+    id: "goose", label: "Goose CLI", kind: "cli", channel: "cli",
+    binNames: ["goose"], providerId: null, timeoutMs: 300_000,
+    buildArgs: (prompt) => ["run", "-t", prompt],
+  },
+  {
+    id: "amp", label: "Amp CLI", kind: "cli", channel: "cli",
+    binNames: ["amp"], providerId: null, timeoutMs: 300_000,
+    buildArgs: (prompt) => ["-x", prompt],
+  },
+  {
+    id: "kiro-cli", label: "Kiro CLI", kind: "cli", channel: "cli",
+    binNames: ["kiro-cli"], providerId: "kiro", timeoutMs: 300_000,
+    buildArgs: (prompt) => ["chat", "--no-interactive", prompt],
+  },
+  {
+    id: "droid", label: "Factory Droid CLI", kind: "cli", channel: "cli",
+    binNames: ["droid"], providerId: null, timeoutMs: 300_000,
+    buildArgs: (prompt) => ["exec", prompt],
+  },
+  {
     id: "dsh", label: "DSH Headless CLI", kind: "cli", channel: "cli",
-    binNames: ["dsh"], providerId: null, timeoutMs: 300_000,
+    binNames: ["dsh"], providerId: "deepseek", timeoutMs: 300_000,
     buildArgs: (prompt) => [prompt],
   },
+  // ---- Top mainstream Desktop agents (20) ----
   {
     id: "antigravity-desktop", label: "Antigravity 桌面版", kind: "desktop", channel: "cdp",
     bundleNames: ["Antigravity.app"], winExePaths: ["Antigravity/Antigravity.exe", "antigravity/Antigravity.exe"],
@@ -94,8 +175,104 @@ export const AGENT_DICTIONARY = [
     channelNote: "无公开派单通道，仅检测安装",
   },
   {
+    id: "chatgpt-desktop", label: "ChatGPT 桌面版", kind: "desktop", channel: "none",
+    bundleNames: ["ChatGPT.app"], winExePaths: ["ChatGPT/ChatGPT.exe"],
+    providerId: "openai", timeoutMs: 300_000,
+    channelNote: "无公开派单通道，仅检测安装",
+  },
+  {
+    id: "codex-desktop", label: "Codex 桌面版", kind: "desktop", channel: "none",
+    bundleNames: ["Codex.app"], winExePaths: ["Codex/Codex.exe"],
+    providerId: "openai", timeoutMs: 300_000,
+    channelNote: "无公开派单通道，仅检测安装",
+  },
+  {
     id: "cursor", label: "Cursor", kind: "desktop", channel: "none",
     bundleNames: ["Cursor.app"], winExePaths: ["cursor/Cursor.exe", "Cursor/Cursor.exe"],
+    providerId: "cursor", timeoutMs: 300_000,
+    channelNote: "无公开派单通道，仅检测安装",
+  },
+  {
+    id: "windsurf", label: "Windsurf", kind: "desktop", channel: "none",
+    bundleNames: ["Windsurf.app"], winExePaths: ["Windsurf/Windsurf.exe"],
+    providerId: "windsurf", timeoutMs: 300_000,
+    channelNote: "无公开派单通道，仅检测安装",
+  },
+  {
+    id: "trae", label: "Trae", kind: "desktop", channel: "none",
+    bundleNames: ["Trae.app"], winExePaths: ["Trae/Trae.exe"],
+    providerId: "trae", timeoutMs: 300_000,
+    channelNote: "无公开派单通道，仅检测安装",
+  },
+  {
+    id: "kiro", label: "Kiro", kind: "desktop", channel: "none",
+    bundleNames: ["Kiro.app"], winExePaths: ["Kiro/Kiro.exe"],
+    providerId: "kiro", timeoutMs: 300_000,
+    channelNote: "无公开派单通道，仅检测安装",
+  },
+  {
+    id: "zed", label: "Zed", kind: "desktop", channel: "none",
+    bundleNames: ["Zed.app"], winExePaths: ["Zed/Zed.exe"],
+    providerId: null, timeoutMs: 300_000,
+    channelNote: "无公开派单通道，仅检测安装",
+  },
+  {
+    id: "muse", label: "Muse", kind: "desktop", channel: "none",
+    bundleNames: ["Muse.app"], winExePaths: ["Muse/Muse.exe"],
+    providerId: "muse", timeoutMs: 300_000,
+    channelNote: "无公开派单通道，仅检测安装",
+  },
+  {
+    id: "deepseek-desktop", label: "DeepSeek 桌面版", kind: "desktop", channel: "none",
+    bundleNames: ["DeepSeek.app", "DeepSeek Harness.app"], winExePaths: ["DeepSeek/DeepSeek.exe"],
+    providerId: "deepseek", timeoutMs: 300_000,
+    channelNote: "无公开派单通道，仅检测安装",
+  },
+  {
+    id: "kimi-desktop", label: "Kimi 桌面版", kind: "desktop", channel: "none",
+    bundleNames: ["Kimi.app"], winExePaths: ["Kimi/Kimi.exe"],
+    providerId: "moonshot", timeoutMs: 300_000,
+    channelNote: "无公开派单通道，仅检测安装",
+  },
+  {
+    id: "workbuddy", label: "WorkBuddy AI", kind: "desktop", channel: "none",
+    bundleNames: ["WorkBuddy AI.app", "WorkBuddy.app"], winExePaths: ["WorkBuddy AI/WorkBuddy AI.exe", "WorkBuddy/WorkBuddy.exe"],
+    providerId: "workbuddy", timeoutMs: 300_000,
+    channelNote: "无公开派单通道，仅检测安装",
+  },
+  {
+    id: "klaus", label: "Klaus", kind: "desktop", channel: "none",
+    bundleNames: ["Klaus.app"], winExePaths: ["Klaus/Klaus.exe"],
+    providerId: null, timeoutMs: 300_000,
+    channelNote: "无公开派单通道，仅检测安装",
+  },
+  {
+    id: "qoder", label: "Qoder", kind: "desktop", channel: "none",
+    bundleNames: ["Qoder.app"], winExePaths: ["Qoder/Qoder.exe"],
+    providerId: "qwen", timeoutMs: 300_000,
+    channelNote: "无公开派单通道，仅检测安装",
+  },
+  {
+    id: "codebuddy", label: "CodeBuddy", kind: "desktop", channel: "none",
+    bundleNames: ["CodeBuddy.app"], winExePaths: ["CodeBuddy/CodeBuddy.exe"],
+    providerId: null, timeoutMs: 300_000,
+    channelNote: "无公开派单通道，仅检测安装",
+  },
+  {
+    id: "cherry-studio", label: "Cherry Studio", kind: "desktop", channel: "none",
+    bundleNames: ["Cherry Studio.app"], winExePaths: ["Cherry Studio/Cherry Studio.exe"],
+    providerId: null, timeoutMs: 300_000,
+    channelNote: "无公开派单通道，仅检测安装",
+  },
+  {
+    id: "lm-studio", label: "LM Studio", kind: "desktop", channel: "none",
+    bundleNames: ["LM Studio.app"], winExePaths: ["LM Studio/LM Studio.exe"],
+    providerId: null, timeoutMs: 300_000,
+    channelNote: "无公开派单通道，仅检测安装",
+  },
+  {
+    id: "ollama-app", label: "Ollama", kind: "desktop", channel: "none",
+    bundleNames: ["Ollama.app"], winExePaths: ["Ollama/Ollama.exe"],
     providerId: null, timeoutMs: 300_000,
     channelNote: "无公开派单通道，仅检测安装",
   },
@@ -114,112 +291,15 @@ export function isDispatchableChannel(channel) {
 // Candidate binary names filtered by platform: never surface Windows
 // .cmd/.exe names on macOS, and vice versa.
 export function platformBinNames(preset, platform = process.platform) {
-  const names = [...(preset.binNames || [])];
-  if (platform === "win32") {
-    return names.flatMap((n) => [`${n}.cmd`, `${n}.exe`, n]);
-  }
-  return names.filter((n) => !/\.(cmd|exe|bat)$/i.test(n));
-}
-
-function primaryDirs(home, { envPath = process.env.PATH, systemDirs = null, platform = process.platform, env = process.env } = {}) {
-  const isWin = platform === "win32";
-  const delim = isWin ? ";" : ":";
-  const effSystemDirs = systemDirs !== null
-    ? systemDirs
-    : (isWin
-        ? [
-            env?.APPDATA ? path.join(env.APPDATA, "npm") : path.join(home, "AppData", "Roaming", "npm"),
-            env?.LOCALAPPDATA ? path.join(env.LOCALAPPDATA, "Microsoft", "WinGet", "Links") : path.join(home, "AppData", "Local", "Microsoft", "WinGet", "Links"),
-          ]
-        : ["/opt/homebrew/bin", "/usr/local/bin"]);
-  const dirs = [
-    path.join(home, ".local", "bin"),
-    path.join(home, ".npm-global", "bin"),
-    ...effSystemDirs,
-    ...String(envPath || "").split(delim).filter(Boolean),
-  ];
-  return [...new Set(dirs)];
-}
-
-function nvmFallbackDirs(home, excludeSet) {
-  const dirs = [];
-  try {
-    const nvmRoot = path.join(home, ".nvm", "versions", "node");
-    const versions = fs.readdirSync(nvmRoot).sort((a, b) =>
-      b.localeCompare(a, undefined, { numeric: true, sensitivity: "base" }),
-    );
-    for (const v of versions) {
-      const binDir = path.join(nvmRoot, v, "bin");
-      if (!excludeSet.has(binDir)) dirs.push(binDir);
-    }
-  } catch {}
-  return dirs;
+  return sharedPlatformBinNames(preset, platform);
 }
 
 function findBinaryWithSource(preset, home, platform, scanOpts) {
-  const primary = primaryDirs(home, { ...scanOpts, platform });
-  const primarySet = new Set(primary);
-  const fallback = platform === "win32" ? [] : nvmFallbackDirs(home, primarySet);
-  const names = platformBinNames(preset, platform);
-  const accessMode = platform === "win32" ? fs.constants.F_OK : fs.constants.X_OK;
-
-  for (const name of names) {
-    if (path.isAbsolute(name)) {
-      try {
-        fs.accessSync(name, accessMode);
-        return { binary: name, source: "path" };
-      } catch {
-        continue;
-      }
-    }
-    for (const dir of primary) {
-      const full = path.join(dir, name);
-      try {
-        fs.accessSync(full, accessMode);
-        return { binary: full, source: "path" };
-      } catch {}
-    }
-  }
-  for (const name of names) {
-    if (path.isAbsolute(name)) continue;
-    for (const dir of fallback) {
-      const full = path.join(dir, name);
-      try {
-        fs.accessSync(full, accessMode);
-        return { binary: full, source: "nvm_fallback" };
-      } catch {}
-    }
-  }
-  return null;
+  return findCliBinary(preset, { ...(scanOpts || {}), home, platform });
 }
 
 function findBundle(preset, home, appRoots = null, platform = process.platform) {
-  if (platform === "win32") {
-    const roots = appRoots || [
-      path.join(home, "AppData", "Local", "Programs"),
-      path.join(home, "AppData", "Local"),
-      process.env.ProgramFiles || "C:\\Program Files",
-    ];
-    for (const rel of preset.winExePaths || []) {
-      for (const root of roots) {
-        const full = path.join(root, ...rel.split("/"));
-        try {
-          if (fs.statSync(full).isFile()) return full;
-        } catch {}
-      }
-    }
-    return null;
-  }
-  const roots = appRoots || ["/Applications", path.join(home, "Applications")];
-  for (const name of preset.bundleNames || []) {
-    for (const root of roots) {
-      const full = path.join(root, name);
-      try {
-        if (fs.statSync(full).isDirectory()) return full;
-      } catch {}
-    }
-  }
-  return null;
+  return findDesktopBundle(preset, { home, appRoots, platform });
 }
 
 // ------------------------------------------------- current model parsing
@@ -551,6 +631,10 @@ function isEnabled(entry, source, cfg) {
 const DETECT_TTL_MS = 5 * 60 * 1000;
 let detectCache = null; // { at, agents }
 
+export function clearDetectAgentsCache() {
+  detectCache = null;
+}
+
 export async function detectAgents({ force = false, home = homeDir(), platform = process.platform, envPath = process.env.PATH, systemDirs = null, appRoots = null } = {}) {
   if (!force && detectCache && Date.now() - detectCache.at < DETECT_TTL_MS) {
     return detectCache.agents;
@@ -830,8 +914,8 @@ export function buildChildEnvForBinary(binary, baseEnv = process.env) {
 
 // Spawn a CLI agent as a detached process group so timeout can kill the
 // whole tree. Prompt is a single argv, never through a shell.
-export function spawnCliJob({ preset, binary, prompt, model, cwd, timeoutMs }) {
-  const taskId = `agent-${Date.now().toString(36)}-${crypto.randomBytes(3).toString("hex")}`;
+export function spawnCliJob({ preset, binary, prompt, model, cwd, timeoutMs, imagePaths = [], taskId: presetTaskId = null }) {
+  const taskId = presetTaskId || `agent-${Date.now().toString(36)}-${crypto.randomBytes(3).toString("hex")}`;
   const job = {
     task_id: taskId,
     agent: preset.id,
@@ -839,6 +923,7 @@ export function spawnCliJob({ preset, binary, prompt, model, cwd, timeoutMs }) {
     status: "running",
     cwd,
     model: model || null,
+    images: imagePaths,
     started_at: new Date().toISOString(),
     finished_at: null,
     exit_code: null,
@@ -850,7 +935,7 @@ export function spawnCliJob({ preset, binary, prompt, model, cwd, timeoutMs }) {
   jobs.set(taskId, job);
   persistJob(job);
 
-  const args = preset.buildArgs(prompt, model);
+  const args = preset.buildArgs(prompt, model, imagePaths);
   // Windows .cmd/.bat shims (npm-installed CLIs) cannot be spawned directly
   // by modern Node (EINVAL); route through cmd.exe with argv preserved.
   const isWinShim = process.platform === "win32" && /\.(cmd|bat)$/i.test(binary);
@@ -968,23 +1053,82 @@ function runSingleCliProbe({ info, preset, cwd, timeoutMs }) {
       clearTimeout(timer);
       finish({ ok: false, exit_code: null, output: "", error: compactProbeText(err?.message || err) });
     });
+function stripAnsi(s) {
+  return String(s || "").replace(/\x1b\[[0-9;]*[a-zA-Z]/g, "");
+}
+
+function diagnoseProbeFailure(agentId, rawText, exitCode, timedOut, timeoutMs) {
+  if (timedOut) {
+    return `响应超时（>${Math.round(timeoutMs / 1000)}s），可能网络较慢或卡在终端交互提示`;
+  }
+  const clean = stripAnsi(rawText).trim();
+  const low = clean.toLowerCase();
+  if (/token_expired|could not validate your token|access token could not be refreshed|401 unauthorized/i.test(clean)) {
+    const cmd = agentId === "codex" ? "codex login" : `${agentId} login`;
+    return `登录 Token 已过期（401），请在终端执行 \`${cmd}\` 重新登录`;
+  }
+  if (/not signed in|authentication required|please run ['"`]?([^'"`\n]+login[^'"`\n]*)['"`]?|api key.*missing|missing api key|no api key/i.test(clean)) {
+    const loginHint = {
+      "cursor-agent": "cursor-agent login（或配置 CURSOR_API_KEY）",
+      grok: "grok login",
+      claude: "claude login",
+      codex: "codex login",
+      opencode: "opencode auth login",
+      "command-code": "command-code login",
+      gemini: "配置 GEMINI_API_KEY 或企业账号",
+    }[agentId] || `${agentId} login`;
+    return `尚未登录或缺少凭证，请先在终端执行 ${loginHint}`;
+  }
+  if (/diagnostics_channel|tracingchannel|err_unknown_builtin_module|unsupported engine|requires node/i.test(clean)) {
+    return "Node 运行时版本过低（需 Node 20+），请切换默认 nvm 版本或升级 Node";
+  }
+  if (/not a git repository|skip-git-repo-check/i.test(clean)) {
+    return "目标 CLI 要求在 Git 仓库目录内运行（缺少 --skip-git-repo-check）";
+  }
+  if (/429|rate.?limit|quota.?exceeded|resource_exhausted|insufficient_quota/i.test(clean)) {
+    return "额度不足或触发接口限流（429），请检查账号余额/配额";
+  }
+  if (/econnrefused|enotfound|etimedout|fetch failed|network|proxy|tls|certificate/i.test(low)) {
+    return "网络连接失败或代理不可达，请检查网络/代理设置";
+  }
+  if (/enoent|command not found|no such file/i.test(low)) {
+    return "可执行文件不存在或已被移动，请点击「重新检测」刷新路径";
+  }
+  if (/eacces|permission denied/i.test(low)) {
+    return "无执行权限（EACCES），请检查文件权限";
+  }
+  // Extract the most informative error line (skip pure timestamp/stack noise)
+  const lines = clean.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const meaningful = lines.find((l) => /^error\b|syntaxerror|typeerror|failed|exception|fatal|invalid/i.test(l))
+    || lines[0]
+    || "";
+  if (meaningful) {
+    return meaningful.slice(0, 120);
+  }
+  return `进程异常退出（退出码 ${exitCode ?? "未知"}）`;
+}
+
     child.on("close", (code) => {
       clearTimeout(timer);
-      const outText = compactProbeText(stdoutBuf);
-      const errText = compactProbeText(stderrBuf);
+      const outText = compactProbeText(stripAnsi(stdoutBuf));
+      const errText = compactProbeText(stripAnsi(stderrBuf));
       if (timedOut) {
-        finish({ ok: false, exit_code: code, output: outText, error: `探活超时（>${Math.round(timeoutMs / 1000)}s）` });
+        const reason = diagnoseProbeFailure(info.id, errText || outText, code, true, timeoutMs);
+        finish({ ok: false, exit_code: code, output: outText, error: reason, reason });
         return;
       }
       if (code === 0) {
-        finish({ ok: true, exit_code: 0, output: outText || "OK", error: "" });
+        finish({ ok: true, exit_code: 0, output: outText || "OK", error: "", reason: "" });
         return;
       }
+      const rawErr = errText || outText || `退出码 ${code}`;
+      const reason = diagnoseProbeFailure(info.id, rawErr, code, false, timeoutMs);
       finish({
         ok: false,
         exit_code: code,
         output: outText,
-        error: errText || outText || `退出码 ${code}`,
+        error: rawErr,
+        reason,
       });
     });
   });
@@ -1032,7 +1176,7 @@ export async function probeEnabledCliAgents({ ids = null, timeoutMs = 25_000, cw
 }
 
 // --------------------------------------------------------------- dispatch
-export async function dispatchAgent({ agent, prompt, workspace_dir, model, timeout_ms, user_confirmed }) {
+export async function dispatchAgent({ agent, prompt, user_verbatim = "", images = [], workspace_dir, model, timeout_ms, user_confirmed }) {
   const agents = await detectAgents();
   const availableIds = agents.filter((a) => a.dispatchable).map((a) => a.id);
   const info = agents.find((a) => a.id === agent);
@@ -1090,7 +1234,12 @@ export async function dispatchAgent({ agent, prompt, workspace_dir, model, timeo
       return { ok: false, error: "Antigravity Desktop CDP 通道已通过 MAC_MCP_ENABLE_DESKTOP_CDP=0 禁用。" };
     }
     const startDesktop = desktopRunnerOverride?.start || runStartDesktopTask;
-    const result = await startDesktop({ prompt: cleanPrompt, workspace_dir: cwd });
+    const result = await startDesktop({
+      prompt: cleanPrompt,
+      user_verbatim,
+      images,
+      workspace_dir: cwd,
+    });
     const desktopTaskId = result?.task_id || result?.taskId || null;
     const taskId = desktopTaskId || `cdp-${Date.now().toString(36)}-${crypto.randomBytes(3).toString("hex")}`;
     const job = {
@@ -1116,12 +1265,36 @@ export async function dispatchAgent({ agent, prompt, workspace_dir, model, timeo
       status: "running",
       cwd,
       ...(autoEnabled ? { auto_enabled: true } : {}),
+      ...(result?.images_attached_via ? { images_attached_via: result.images_attached_via, images_count: result.images_count || 0 } : {}),
+      has_user_verbatim: Boolean(String(user_verbatim || "").trim()),
       desktop: result,
       hint: "用 action='status' 查进度，action='wait' 同步等结果。",
     };
   }
 
-  const job = spawnCliJob({ preset, binary: info.binary, prompt: cleanPrompt, model, cwd, timeoutMs });
+  const cliTaskId = `agent-${Date.now().toString(36)}-${crypto.randomBytes(3).toString("hex")}`;
+  const staged = await stageTaskImages(images, { taskId: cliTaskId });
+  const stagedPaths = staged.files.map((f) => f.path);
+  const supportsNativeImageFlag = typeof preset.buildImageArgs === "function";
+  const finalPrompt = composeTaskPrompt({
+    prompt: cleanPrompt,
+    userVerbatim: user_verbatim,
+    fallbackImagePaths: stagedPaths.length > 0 && !supportsNativeImageFlag ? stagedPaths : [],
+  });
+  const imagesAttachedVia = stagedPaths.length === 0
+    ? "none"
+    : (supportsNativeImageFlag ? "cli_flag" : "prompt_path_fallback");
+
+  const job = spawnCliJob({
+    preset,
+    binary: info.binary,
+    prompt: finalPrompt,
+    model,
+    cwd,
+    timeoutMs,
+    imagePaths: supportsNativeImageFlag ? stagedPaths : [],
+    taskId: cliTaskId,
+  });
   return {
     ok: true,
     agent,
@@ -1130,6 +1303,9 @@ export async function dispatchAgent({ agent, prompt, workspace_dir, model, timeo
     status: job.status,
     cwd,
     ...(autoEnabled ? { auto_enabled: true } : {}),
+    images_count: stagedPaths.length,
+    images_attached_via: imagesAttachedVia,
+    has_user_verbatim: Boolean(String(user_verbatim || "").trim()),
     hint: "用 action='status' 查进度，action='wait' 同步等结果。",
   };
 }
@@ -1138,11 +1314,13 @@ export async function dispatchAgent({ agent, prompt, workspace_dir, model, timeo
 export function registerLocalAgentTools(server) {
   server.tool(
     "dispatch_local_agent",
-    "Internal multi-agent dispatcher (fact-based). action='list' returns only agents actually detected on this machine (recognized CLI + desktop apps + user custom CLIs) with enabled/channel/source/model/quota and magpie-style display groups (first 2 pinned, rest folded). action='run' dispatches a scoped task to one installed agent and returns a task_id immediately; requires user_confirmed=true after explicit user approval (and auto-enables a toggled-off installed agent once confirmed). action='status' / 'wait' poll or block on a task_id (supports both CLI and Antigravity Desktop CDP tasks). action='refresh' forces re-detection.",
+    "Internal multi-agent dispatcher (fact-based Top-20+ mainstream CLI & Desktop agents). action='list' returns only agents actually detected on this machine with enabled/channel/source/model/quota and magpie-style display groups. action='run' dispatches a scoped task to one installed agent with universal support for original images (`images`) and verbatim user quotes (`user_verbatim`, preserved verbatim so no phrasing is lost); requires user_confirmed=true after explicit user approval. action='status' / 'wait' poll or block on a task_id (supports both CLI and Antigravity Desktop CDP tasks). action='refresh' forces re-detection.",
     {
       action: z.enum(["list", "run", "status", "wait", "refresh"]).describe("list installed agents | run a task | task status | wait for task | force re-detect"),
       agent: z.string().optional().describe("Target agent id from action='list' (required for action='run')"),
       prompt: z.string().optional().describe("Task prompt (required for action='run')"),
+      user_verbatim: USER_VERBATIM_SCHEMA,
+      images: TASK_IMAGES_SCHEMA,
       workspace_dir: z.string().optional().describe("Workspace directory (defaults to active workspace)"),
       model: z.string().optional().describe("Optional model override (CLI agents that support it)"),
       timeout_ms: z.number().int().min(5_000).max(900_000).optional().describe("Task timeout; defaults per agent"),
@@ -1156,7 +1334,7 @@ export function registerLocalAgentTools(server) {
       idempotentHint: false,
       openWorldHint: true,
     },
-    async ({ action, agent, prompt, workspace_dir, model, timeout_ms, task_id, user_confirmed = false }) => {
+    async ({ action, agent, prompt, user_verbatim, images, workspace_dir, model, timeout_ms, task_id, user_confirmed = false }) => {
       try {
         if (action === "list" || action === "refresh") {
           return textResult(JSON.stringify(await listAgentsView({ force: action === "refresh" })));
@@ -1169,7 +1347,7 @@ export function registerLocalAgentTools(server) {
           if (!task) return textResult(JSON.stringify({ ok: false, error: `task not found: ${task_id}` }), true);
           return textResult(JSON.stringify({ ok: true, task }));
         }
-        const out = await dispatchAgent({ agent, prompt, workspace_dir, model, timeout_ms, user_confirmed });
+        const out = await dispatchAgent({ agent, prompt, user_verbatim, images, workspace_dir, model, timeout_ms, user_confirmed });
         return textResult(JSON.stringify(out), !out.ok);
       } catch (err) {
         return textResult(JSON.stringify({ ok: false, error: err?.message || String(err) }), true);

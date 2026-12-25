@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { toolEvents } from "./audit.js";
 import { currentCaller, normalizeMcpCaller } from "./caller_context.js";
-import { addQueueItem } from "./cooperation/db.js";
+import { addQueueItem, getSetting, updateQueueItem } from "./cooperation/db.js";
 import { getEffectiveWorkspaceDir } from "./tools/workspace.js";
 import { assertPathAllowed, resolvePath } from "./utils.js";
 
@@ -21,13 +21,100 @@ const MIME_BY_EXT = {
   ".pdf": "application/pdf",
 };
 const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
-const WEB_BRIDGE_TTL_MS = 18_000;
+const WEB_BRIDGE_TTL_MS = 25_000;
 
 let webBridgeState = {
   last_seen_ms: 0,
   tab_url: "",
   extension_version: "",
+  busy: false,
+  last_sent_at_ms: 0,
 };
+
+const liveBridgeStreams = new Set();
+let bridgeDisconnectTimer = null;
+
+export function registerWebBridgeStream(conn, { tab_url = "", extension_version = "" } = {}) {
+  if (bridgeDisconnectTimer) {
+    clearTimeout(bridgeDisconnectTimer);
+    bridgeDisconnectTimer = null;
+  }
+  liveBridgeStreams.add(conn);
+  webBridgeState.last_seen_ms = Date.now();
+  if (typeof tab_url === "string" && tab_url) {
+    webBridgeState.tab_url = tab_url.slice(0, 300);
+  } else if (typeof tab_url === "string" && !webBridgeState.tab_url) {
+    webBridgeState.tab_url = "";
+  }
+  if (extension_version) webBridgeState.extension_version = String(extension_version).slice(0, 40);
+  return getWebBridgeStatus();
+}
+
+export function unregisterWebBridgeStream(conn, onOffline = null) {
+  liveBridgeStreams.delete(conn);
+  if (liveBridgeStreams.size === 0) {
+    if (bridgeDisconnectTimer) clearTimeout(bridgeDisconnectTimer);
+    // Short 2.5s grace window so seamless stream reconnects never flicker "未连接 / 待开网页",
+    // while disabling the extension still flips offline within ~2.5s.
+    bridgeDisconnectTimer = setTimeout(() => {
+      bridgeDisconnectTimer = null;
+      if (liveBridgeStreams.size === 0) {
+        webBridgeState.last_seen_ms = 0;
+        webBridgeState.tab_url = "";
+        if (typeof onOffline === "function") onOffline(getWebBridgeStatus());
+      }
+    }, 2500);
+  }
+  return getWebBridgeStatus();
+}
+
+function getWebSessionsFilePath() {
+  return path.join(getResearchDir(), "_web_sessions.json");
+}
+
+function loadWebSessionsFromDisk() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(getWebSessionsFilePath(), "utf8"));
+    if (raw && Array.isArray(raw.conversations)) return raw;
+  } catch {}
+  return { conversations: [], active_url: "", updated_at: null };
+}
+
+let webSessionsState = loadWebSessionsFromDisk();
+
+export function recordWebSessions({ conversations = [], active_url = "" } = {}) {
+  const stripIconLigatures = (t) =>
+    String(t || "")
+      .replace(/\b(?:more_vert|more_horiz|push_pin|keep_off|keep|delete|edit|pin_drop|star|star_border)\b/gi, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  const clean = Array.isArray(conversations)
+    ? conversations
+        .filter((c) => c && c.id && stripIconLigatures(c.title))
+        .slice(0, 50)
+        .map((c) => ({
+          id: String(c.id).slice(0, 80),
+          title: stripIconLigatures(c.title).slice(0, 100),
+          url: String(c.url || `https://gemini.google.com/app/${c.id}`).slice(0, 240),
+          active: Boolean(c.active),
+        }))
+    : [];
+  webSessionsState = {
+    conversations: clean,
+    active_url: String(active_url || "").slice(0, 300),
+    updated_at: new Date().toISOString(),
+  };
+  try {
+    const dir = getResearchDir();
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(getWebSessionsFilePath(), JSON.stringify(webSessionsState, null, 2), { encoding: "utf8", mode: 0o600 });
+  } catch {}
+  return webSessionsState;
+}
+
+export function getWebSessions() {
+  return webSessionsState;
+}
 
 export function getResearchDir() {
   const envVal = process.env.MAC_MCP_RESEARCH_DIR?.trim();
@@ -59,27 +146,111 @@ function loadJobSync(jobId) {
   }
 }
 
+export function getDefaultResearchTarget() {
+  try {
+    const val = String(getSetting("research_default_target", "auto") || "auto").trim();
+    if (val === "gemini_web" || val === "gemini_app") return val;
+  } catch {}
+  return "auto";
+}
+
 export function getWebBridgeStatus() {
-  const online = Boolean(webBridgeState.last_seen_ms && Date.now() - webBridgeState.last_seen_ms < WEB_BRIDGE_TTL_MS);
+  const online =
+    liveBridgeStreams.size > 0 ||
+    Boolean(webBridgeState.last_seen_ms && Date.now() - webBridgeState.last_seen_ms < WEB_BRIDGE_TTL_MS);
+  const inPostSendCooldown = Boolean(webBridgeState.last_sent_at_ms && Date.now() - webBridgeState.last_sent_at_ms < 4500);
   return {
     online,
+    live_stream: liveBridgeStreams.size > 0,
     last_seen_at: webBridgeState.last_seen_ms ? new Date(webBridgeState.last_seen_ms).toISOString() : null,
-    tab_url: webBridgeState.tab_url || "",
+    tab_url: online ? (webBridgeState.tab_url || "") : "",
+    busy: online ? Boolean(webBridgeState.busy || inPostSendCooldown) : false,
     extension_version: webBridgeState.extension_version || "",
   };
 }
 
-export function recordWebBridgeHeartbeat({ tab_url = "", extension_version = "" } = {}) {
+export function markWebBridgeOffline() {
+  webBridgeState.last_seen_ms = 0;
+  webBridgeState.tab_url = "";
+  return getWebBridgeStatus();
+}
+
+export async function waitForWebBridgeClaim(jobId, timeoutMs = 7500) {
+  const deadline = Date.now() + Math.max(1500, Math.min(15000, Number(timeoutMs) || 7500));
+  let everClaimed = false;
+  while (Date.now() < deadline) {
+    const cur = loadJobSync(jobId);
+    if (!cur) return { claimed: false, job: null };
+    if (cur.status !== "queued_for_web") {
+      everClaimed = true;
+      // For direct chat mode, wait for the extension to confirm delivery (completed/failed/needs_attention)
+      // so an unconfirmed paste is NEVER falsely marked as sent in Queue.
+      if (cur.mode !== "chat" || cur.status !== "running") {
+        return { claimed: true, job: sanitizeJobForList(cur) };
+      }
+    }
+    await new Promise((r) => setTimeout(r, 220));
+  }
+  const stale = loadJobSync(jobId);
+  if (stale && stale.status === "queued_for_web") {
+    stale.status = "cancelled";
+    stale.error = liveBridgeStreams.size > 0
+      ? "浏览器扩展正忙于上一条任务，请稍后重试"
+      : "浏览器扩展未响应（已关闭或未打开 gemini.google.com）";
+    stale.updated_at = new Date().toISOString();
+    saveJobSync(stale);
+    if (liveBridgeStreams.size === 0) {
+      markWebBridgeOffline();
+    }
+    toolEvents.emit("research_job_updated", sanitizeJobForList(stale));
+    return { claimed: false, job: sanitizeJobForList(stale) };
+  }
+  return { claimed: everClaimed || Boolean(stale && stale.status !== "queued_for_web"), job: stale ? sanitizeJobForList(stale) : null };
+}
+
+export function recordWebBridgeHeartbeat({ tab_url = "", extension_version = "", busy = undefined } = {}) {
+  const prevTab = webBridgeState.tab_url || "";
+  const prevBusy = Boolean(webBridgeState.busy);
+  const nextTab = typeof tab_url === "string" ? tab_url.slice(0, 300) : prevTab;
+  const inCooldown = Boolean(webBridgeState.last_sent_at_ms && Date.now() - webBridgeState.last_sent_at_ms < 4500);
+  let nextBusy = prevBusy;
+  if (typeof busy === "boolean") {
+    if (!nextTab) nextBusy = false;
+    else if (busy) nextBusy = true;
+    else nextBusy = inCooldown; // ignore premature busy=false during 4.5s post-send upload/boot window
+  }
   webBridgeState = {
+    ...webBridgeState,
     last_seen_ms: Date.now(),
-    tab_url: String(tab_url || webBridgeState.tab_url || "").slice(0, 300),
+    tab_url: nextTab,
+    busy: nextBusy,
     extension_version: String(extension_version || webBridgeState.extension_version || "").slice(0, 40),
   };
+  if (prevTab !== nextTab || prevBusy !== nextBusy) {
+    toolEvents.emit("research_job_updated", { bridge_changed: true, tab_url: nextTab, busy: nextBusy });
+  }
   return getWebBridgeStatus();
 }
 
 export function resetWebBridgeStateForTest() {
   webBridgeState = { last_seen_ms: 0, tab_url: "", extension_version: "" };
+}
+
+/**
+ * Wait until a research job reaches a terminal state (completed/cancelled/needs_attention)
+ * or timeoutMs elapses. Used by start_gemini_research when wait=true for 1-call automation.
+ */
+export async function waitForResearchJob(jobId, timeoutMs = 120_000) {
+  const deadline = Date.now() + Math.max(5_000, Math.min(240_000, Number(timeoutMs) || 120_000));
+  while (Date.now() < deadline) {
+    const st = getResearchJobStatus(jobId);
+    if (!st.ok || !st.job) return st;
+    if (["completed", "cancelled", "needs_attention"].includes(st.job.status)) {
+      return st;
+    }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  return getResearchJobStatus(jobId);
 }
 
 function sendResearchNotification(title, body) {
@@ -109,17 +280,22 @@ function sanitizeJobForList(job) {
  * Host agents return immediately (0 tokens consumed while Gemini works).
  */
 export async function createResearchJob({
-  prompt,
+  prompt = "",
   title = "",
   files = [],
   images = [],
+  inline_attachments = [],
   target = "auto",
+  target_url = "",
+  mode = "research",
   workspace_dir = "",
   output_file = "",
   max_file_chars = 60_000,
 } = {}) {
   const cleanPrompt = String(prompt || "").trim();
-  if (!cleanPrompt) throw new Error("prompt is required.");
+  const hasInlineAtt = Array.isArray(inline_attachments) && inline_attachments.length > 0;
+  const hasFileImg = Array.isArray(images) && images.length > 0;
+  if (!cleanPrompt && !hasInlineAtt && !hasFileImg) throw new Error("prompt is required.");
 
   const cleanTarget = String(target || "auto").trim().toLowerCase();
   if (!["auto", "gemini_web", "gemini_app"].includes(cleanTarget)) {
@@ -198,12 +374,31 @@ export async function createResearchJob({
       base64: buf.toString("base64"),
     });
   }
+  for (const rawAtt of Array.isArray(inline_attachments) ? inline_attachments.slice(0, 4) : []) {
+    if (!rawAtt || !rawAtt.base64) continue;
+    const rawB64 = String(rawAtt.base64).replace(/^data:([^;]+);base64,/i, "");
+    if (!rawB64) continue;
+    const mimeMatch = String(rawAtt.base64).match(/^data:([^;]+);base64,/i);
+    const mime = String(rawAtt.mime || (mimeMatch ? mimeMatch[1] : "image/png"));
+    attachments.push({
+      name: String(rawAtt.name || "image.png").slice(0, 80),
+      path: "",
+      mime,
+      size: Math.floor((rawB64.length * 3) / 4),
+      base64: rawB64,
+    });
+  }
 
   const webStatus = getWebBridgeStatus();
+  const preferredDefault = getDefaultResearchTarget();
+  const effectiveChoice =
+    cleanTarget === "gemini_web" || cleanTarget === "gemini_app"
+      ? cleanTarget
+      : preferredDefault;
   const resolvedTarget =
-    cleanTarget === "gemini_web"
+    effectiveChoice === "gemini_web"
       ? "gemini_web"
-      : cleanTarget === "gemini_app"
+      : effectiveChoice === "gemini_app"
         ? "gemini_app"
         : webStatus.online
           ? "gemini_web"
@@ -235,7 +430,8 @@ export async function createResearchJob({
       `完成后请给出精炼的结构化 Markdown 结论；如当前已连接 mac-mcp-server，可将结果写入 \`${resolvedOutput}\`（首行保留注释 \`<!-- research_job_id: ${jobId} -->\`），宿主 Agent 会自动感知并回收结果。`,
     );
   }
-  const fullPrompt = promptParts.join("\n");
+  const isChatMode = String(mode || "research").toLowerCase() === "chat";
+  const fullPrompt = isChatMode ? cleanPrompt : promptParts.join("\n");
 
   const nowMs = Date.now();
   let outputBaselineMtimeMs = 0;
@@ -271,11 +467,13 @@ export async function createResearchJob({
   const job = {
     id: jobId,
     title: jobTitle,
+    mode: isChatMode ? "chat" : "research",
     source_client: sourceClient,
     prompt: cleanPrompt,
     full_prompt: fullPrompt,
     target_requested: cleanTarget,
     target: resolvedTarget,
+    target_url: String(target_url || "").trim().slice(0, 240),
     status: resolvedTarget === "gemini_web" ? "queued_for_web" : "queued_for_app",
     workspace_dir: effectiveWs,
     output_file: resolvedOutput,
@@ -316,6 +514,31 @@ export async function createResearchJob({
 /**
  * Inspect job status; automatically detects if Gemini.app wrote the target output_file (e.g. RESEARCH_NOTE.md).
  */
+function archiveCompletedResearchToQueue(job) {
+  if (!job || job.mode === "chat" || job.status !== "completed") return;
+  try {
+    if (job.queue_item_id) {
+      updateQueueItem(job.queue_item_id, {
+        status: "done",
+        result_summary: String(job.result_summary || "").slice(0, 500),
+        updated_by: job.source_client || "MCP",
+      });
+    } else {
+      const added = addQueueItem({
+        status: "done",
+        session_key: job.target === "gemini_web" ? "sess_gemini_web" : "sess_default",
+        session_title: job.target === "gemini_web" ? "Gemini 网页版 · 外部调研" : "Gemini.app · 外部调研",
+        content: `[外部调研] ${job.title || "反向调研"}`,
+        result_summary: String(job.result_summary || "").slice(0, 500),
+        updated_by: job.source_client || "MCP",
+      });
+      if (added?.id) job.queue_item_id = added.id;
+    }
+  } catch {
+    // non-fatal if db is unavailable in isolated unit tests
+  }
+}
+
 export function getResearchJobStatus(jobId) {
   const job = loadJobSync(jobId);
   if (!job) {
@@ -336,6 +559,7 @@ export function getResearchJobStatus(jobId) {
           job.result_source = "output_file_watch";
           job.completed_at = new Date().toISOString();
           job.updated_at = job.completed_at;
+          archiveCompletedResearchToQueue(job);
           saveJobSync(job);
           toolEvents.emit("research_job_updated", sanitizeJobForList(job));
         }
@@ -399,6 +623,7 @@ export async function completeResearchJob(
         // non-fatal
       }
     }
+    archiveCompletedResearchToQueue(job);
     sendResearchNotification("Gemini 反向调研已完成", `${job.title}（宿主 Agent 可直接回收结果）`);
   }
 
@@ -410,7 +635,7 @@ export async function completeResearchJob(
 export function listResearchJobs({ limit = 20 } = {}) {
   const dir = getResearchDir();
   if (!fs.existsSync(dir)) {
-    return { ok: true, jobs: [], web_bridge: getWebBridgeStatus() };
+    return { ok: true, jobs: [], web_bridge: getWebBridgeStatus(), default_target: getDefaultResearchTarget() };
   }
   const files = fs.readdirSync(dir).filter((f) => f.endsWith(".json"));
   const items = [];
@@ -427,6 +652,7 @@ export function listResearchJobs({ limit = 20 } = {}) {
     ok: true,
     jobs: items.slice(0, Math.max(1, Math.min(100, Number(limit) || 20))),
     web_bridge: getWebBridgeStatus(),
+    default_target: getDefaultResearchTarget(),
   };
 }
 
@@ -434,8 +660,8 @@ export function listResearchJobs({ limit = 20 } = {}) {
  * Called by the Chrome MV3 Gemini Web Bridge extension on its poll loop.
  * Claims the oldest queued_for_web job atomically and returns full_prompt + attachments.
  */
-export function pollNextWebBridgeJob({ tab_url = "", extension_version = "" } = {}) {
-  const bridge = recordWebBridgeHeartbeat({ tab_url, extension_version });
+export function pollNextWebBridgeJob({ tab_url = "", extension_version = "", busy = undefined } = {}) {
+  const bridge = recordWebBridgeHeartbeat({ tab_url, extension_version, busy });
   const dir = getResearchDir();
   if (!fs.existsSync(dir)) {
     return { ok: true, job: null, web_bridge: bridge };
@@ -461,6 +687,8 @@ export function pollNextWebBridgeJob({ tab_url = "", extension_version = "" } = 
   next.status = "running";
   next.updated_at = new Date().toISOString();
   saveJobSync(next);
+  webBridgeState.last_sent_at_ms = Date.now();
+  webBridgeState.busy = true;
   toolEvents.emit("research_job_updated", sanitizeJobForList(next));
 
   return {
@@ -468,6 +696,9 @@ export function pollNextWebBridgeJob({ tab_url = "", extension_version = "" } = 
     job: {
       id: next.id,
       title: next.title,
+      mode: next.mode || "research",
+      target_url: next.target_url || "",
+      prompt: next.prompt || "",
       full_prompt: next.full_prompt,
       attachments: Array.isArray(next.attachments) ? next.attachments : [],
     },

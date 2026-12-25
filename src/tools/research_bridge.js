@@ -3,6 +3,7 @@ import {
   createResearchJob,
   getResearchJobStatus,
   listResearchJobs,
+  waitForResearchJob,
 } from "../research_bridge.js";
 import { textResult, truncateText } from "../utils.js";
 
@@ -57,11 +58,44 @@ export function registerResearchBridgeTools(server) {
         .optional()
         .default(60_000)
         .describe("Max combined text characters bundled from files[] (default 60000)"),
+      wait: z
+        .boolean()
+        .optional()
+        .default(true)
+        .describe("Wait automatically for Gemini Web to finish and return the full Markdown answer directly (default true when Web extension is online; set false to return job_id immediately)"),
+      timeout_seconds: z
+        .number()
+        .int()
+        .min(10)
+        .max(240)
+        .optional()
+        .default(120)
+        .describe("Max seconds to wait when wait=true (default 120)"),
     },
     WRITE_ANNOTATIONS,
     async (args) => {
       try {
         const res = await createResearchJob(args);
+        const shouldWait = args.wait !== false && Boolean(res?.job?.id) && (res?.job?.target === "gemini_web" || res?.job?.target === "gemini_app");
+        if (shouldWait) {
+          const finalSt = await waitForResearchJob(res.job.id, (args.timeout_seconds || 120) * 1000);
+          if (finalSt?.job?.status === "completed" && finalSt.job.result_markdown) {
+            return textResult(
+              JSON.stringify(
+                {
+                  ok: true,
+                  job_id: res.job.id,
+                  status: "completed",
+                  target: res.job.target,
+                  result_markdown: truncateText(finalSt.job.result_markdown, 32_000),
+                },
+                null,
+                2,
+              ),
+            );
+          }
+          return textResult(JSON.stringify({ ...res, waited_status: finalSt?.job?.status, error: finalSt?.job?.error || "" }, null, 2));
+        }
         return textResult(JSON.stringify(res, null, 2));
       } catch (err) {
         return textResult(`Error starting Gemini research job: ${err.message}`, true);

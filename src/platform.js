@@ -463,7 +463,7 @@ export function notificationCommand(title, message, options = {}) {
     ].join("\n");
     return {
       file: resolveOsascript({ platform, existsSync: options.existsSync }),
-      args: ["-e", script, cleanMessage, cleanTitle, String(options.sound || "Glass")],
+      args: ["-e", script, cleanMessage, cleanTitle, String(options.sound || "Tink")],
     };
   }
   if (platform === "win32") {
@@ -504,7 +504,7 @@ export async function sendNotification(title, message, options = {}) {
       const res = await nativeNotificationHandler({
         title: String(title || "Gemini Cooperation"),
         body: String(message || ""),
-        sound: String(options.sound || "Glass"),
+        sound: String(options.sound || "Tink"),
       });
       if (res?.ok) return { ok: true, channel: "native-app", platform };
     } catch {

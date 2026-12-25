@@ -16,6 +16,12 @@ import {
   reuseTaskWorktree,
 } from "../worktree.js";
 import { getEffectiveWorkspaceDir } from "./workspace.js";
+import {
+  TASK_IMAGES_SCHEMA,
+  USER_VERBATIM_SCHEMA,
+  stageTaskImages,
+  composeTaskPrompt,
+} from "./task_attachments.js";
 
 const READ_ONLY_ANNOTATIONS = {
   readOnlyHint: true,
@@ -122,7 +128,7 @@ function detectQuotaExhausted(parsed, stderrText) {
   );
 }
 
-function fireDesktopNotification(title, message, sound = "Glass") {
+function fireDesktopNotification(title, message, sound = "Tink") {
   sendNotification(title, message, { sound }).catch(() => {
     // best-effort notification (macOS / Windows toast / Linux notify-send)
   });
@@ -218,6 +224,8 @@ function worktreeMetaFields(wt, warning) {
 export async function runStartAntigravityTask({
   workspace_dir,
   prompt,
+  user_verbatim = "",
+  images = [],
   user_confirmed = false,
   mode = "accept-edits",
   model,
@@ -290,11 +298,19 @@ export async function runStartAntigravityTask({
   const stdoutPath = path.join(taskDir, "stdout.log");
   const stderrPath = path.join(taskDir, "stderr.log");
 
+  const staged = await stageTaskImages(images, { taskDir, taskId });
+  const stagedPaths = staged.files.map((f) => f.path);
+  const composedPrompt = composeTaskPrompt({
+    prompt,
+    userVerbatim: user_verbatim,
+    fallbackImagePaths: stagedPaths,
+  });
+
   const effectivePrompt = wt
     ? `[Isolated git worktree] You are working in ${executionDir} on branch ${wt.branch}, ` +
       `cut from HEAD of the main workspace ${fullDir}. Make all edits in this worktree; ` +
-      `do not edit the main directory. Uncommitted changes in the main directory are not present here.\n\n${prompt}`
-    : prompt;
+      `do not edit the main directory. Uncommitted changes in the main directory are not present here.\n\n${composedPrompt}`
+    : composedPrompt;
 
   const args = ["-p", effectivePrompt, "--output-format", "json", "--print-timeout", `${timeout_seconds}s`];
   if (effectiveMode !== "default") args.push("--mode", effectiveMode);
@@ -362,7 +378,7 @@ export async function runStartAntigravityTask({
       if (current.notify) {
         const projName = path.basename(current.workspace_dir);
         if (current.status === "completed") {
-          fireDesktopNotification(`Antigravity 任务完成 (${projName})`, `任务 ${taskId} 已完成，可回到 Gemini 查看结果与 Git Diff。`, "Glass");
+          fireDesktopNotification(`Antigravity 任务完成 (${projName})`, `任务 ${taskId} 已完成，可回到 Gemini 查看结果与 Git Diff。`, "Tink");
         } else if (quotaHit) {
           fireDesktopNotification(`Antigravity 触发限流 (${projName})`, `任务 ${taskId} 触及额度限制，可由 Gemini 读 HANDOFF.md 无缝接管。`, "Basso");
         } else {
@@ -550,6 +566,8 @@ export function registerAntigravityTools(server) {
         .optional()
         .describe("Local project directory path (optional if active workspace is set via set_active_workspace)"),
       prompt: z.string().min(1).describe("Detailed task prompt for Antigravity to execute"),
+      user_verbatim: USER_VERBATIM_SCHEMA,
+      images: TASK_IMAGES_SCHEMA,
       user_confirmed: z
         .boolean()
         .optional()

@@ -7,6 +7,12 @@ import { homeDir, sendNotification } from "../platform.js";
 import { z } from "zod";
 import { textResult, truncateText } from "../utils.js";
 import { getEffectiveWorkspaceDir } from "./workspace.js";
+import {
+  TASK_IMAGES_SCHEMA,
+  USER_VERBATIM_SCHEMA,
+  stageTaskImages,
+  composeTaskPrompt,
+} from "./task_attachments.js";
 
 const DESKTOP_TASKS_ROOT = path.join(homeDir(), ".gemini", "mac-mcp-run", "desktop-tasks");
 const BRAIN_ROOT = path.join(homeDir(), ".gemini", "antigravity", "brain");
@@ -232,7 +238,7 @@ function detectQuotaExhaustedText(text) {
   );
 }
 
-function fireDesktopNotification(title, message, sound = "Glass") {
+function fireDesktopNotification(title, message, sound = "Tink") {
   sendNotification(title, message, { sound }).catch(() => {});
 }
 
@@ -391,8 +397,93 @@ async function probeDesktopConversationUi(session, conversationId) {
   })()`);
 }
 
+async function countComposerAttachments(session) {
+  const res = await session.evalJson(`(() => {
+    const box = document.querySelector('[data-testid="agent-input-box"]');
+    if (!box) return 0;
+    return box.querySelectorAll('[data-testid="input-attachment-open"], [data-testid="input-attachment-remove"]').length;
+  })()`).catch(() => 0);
+  return Number(res) || 0;
+}
+
+export async function attachImagesViaCdp(session, stagedFiles) {
+  if (!Array.isArray(stagedFiles) || stagedFiles.length === 0) {
+    return { ok: true, via: "none", attached_count: 0 };
+  }
+  const filePaths = stagedFiles.map((f) => f.path);
+  const beforeCount = await countComposerAttachments(session);
+
+  // Strategy 1 (Primary): Native CDP DOM.setFileInputFiles on composer <input type="file">
+  try {
+    await session.send("DOM.enable");
+    const doc = await session.send("DOM.getDocument", { depth: 1 });
+    let q = await session.send("DOM.querySelector", {
+      nodeId: doc.root.nodeId,
+      selector: '[data-testid="agent-input-box"] input[type="file"]',
+    });
+    if (!q?.nodeId) {
+      q = await session.send("DOM.querySelector", {
+        nodeId: doc.root.nodeId,
+        selector: 'input[type="file"]',
+      });
+    }
+    if (q?.nodeId) {
+      await session.send("DOM.setFileInputFiles", { nodeId: q.nodeId, files: filePaths });
+      for (let i = 0; i < 12; i += 1) {
+        await sleep(200);
+        const nowCount = await countComposerAttachments(session);
+        if (nowCount > beforeCount) {
+          return { ok: true, via: "cdp_file_input", attached_count: filePaths.length };
+        }
+      }
+    }
+  } catch {
+    // Fall through to synthetic paste
+  }
+
+  // Strategy 2 (Secondary): Synthetic ClipboardEvent('paste') carrying File objects
+  try {
+    const payloads = [];
+    for (const f of stagedFiles) {
+      const buf = await fsp.readFile(f.path);
+      payloads.push({
+        name: f.filename,
+        mime: f.mime_type || "image/png",
+        b64: buf.toString("base64"),
+      });
+    }
+    await session.evalJson(`(async () => {
+      const box = document.querySelector('[data-testid="agent-input-box"]');
+      const ed = box && box.querySelector('[data-lexical-editor="true"], [contenteditable="true"], textarea');
+      if (!ed) return false;
+      ed.focus();
+      const dt = new DataTransfer();
+      for (const item of ${JSON.stringify(payloads)}) {
+        const bin = atob(item.b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        dt.items.add(new File([bytes], item.name, { type: item.mime }));
+      }
+      const ev = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt });
+      ed.dispatchEvent(ev);
+      return true;
+    })()`);
+    for (let i = 0; i < 10; i += 1) {
+      await sleep(200);
+      const nowCount = await countComposerAttachments(session);
+      if (nowCount > beforeCount) {
+        return { ok: true, via: "cdp_paste", attached_count: filePaths.length };
+      }
+    }
+  } catch {
+    // Fall through to prompt path fallback
+  }
+
+  return { ok: false, via: "prompt_path_fallback", attached_count: 0 };
+}
+
 export async function runStartDesktopTask(
-  { prompt, workspace_dir, conversation_id, new_conversation = true, notify = true },
+  { prompt, user_verbatim = "", images = [], workspace_dir, conversation_id, new_conversation = true, notify = true },
   deps = {},
 ) {
   const tasksRoot = deps.tasksRoot || DESKTOP_TASKS_ROOT;
@@ -475,6 +566,21 @@ export async function runStartDesktopTask(
       : null;
     const baselineStepCount = preTranscript?.total_steps || 0;
 
+    const now = new Date();
+    const stamp = now.toISOString().replace(/[-:T.Z]/g, "").slice(0, 14);
+    const taskId = `desk_${stamp}_${crypto.randomBytes(3).toString("hex")}`;
+    const taskDir = path.join(tasksRoot, taskId);
+    await fsp.mkdir(taskDir, { recursive: true });
+
+    // 2b. Stage original images (local paths or base64) and attach via CDP
+    const staged = await stageTaskImages(images, { taskDir, taskId });
+    const attachRes = staged.files.length > 0
+      ? await (deps.attachImages || attachImagesViaCdp)(session, staged.files)
+      : { ok: true, via: "none", attached_count: 0 };
+    const fallbackImagePaths = staged.files.length > 0 && !attachRes.ok
+      ? staged.files.map((f) => f.path)
+      : [];
+
     // 3. Focus editor, clear existing draft if any, and insert text via CDP Input.insertText (Lexical-safe)
     const focused = await session.evalJson(`(() => {
       const box = document.querySelector('[data-testid="agent-input-box"]');
@@ -496,10 +602,15 @@ export async function runStartDesktopTask(
       throw new Error("Failed to focus Antigravity Desktop composer input.");
     }
 
+    const composedPrompt = composeTaskPrompt({
+      prompt,
+      userVerbatim: user_verbatim,
+      fallbackImagePaths,
+    });
     const fullPrompt =
       effectiveWorkspace && !conversation_id && !String(target.title || "").toLowerCase().includes(path.basename(effectiveWorkspace).toLowerCase())
-        ? `[Workspace: ${effectiveWorkspace}]\n\n${prompt}`
-        : prompt;
+        ? `[Workspace: ${effectiveWorkspace}]\n\n${composedPrompt}`
+        : composedPrompt;
 
     await session.send("Input.insertText", { text: fullPrompt });
     await sleep(150);
@@ -543,12 +654,6 @@ export async function runStartDesktopTask(
       }
     }
 
-    const now = new Date();
-    const stamp = now.toISOString().replace(/[-:T.Z]/g, "").slice(0, 14);
-    const taskId = `desk_${stamp}_${crypto.randomBytes(3).toString("hex")}`;
-    const taskDir = path.join(tasksRoot, taskId);
-    await fsp.mkdir(taskDir, { recursive: true });
-
     const meta = {
       task_id: taskId,
       kind: "desktop",
@@ -558,6 +663,10 @@ export async function runStartDesktopTask(
       target_id: target.id || null,
       target_title: target.title || null,
       submitted_via: submitted.via,
+      images_count: staged.files.length,
+      images_attached_via: attachRes.via,
+      images: staged.files.map((f) => f.path),
+      has_user_verbatim: Boolean(String(user_verbatim || "").trim()),
       baseline_step_count: baselineStepCount,
       baseline_response_count: baseline.response_count || 0,
       notify: Boolean(notify),
@@ -576,6 +685,9 @@ export async function runStartDesktopTask(
       workspace_dir: effectiveWorkspace,
       target_title: target.title || null,
       submitted_via: submitted.via,
+      images_count: staged.files.length,
+      images_attached_via: attachRes.via,
+      has_user_verbatim: Boolean(String(user_verbatim || "").trim()),
       started_at: meta.started_at,
       next_step: `Call get_desktop_task_status(task_id="${taskId}") to poll progress and read the final response.`,
     };
@@ -663,7 +775,7 @@ export async function runGetDesktopTaskStatus({ task_id = "latest", conversation
         fireDesktopNotification(
           `Antigravity Desktop ${status === "completed" ? "任务完成" : "任务结束"} (${proj})`,
           `任务 ${meta.task_id} 状态：${status}`,
-          status === "completed" ? "Glass" : "Basso",
+          status === "completed" ? "Tink" : "Pop",
         );
       }
     }
@@ -725,9 +837,11 @@ function desktopCdpDisabledResult() {
 export function registerDesktopTools(server) {
   server.tool(
     "start_desktop_task",
-    "CONFIRMATION REQUIRED — PRIMARY / PREFERRED tool for delegating Antigravity coding tasks: submits a coding prompt directly into the running Antigravity Desktop GUI via local CDP (DevToolsActivePort). Enabled by default (can be disabled with MAC_MCP_ENABLE_DESKTOP_CDP=0). You MUST ALWAYS ask the user for explicit approval (stating the workspace, target=Antigravity Desktop, and task summary) BEFORE calling this tool, and only pass user_confirmed=true after the user agrees. Fall back to start_antigravity_task (CLI, also requiring user approval) when Desktop is unavailable.",
+    "CONFIRMATION REQUIRED — PRIMARY / PREFERRED tool for delegating Antigravity coding tasks: submits a coding prompt (plus optional original images via native CDP file-input upload and optional verbatim user_verbatim quote) directly into the running Antigravity Desktop GUI via local CDP (DevToolsActivePort). Enabled by default (can be disabled with MAC_MCP_ENABLE_DESKTOP_CDP=0). You MUST ALWAYS ask the user for explicit approval (stating the workspace, target=Antigravity Desktop, and task summary) BEFORE calling this tool, and only pass user_confirmed=true after the user agrees. When the user provided original screenshots or exact instructions, pass them faithfully via `images` and `user_verbatim` rather than paraphrasing them away. Fall back to start_antigravity_task (CLI, also requiring user approval) when Desktop is unavailable.",
     {
       prompt: z.string().min(1).describe("Task prompt to submit into Antigravity Desktop"),
+      user_verbatim: USER_VERBATIM_SCHEMA,
+      images: TASK_IMAGES_SCHEMA,
       user_confirmed: z
         .boolean()
         .optional()
