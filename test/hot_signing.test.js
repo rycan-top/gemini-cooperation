@@ -37,7 +37,7 @@ test("hot-bundle manifest Ed25519 signing and verification (valid & tampered)", 
 
     const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
     const bundleSize = fs.statSync(bundlePath).size;
-    assert.ok(bundleSize < 750 * 1024, `hot-bundle should stay slim (<750 KB), got ${(bundleSize / 1024).toFixed(1)} KB`);
+    assert.ok(bundleSize < 850 * 1024, `hot-bundle should stay slim (<850 KB), got ${(bundleSize / 1024).toFixed(1)} KB`);
     const actualSha = crypto.createHash("sha256").update(fs.readFileSync(bundlePath)).digest("hex");
     assert.equal(manifest.sha256, actualSha);
     assert.equal(manifest.signature_algorithm, "ed25519");

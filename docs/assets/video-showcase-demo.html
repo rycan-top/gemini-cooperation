@@ -1,0 +1,1120 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-style="song" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gemini Cooperation · 账号掩码动态演示（by rycan-top）</title>
+  <style>
+    :root {
+      --bg-outer: #0e1014;
+      --paper: #FFFFFF;
+      --paper-card: #FFFFFF;
+      --paper-soft: #F5F6F8;
+      --ink: #111827;
+      --ink-sub: #4B5563;
+      --ink-muted: #6B7280;
+      --accent: #1E3A5F;      /* 宋韵浅色主色 */
+      --accent-soft: rgba(30, 58, 95, 0.08);
+      --gold: #2563EB;        /* 语义高对比蓝 */
+      --gold-line: rgba(15, 23, 42, 0.14);
+      --ok: #15803D;
+      --warn: #B45309;
+      --danger: #DC2626;
+      --border: rgba(15, 23, 42, 0.10);
+      --shadow: 0 24px 64px rgba(0, 0, 0, 0.42);
+      --badge-bg: rgba(30, 58, 95, 0.08);
+      --badge-fg: #1E3A5F;
+      --bar-grad: linear-gradient(90deg, #2563EB, #3B82F6);
+      --bar-track: rgba(15, 23, 42, 0.08);
+      --header-bg: rgba(255, 255, 255, 0.96);
+      --card-bg: #FFFFFF;
+      --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "SF Pro Text", "Microsoft YaHei", sans-serif;
+      --font-serif: "Songti SC", "STSong", "Noto Serif SC", Georgia, serif;
+      --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+    }
+
+    html[data-style="ink"][data-theme="light"] {
+      --accent: #111827;
+      --accent-soft: rgba(17, 24, 39, 0.06);
+      --gold: #C81E1E;        /* 水墨朱砂点缀 */
+      --badge-bg: rgba(17, 24, 39, 0.07);
+      --badge-fg: #111827;
+      --bar-grad: linear-gradient(90deg, #111827, #374151);
+    }
+
+    html[data-theme="dark"] {
+      --bg-outer: #090a0d;
+      --paper: #121316;
+      --paper-card: #1A1B1F;
+      --paper-soft: #22242A;
+      --ink: #F3F4F6;
+      --ink-sub: #A1A7B3;
+      --ink-muted: #7B8290;
+      --accent: #60A5FA;
+      --accent-soft: rgba(96, 165, 250, 0.12);
+      --gold: #A78BFA;
+      --gold-line: rgba(255, 255, 255, 0.14);
+      --ok: #4ADE80;
+      --warn: #FBBF24;
+      --danger: #F87171;
+      --border: rgba(255, 255, 255, 0.09);
+      --badge-bg: rgba(96, 165, 250, 0.14);
+      --badge-fg: #93C5FD;
+      --bar-grad: linear-gradient(90deg, #8AB8E4, #B6D7F5);
+      --bar-track: rgba(240, 237, 230, 0.11);
+      --header-bg: rgba(18, 19, 22, 0.92);
+      --card-bg: #1A1B1F;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: var(--font-sans);
+      background: radial-gradient(circle at 20% 15%, #1c1f26 0%, var(--bg-outer) 70%);
+      color: #e5e7eb;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 18px 20px 24px;
+      user-select: none;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Top control bar outside 16:9 stage */
+    .studio-bar {
+      width: min(1240px, 100%);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 12px;
+      font-size: 13px;
+      color: #cfc8bc;
+    }
+    .studio-left, .studio-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .mask-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(46, 125, 91, 0.18);
+      border: 1px solid rgba(72, 184, 134, 0.35);
+      color: #8ee3bc;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .mask-pill .dot {
+      width: 7px; height: 7px; border-radius: 50%;
+      background: #5ee3a5;
+      box-shadow: 0 0 8px #5ee3a5;
+    }
+    .ctrl-btn {
+      background: rgba(255, 255, 255, 0.08);
+      color: #f3efe8;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 8px;
+      padding: 5px 11px;
+      font-size: 12px;
+      cursor: pointer;
+      transition: all 0.18s ease;
+    }
+    .ctrl-btn:hover { background: rgba(255, 255, 255, 0.16); }
+    .ctrl-btn.primary {
+      background: var(--accent);
+      border-color: transparent;
+      color: #fff;
+    }
+
+    /* 16:9 Broadcast Stage */
+    .stage-wrap {
+      width: min(1240px, 100%);
+      aspect-ratio: 16 / 9;
+      position: relative;
+      border-radius: 18px;
+      overflow: hidden;
+      background: var(--paper);
+      color: var(--ink);
+      box-shadow: var(--shadow), 0 0 0 1px rgba(255, 255, 255, 0.08);
+      transition: background 0.45s ease, color 0.45s ease;
+    }
+
+    /* Clean Solid Background (No Parchment/Yellow Tint) */
+    .paper-bg {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background: var(--paper);
+    }
+    .corner-frame {
+      position: absolute;
+      inset: 12px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      pointer-events: none;
+    }
+
+    /* Fake macOS Menu Bar inside Stage */
+    .mac-menubar {
+      position: relative;
+      z-index: 5;
+      height: 30px;
+      padding: 0 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--header-bg);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--ink-sub);
+    }
+    .mac-menubar .left { display: flex; align-items: center; gap: 14px; font-weight: 600; color: var(--ink); }
+    .mac-menubar .right { display: flex; align-items: center; gap: 12px; font-family: var(--font-mono); font-size: 11px; }
+    .tray-badge {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 2px 8px; border-radius: 6px;
+      background: var(--accent-soft); color: var(--accent); font-weight: 700;
+    }
+
+    /* Scene Container */
+    .scenes {
+      position: relative;
+      z-index: 4;
+      height: calc(100% - 30px);
+      padding: 20px 30px 72px;
+      display: flex;
+      flex-direction: column;
+    }
+    .scene {
+      display: none;
+      flex: 1;
+      animation: sceneIn 0.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+    .scene.active { display: flex; flex-direction: column; justify-content: center; }
+    @keyframes sceneIn {
+      from { opacity: 0; transform: translateY(12px); }
+      to   { opacity: 1; transform: translateY(0); }
+    }
+
+    /* App Window Chrome (Simulated Gemini Cooperation.app) */
+    .app-window {
+      background: var(--paper-card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      box-shadow: 0 16px 40px rgba(43, 38, 32, 0.10);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+    }
+    .app-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 16px;
+      border-bottom: 1px solid var(--border);
+      background: var(--header-bg);
+    }
+    .app-tabs { display: flex; align-items: center; gap: 6px; }
+    .app-tab {
+      padding: 5px 11px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      color: var(--ink-sub);
+      font-weight: 500;
+      transition: all 0.2s;
+    }
+    .app-tab.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 700;
+    }
+    .app-tab .count {
+      margin-left: 4px;
+      padding: 1px 5px;
+      border-radius: 99px;
+      background: var(--gold);
+      color: #fff;
+      font-size: 10px;
+    }
+    .app-right-tools { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+    .style-chip {
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--gold-line);
+      background: var(--paper-soft);
+      color: var(--ink);
+      font-size: 11.5px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .style-chip .swatch { width: 8px; height: 8px; border-radius: 50%; background: var(--gold); }
+    .app-body { padding: 16px 18px; flex: 1; overflow: hidden; display: flex; flex-direction: column; gap: 12px; }
+
+    /* Typography & Layout Utilities */
+    .eyebrow {
+      font-size: 12px;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--gold);
+      font-weight: 700;
+      margin-bottom: 8px;
+    }
+    .hero-title {
+      font-family: var(--font-serif);
+      font-size: 46px;
+      line-height: 1.18;
+      letter-spacing: 0.02em;
+      color: var(--ink);
+      margin-bottom: 14px;
+    }
+    .hero-sub {
+      font-size: 17px;
+      line-height: 1.65;
+      color: var(--ink-sub);
+      max-width: 720px;
+      margin-bottom: 22px;
+    }
+    .pill-row { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 22px; }
+    .pill {
+      padding: 6px 13px;
+      border-radius: 999px;
+      background: var(--paper-card);
+      border: 1px solid var(--border);
+      font-size: 13px;
+      color: var(--ink);
+      font-weight: 500;
+    }
+    .pill strong { color: var(--accent); }
+    .github-card {
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 16px;
+      border-radius: 12px;
+      background: var(--paper-card);
+      border: 1px solid var(--gold-line);
+      font-family: var(--font-mono);
+      font-size: 13.5px;
+      color: var(--ink);
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.05);
+    }
+    .github-card .gh-tag {
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: var(--accent);
+      color: #fff;
+      font-family: var(--font-sans);
+      font-size: 11.5px;
+      font-weight: 700;
+    }
+
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+
+    .card {
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 13px 15px;
+    }
+    .card-title {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--ink);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 8px;
+    }
+    .tag {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      background: var(--badge-bg);
+      color: var(--badge-fg);
+    }
+    .tag.ok { background: rgba(46, 125, 91, 0.13); color: var(--ok); }
+    .tag.warn { background: rgba(184, 115, 42, 0.14); color: var(--warn); }
+    .tag.masked { background: var(--accent-soft); color: var(--accent); font-family: var(--font-mono); }
+
+    .mono { font-family: var(--font-mono); }
+    .masked-text {
+      font-family: var(--font-mono);
+      background: var(--paper-soft);
+      color: var(--ink);
+      border: 1px solid var(--border);
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-size: 12px;
+    }
+
+    /* Progress Bars for Quota */
+    .bar-track {
+      height: 8px;
+      border-radius: 999px;
+      background: var(--bar-track);
+      overflow: hidden;
+      margin: 6px 0;
+    }
+    .bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: var(--bar-grad);
+      width: 0;
+      transition: width 1.1s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .scene.active .bar-fill[data-w] { width: var(--target-w); }
+
+    /* Terminal Box */
+    .term-box {
+      background: #1d1e21;
+      color: #e6e2d8;
+      border-radius: 10px;
+      padding: 13px 15px;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      line-height: 1.65;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .term-box .prompt { color: #7cd6a8; }
+    .term-box .cmd { color: #f6e7c1; }
+    .term-box .dim { color: #8c929c; }
+
+    /* Queue & Flow items */
+    .queue-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 9px 12px;
+      border-radius: 9px;
+      background: var(--paper-soft);
+      border: 1px solid var(--border);
+      font-size: 12.5px;
+      margin-bottom: 7px;
+    }
+    .queue-item.running {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+    .handoff-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 9px 14px;
+      border-radius: 10px;
+      background: rgba(184, 115, 42, 0.12);
+      border: 1px solid rgba(184, 115, 42, 0.32);
+      font-size: 12.5px;
+    }
+    .mini-btn {
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--paper-card);
+      color: var(--ink);
+    }
+    .mini-btn.primary { background: var(--accent); color: #fff; border-color: transparent; }
+
+    /* MCP Architecture & PIN */
+    .arch-flow {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 14px;
+      border-radius: 11px;
+      background: var(--paper-soft);
+      border: 1px dashed var(--gold-line);
+      font-size: 12px;
+    }
+    .arch-node {
+      flex: 1;
+      text-align: center;
+      padding: 10px 8px;
+      border-radius: 9px;
+      background: var(--paper-card);
+      border: 1px solid var(--border);
+    }
+    .arch-arrow { font-size: 16px; color: var(--gold); font-weight: 700; }
+    .pin-digits {
+      display: inline-flex;
+      gap: 6px;
+      margin-top: 6px;
+    }
+    .pin-digits span {
+      width: 28px; height: 34px;
+      display: inline-flex; align-items: center; justify-content: center;
+      border-radius: 7px;
+      background: var(--paper-soft);
+      border: 1px solid var(--gold-line);
+      font-family: var(--font-mono);
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--accent);
+    }
+
+    /* Subtitle Overlay inside Stage */
+    .subtitle-bar {
+      position: absolute;
+      left: 34px;
+      right: 34px;
+      bottom: 18px;
+      z-index: 9;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 10px 18px;
+      border-radius: 12px;
+      background: rgba(24, 22, 19, 0.86);
+      backdrop-filter: blur(10px);
+      color: #faf6ee;
+      font-size: 14.5px;
+      line-height: 1.45;
+      transition: opacity 0.25s ease;
+    }
+    .subtitle-bar.hidden { opacity: 0; pointer-events: none; }
+    .subtitle-chapter {
+      flex-shrink: 0;
+      padding: 3px 9px;
+      border-radius: 6px;
+      background: rgba(166, 124, 55, 0.28);
+      color: #f4d699;
+      font-size: 11.5px;
+      font-weight: 700;
+    }
+    .subtitle-text { flex: 1; }
+    .subtitle-gh {
+      flex-shrink: 0;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: #b7c2be;
+    }
+
+    /* Chapter Timeline Bar below Stage */
+    .timeline {
+      width: min(1240px, 100%);
+      margin-top: 12px;
+      display: grid;
+      grid-template-columns: repeat(7, 1fr);
+      gap: 8px;
+    }
+    .chapter-pill {
+      padding: 8px 10px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      color: #b9b2a7;
+      font-size: 12px;
+      cursor: pointer;
+      text-align: left;
+      transition: all 0.2s ease;
+      position: relative;
+      overflow: hidden;
+    }
+    .chapter-pill:hover { background: rgba(255, 255, 255, 0.11); color: #fff; }
+    .chapter-pill.active {
+      background: rgba(44, 110, 117, 0.28);
+      border-color: rgba(124, 200, 206, 0.5);
+      color: #fff;
+    }
+    .chapter-pill small { display: block; font-size: 10.5px; opacity: 0.72; margin-top: 2px; font-family: var(--font-mono); }
+    .chapter-progress {
+      position: absolute;
+      left: 0; bottom: 0; height: 2.5px;
+      background: #8ee3bc;
+      width: 0%;
+    }
+
+    /* Pulse indicator */
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.92); }
+    }
+    .live-dot {
+      display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+      background: var(--ok); margin-right: 5px;
+      animation: pulse 1.8s infinite;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Studio Controls (Not part of 16:9 crop if recording inside .stage-wrap) -->
+  <div class="studio-bar">
+    <div class="studio-left">
+      <span class="mask-pill"><span class="dot"></span>账号掩码已开启 · 全程零真实凭据</span>
+      <span>GitHub: <strong>rycan-top/gemini-cooperation</strong> · v1.5.17</span>
+    </div>
+    <div class="studio-right">
+      <button id="btnPlay" class="ctrl-btn primary">⏸ 暂停自动演示</button>
+      <button id="btnPrev" class="ctrl-btn">← 上一幕</button>
+      <button id="btnNext" class="ctrl-btn">下一幕 →</button>
+      <button id="btnColorMode" class="ctrl-btn">☀️ 浅色 / 深色</button>
+      <button id="btnTheme" class="ctrl-btn">🎨 风格：宋韵 / 水墨</button>
+      <button id="btnVoiceStyle" class="ctrl-btn">🎙 口播：B站轻松吐槽风</button>
+      <button id="btnSub" class="ctrl-btn">💬 字幕：开</button>
+    </div>
+  </div>
+
+  <!-- 16:9 Main Recording Stage -->
+  <div class="stage-wrap" id="stage">
+    <div class="paper-bg"></div>
+    <div class="corner-frame"></div>
+
+    <!-- Simulated macOS Menu Bar -->
+    <div class="mac-menubar">
+      <div class="left">
+        <span></span>
+        <span>Gemini Cooperation</span>
+        <span style="font-weight:400; color:var(--ink-muted);">本地工作台 · 127.0.0.1:3848</span>
+      </div>
+      <div class="right">
+        <span class="tray-badge">⌘⇧G 浮窗</span>
+        <span>账号: ry***@gmail.com</span>
+        <span>v1.5.17</span>
+        <span id="clockText">22:58</span>
+      </div>
+    </div>
+
+    <div class="scenes">
+
+      <!-- SCENE 1: HERO INTRO -->
+      <section class="scene active" data-title="01 开场亮相" data-time="0:00–0:25"
+        data-sub-bili="兄弟们，平时用 Gemini 和 Antigravity 写代码，是不是天天被窗口切来切去、额度盲猜折磨？我实在忍不了，自己撸了个开源小工具 —— Gemini Cooperation。"
+        data-sub-yt="如果你每天都在用 Gemini 和 Antigravity 写代码，多半遇到过额度不可见和长会话上下文膨胀的问题。今天分享我开源的本地工作台 Gemini Cooperation。">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:28px; padding: 8px 10px;">
+          <div style="flex:1.25;">
+            <div class="eyebrow">Open-Source macOS Native &amp; Cross-Platform Workbench</div>
+            <h1 class="hero-title">Gemini Cooperation<br/>你的本地 AI 协作工作台</h1>
+            <p class="hero-sub">
+              双击即用的 macOS 原生浮窗（也兼容 Windows / Linux 浏览器纯协作模式）。把<strong>多平台额度监控、图文排队、40+ 源 AI 热点、省 Token 长会话交接、可选 Mac MCP 扩展</strong>统统收进一个东方美学小窗口里。
+            </p>
+            <div class="pill-row">
+              <span class="pill">🎨 <strong>宋韵工笔 / 水墨风</strong> 一键切换</span>
+              <span class="pill">🔒 <strong>100% 本地 SQLite</strong> 不上传隐私</span>
+              <span class="pill">⚡ <strong>400KB 免换包热更新</strong></span>
+              <span class="pill">⌨️ <strong>⌘⇧G / R / E / S</strong> 全局快捷键</span>
+            </div>
+            <div class="github-card">
+              <span class="gh-tag">GitHub 开源</span>
+              <span>rycan-top</span>
+              <span style="color:var(--ink-muted);">·</span>
+              <span style="color:var(--accent); font-weight:700;">https://github.com/rycan-top/gemini-cooperation</span>
+            </div>
+          </div>
+
+          <!-- Right Floating Mini Preview Card -->
+          <div style="flex:0.85;">
+            <div class="card" style="padding:18px; box-shadow:0 16px 36px rgba(0,0,0,0.08);">
+              <div class="card-title">
+                <span>今日工作台一览</span>
+                <span class="tag masked">MASKED DEMO</span>
+              </div>
+              <div style="font-size:12.5px; color:var(--ink-sub); margin-bottom:12px;">
+                当前账号：<span class="masked-text">ry***@gmail.com</span> · 套餐 <span class="tag">Google AI Pro</span>
+              </div>
+              <div style="margin-bottom:10px;">
+                <div style="display:flex; justify-content:space-between; font-size:12px;">
+                  <span>Antigravity 5h 滚动池</span><strong style="color:var(--ok);">剩余 84%</strong>
+                </div>
+                <div class="bar-track"><div class="bar-fill" data-w style="--target-w:84%;"></div></div>
+              </div>
+              <div style="margin-bottom:10px;">
+                <div style="display:flex; justify-content:space-between; font-size:12px;">
+                  <span>Gemini App 双周期池</span><strong style="color:var(--accent);">剩余 76%</strong>
+                </div>
+                <div class="bar-track"><div class="bar-fill" data-w style="--target-w:76%;"></div></div>
+              </div>
+              <div style="display:flex; justify-content:space-between; padding-top:10px; border-top:1px solid var(--border); font-size:12px; color:var(--ink-sub);">
+                <span>队列任务：<strong>3 条就绪</strong></span>
+                <span>本地 MCP：<strong>按需开启</strong></span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCENE 2: PREREQUISITES & INSTALL -->
+      <section class="scene" data-title="02 前置条件与安装" data-time="0:25–1:00"
+        data-sub-bili="先别急着劝退，装起来真不折腾：M 芯片 Mac 下 40MB 独立版双击就跑，懒得找包直接终端粘一行 curl，连 Windows 都能跑，第一次开还有 4 步保姆向导。"
+        data-sub-yt="先看前置条件：Apple Silicon macOS 13+ 提供 40MB 零依赖独立版和 12MB 轻量版；Windows 与 Linux 只需 Node 22.5+ 即可跑浏览器纯协作模式，首次启动内置 4 步权限向导。">
+        <div class="app-window">
+          <div class="app-header">
+            <div class="app-tabs">
+              <span class="app-tab active">前置条件与快速安装</span>
+              <span class="app-tab">4 步首次启动引导</span>
+            </div>
+            <div class="app-right-tools">
+              <span class="tag ok">MIT 开源免费</span>
+              <span class="style-chip"><span class="swatch"></span>零门槛上手</span>
+            </div>
+          </div>
+          <div class="app-body">
+            <div class="grid-3">
+              <div class="card">
+                <div class="card-title">macOS 13+（推荐）<span class="tag ok">已验证</span></div>
+                <div style="font-size:12.5px; color:var(--ink-sub); line-height:1.6;">
+                  • <strong>独立版 40 MB</strong>：内置 Node 22，完全零依赖，双击即用<br/>
+                  • <strong>轻量版 12 MB</strong>：本机已有 Node.js ≥ 22.5 即可<br/>
+                  • Intel Mac 支持本地 Universal 构建
+                </div>
+              </div>
+              <div class="card">
+                <div class="card-title">Windows / Linux<span class="tag">纯协作模式</span></div>
+                <div style="font-size:12.5px; color:var(--ink-sub); line-height:1.6;">
+                  • 仅需本机 <strong>Node.js ≥ 22.5</strong>（内置 SQLite 零编译）<br/>
+                  • Windows 双击 <span class="mono">start-windows.bat</span> 自动打开浏览器面板<br/>
+                  • 额度、提示词、热点、会话归档全部可用
+                </div>
+              </div>
+              <div class="card">
+                <div class="card-title">可选权限说明<span class="tag warn">按需授权</span></div>
+                <div style="font-size:12.5px; color:var(--ink-sub); line-height:1.6;">
+                  • <strong>辅助功能</strong>：仅用于自动队列发送与原生额度读取<br/>
+                  • <strong>系统通知</strong>：额度低阈值告警 &amp; 长会话提醒<br/>
+                  • <strong>Chrome 扩展</strong>：推荐用于无感同步 Gemini 网页额度
+                </div>
+              </div>
+            </div>
+
+            <div class="term-box">
+              <div><span class="dim"># macOS 一行命令自动识别环境并安装（装完自动打开，免手动点系统安全拦截）</span></div>
+              <div><span class="prompt">~/projects/demo-app $</span> <span class="cmd">curl -fsSL https://raw.githubusercontent.com/rycan-top/gemini-cooperation/main/scripts/install-app.sh | bash</span></div>
+              <div style="margin-top:6px;"><span class="dim">✓ 检测到 Apple Silicon · 自动下载独立版 Gemini-Cooperation-arm64-standalone.dmg (40 MB)</span></div>
+              <div><span class="dim">✓ 已安装至 /Applications/Gemini Cooperation.app · 首次启动 4 步引导向导就绪</span></div>
+            </div>
+
+            <div class="grid-4">
+              <div class="card" style="padding:10px 12px;"><strong style="font-size:12px;">① 概览</strong><div style="font-size:11.5px;color:var(--ink-sub);margin-top:3px;">选纯净协作或完整模式</div></div>
+              <div class="card" style="padding:10px 12px;"><strong style="font-size:12px;">② 辅助功能</strong><div style="font-size:11.5px;color:var(--ink-sub);margin-top:3px;">一键直达系统设置授权</div></div>
+              <div class="card" style="padding:10px 12px;"><strong style="font-size:12px;">③ 额度通道</strong><div style="font-size:11.5px;color:var(--ink-sub);margin-top:3px;">复制 Chrome 扩展目录</div></div>
+              <div class="card" style="padding:10px 12px;"><strong style="font-size:12px;">④ 通知与合规</strong><div style="font-size:11.5px;color:var(--ink-sub);margin-top:3px;">开启桌面告警提醒</div></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCENE 3: QUOTA MONITORING & ALERTS -->
+      <section class="scene" data-title="03 多平台额度监控" data-time="1:00–1:45"
+        data-sub-bili="打开第一屏先看最救命的额度页！Antigravity、Gemini、DeepSeek 余额一锅端，账号我都打掩码了；快见底前还能按模型弹窗喊你，再也不怕写一半突然被限流。"
+        data-sub-yt="主视图汇总 Antigravity 5h/7d 双周期池、Gemini App 与 DeepSeek 余额。Gemini 采集采用 Chrome 扩展与系统无障碍只读 A/B 自动回退，零代码注入，支持按模型与窗口设阈值告警。">
+        <div class="app-window">
+          <div class="app-header">
+            <div class="app-tabs">
+              <span class="app-tab active">额度</span>
+              <span class="app-tab">队列<span class="count">3</span></span>
+              <span class="app-tab">热点</span>
+              <span class="app-tab">变更</span>
+              <span class="app-tab">更多 ▸</span>
+            </div>
+            <div class="app-right-tools">
+              <span style="color:var(--ink-muted); font-size:11.5px;"><span class="live-dot"></span>自动刷新 · 5s</span>
+              <span class="style-chip"><span class="swatch"></span><span class="theme-label">宋韵</span></span>
+            </div>
+          </div>
+          <div class="app-body">
+            <div class="card" style="display:flex; align-items:center; justify-content:space-between; padding:10px 14px;">
+              <div style="display:flex; align-items:center; gap:10px; font-size:12.5px;">
+                <span class="tag">Google AI Pro</span>
+                <span>当前登录账号：<span class="masked-text">ry***@gmail.com</span></span>
+                <span class="tag ok">通道 A · Chrome 扩展在线</span>
+              </div>
+              <span style="font-size:11.5px; color:var(--ink-muted);">通道 A 离线时自动无感回退通道 B（只读无障碍，零注入）</span>
+            </div>
+
+            <div class="grid-2">
+              <div class="card">
+                <div class="card-title">Antigravity IDE / CLI 双周期池<span class="tag ok">实时遥测</span></div>
+                <div style="font-size:12px; margin-bottom:8px;">
+                  <div style="display:flex; justify-content:space-between;"><span>Gemini 3.1 Pro · 5h 滚动池</span><strong>剩余 84% · 2h15m 重置</strong></div>
+                  <div class="bar-track"><div class="bar-fill" data-w style="--target-w:84%;"></div></div>
+                </div>
+                <div style="font-size:12px;">
+                  <div style="display:flex; justify-content:space-between;"><span>Weekly 7d 总量池</span><strong>剩余 68% · 周一重置</strong></div>
+                  <div class="bar-track"><div class="bar-fill" data-w style="--target-w:68%;"></div></div>
+                </div>
+              </div>
+
+              <div class="card">
+                <div class="card-title">Gemini App 官方双周期用量<span class="tag">A → B 自动回退</span></div>
+                <div style="font-size:12px; margin-bottom:8px;">
+                  <div style="display:flex; justify-content:space-between;"><span>当前周期剩余额度</span><strong>剩余 76%</strong></div>
+                  <div class="bar-track"><div class="bar-fill" data-w style="--target-w:76%;"></div></div>
+                </div>
+                <div class="grid-3" style="margin-top:8px; text-align:center;">
+                  <div style="background:var(--paper-soft); padding:6px; border-radius:8px;"><div style="font-weight:700;font-size:15px;">18</div><div style="font-size:11px;color:var(--ink-sub);">今日提问</div></div>
+                  <div style="background:var(--paper-soft); padding:6px; border-radius:8px;"><div style="font-weight:700;font-size:15px;">112</div><div style="font-size:11px;color:var(--ink-sub);">近 7 天</div></div>
+                  <div style="background:var(--paper-soft); padding:6px; border-radius:8px;"><div style="font-weight:700;font-size:15px;">436</div><div style="font-size:11px;color:var(--ink-sub);">近 30 天</div></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="grid-2">
+              <div class="card">
+                <div class="card-title">DeepSeek 官方 API 余额<span class="tag masked">KEY: sk-****9e4a</span></div>
+                <div style="display:flex; justify-content:space-between; align-items:baseline;">
+                  <div style="font-size:22px; font-weight:700; color:var(--accent);">¥ 42.80</div>
+                  <div style="font-size:12px; color:var(--ink-sub);">今日花费 $0.0312 · 缓存命中率 64%</div>
+                </div>
+              </div>
+              <div class="card" style="border-color:rgba(184,115,42,0.35); background:rgba(184,115,42,0.06);">
+                <div class="card-title">精细化用量告警<span class="tag warn">桌面原生通知</span></div>
+                <div style="font-size:12px; color:var(--ink-sub); line-height:1.55;">
+                  支持<strong>按模型多选</strong> + <strong>5h / Weekly 窗口</strong> + <strong>自定义剩余阈值（如 &lt;20%）</strong>，快见底时提前弹通知提醒切换，不再写到一半突然卡壳。
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCENE 4: QUEUE + TOKEN SAVER + NEWS + PROMPTS -->
+      <section class="scene" data-title="04 队列与省Token闭环" data-time="1:45–2:35"
+        data-sub-bili="干活区主打一个省心省 Token：截图自动给你压小、问题排队慢慢发；聊满 20 轮顶部就催你一键 /handoff 浓缩开新坑，旁边还白嫖 40 多个一手 AI 热点源。"
+        data-sub-yt="效率链路围绕控 Token 设计：截图自动缩放至 ≤1440px 并排队发送；会话满 20 轮或 70k MCP 字符触发 /handoff 无损交接；内置 40+ 源 AI 热点、变量提示词库与本地 FTS5 归档。">
+        <div class="app-window">
+          <div class="app-header">
+            <div class="app-tabs">
+              <span class="app-tab">额度</span>
+              <span class="app-tab active">队列<span class="count">3</span></span>
+              <span class="app-tab">热点</span>
+              <span class="app-tab">提示词</span>
+              <span class="app-tab">会话</span>
+            </div>
+            <div class="app-right-tools">
+              <span class="tag ok">图片自动压缩 ≤1440px</span>
+              <span class="tag">本地 FTS5 检索</span>
+            </div>
+          </div>
+          <div class="app-body">
+            <!-- Long Session Handoff Banner -->
+            <div class="handoff-banner">
+              <div>
+                <strong>💡 长会话省 Token 提醒：</strong>当前已对话 <strong>20 轮</strong> · MCP 累计 <strong>71.4k 字符</strong>，建议无损交接切新会话
+              </div>
+              <div style="display:flex; gap:6px;">
+                <span class="mini-btn primary">压缩交接并新开 (/handoff)</span>
+                <span class="mini-btn">直接新开</span>
+                <span class="mini-btn">再聊 5 轮</span>
+              </div>
+            </div>
+
+            <div class="grid-2" style="flex:1;">
+              <div class="card">
+                <div class="card-title">人工协作队列 · 图文排队发送<span class="tag ok">按节奏执行</span></div>
+                <div class="queue-item">
+                  <span>✅ 1. 梳理 <span class="mono">~/projects/demo-app</span> 鉴权逻辑</span>
+                  <span class="tag ok">已完成</span>
+                </div>
+                <div class="queue-item running">
+                  <span>⚡ 2. 附区域截图（已自动压至 JPEG 0.84）：排查样式错位</span>
+                  <span class="tag">发送中…</span>
+                </div>
+                <div class="queue-item">
+                  <span>⏳ 3. 套用模板 <span class="mono">{{周报总结}}</span> 生成本周变更</span>
+                  <span class="tag">排队中</span>
+                </div>
+                <div style="font-size:11.5px; color:var(--ink-sub); margin-top:6px;">
+                  快捷键：<span class="mono">⌘⇧R</span> 引用追问 · <span class="mono">⌘⇧E</span> 报错送修 · <span class="mono">⌘⇧S</span> 区域截图提问
+                </div>
+              </div>
+
+              <div class="card">
+                <div class="card-title">全球 AI 热点（40+ 一手信源）&amp; 提示词库<span class="tag">每日倒排</span></div>
+                <div style="font-size:12px; line-height:1.7; color:var(--ink-sub);">
+                  <div style="padding:5px 0; border-bottom:1px solid var(--border);">
+                    <strong style="color:var(--ink);">🔥 官方动态 / GitHub Releases / Hugging Face / HN</strong><br/>
+                    按天分组、未读追踪、软删除防复活，可选 Gemini Flash 一句话中文摘要
+                  </div>
+                  <div style="padding:5px 0; border-bottom:1px solid var(--border);">
+                    <strong style="color:var(--ink);">📚 提示词库 &amp; 会话归档</strong><br/>
+                    支持 <span class="mono">{{变量}}</span> 模板、文件夹树拖拽、Markdown / PNG / PDF 离线导出
+                  </div>
+                  <div style="padding-top:5px;">
+                    <strong style="color:var(--ink);">🔄 Git 跨设备快照</strong><br/>
+                    私有仓库 <span class="masked-text">github.com/ry***/sync-vault</span> 一键 Push / Pull
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCENE 5: MAC MCP SERVER EXTENSION & HOW TO CONNECT -->
+      <section class="scene" data-title="05 接入 Mac MCP 扩展" data-time="2:35–3:25"
+        data-sub-bili="进阶玩家可以去设置里把 Mac MCP 开关打开，平时藏着绝不烦你。远程只暴露 15 个核心工具直接省近八成 Token，改文件还得你在本机点 6 位 PIN 才放行，稳得很。"
+        data-sub-yt="可选 Mac MCP 扩展默认隐藏。远程采用双端口物理隔离（:3847 OAuth MCP 与 127.0.0.1:3848 本机面板分离）、15 工具冻结门面省 79.2% Token，并配两阶段 6 位 PIN 审批与 Secret Shield 脱敏。">
+        <div class="app-window">
+          <div class="app-header">
+            <div class="app-tabs">
+              <span class="app-tab">额度</span>
+              <span class="app-tab">队列</span>
+              <span class="app-tab active">MCP<span class="count">15</span></span>
+              <span class="app-tab">设置与同步</span>
+            </div>
+            <div class="app-right-tools">
+              <span class="tag ok">双端口物理隔离</span>
+              <span class="tag masked">Secret Shield 脱敏中</span>
+            </div>
+          </div>
+          <div class="app-body">
+            <!-- Architecture Flow -->
+            <div class="arch-flow">
+              <div class="arch-node">
+                <strong>Gemini 网页 / 客户端</strong>
+                <div style="color:var(--ink-sub); font-size:11px; margin-top:2px;">本地需用「任务 Task」模式</div>
+              </div>
+              <div class="arch-arrow">→</div>
+              <div class="arch-node">
+                <strong>公网 HTTPS 隧道</strong>
+                <div style="color:var(--ink-sub); font-size:11px; margin-top:2px;"><span class="mono">demo-***.ngrok-free.app</span><br/>Watchdog 502 自动自愈</div>
+              </div>
+              <div class="arch-arrow">→</div>
+              <div class="arch-node" style="border-color:var(--accent);">
+                <strong style="color:var(--accent);">MCP OAuth 端口 :3847</strong>
+                <div style="color:var(--ink-sub); font-size:11px; margin-top:2px;">15 工具冻结门面（省 79.2% Token）</div>
+              </div>
+              <div class="arch-arrow">⇄</div>
+              <div class="arch-node" style="border-color:var(--ok);">
+                <strong style="color:var(--ok);">本机面板 :3848</strong>
+                <div style="color:var(--ink-sub); font-size:11px; margin-top:2px;">仅绑 127.0.0.1 · 绝不暴露公网</div>
+              </div>
+            </div>
+
+            <div class="grid-2" style="flex:1;">
+              <div class="card">
+                <div class="card-title">3 步接入（默认隐藏，零打扰）<span class="tag">设置内一键开关</span></div>
+                <div style="font-size:12.5px; color:var(--ink-sub); line-height:1.7;">
+                  <strong>1. 打开开关：</strong>设置 → 启用 Mac MCP Server 扩展（内置 3 条可直接复制给 AI 的配置提示词）<br/>
+                  <strong>2. 选隧道方式：</strong>一键启停 ngrok / Cloudflare Tunnel / Tailscale Funnel<br/>
+                  <strong>3. 组合编排：</strong>用 <span class="mono">do_all_process</span> 一次串联 1–15 步读写与测试，还支持外部 stdio MCP 懒代理
+                </div>
+              </div>
+
+              <div class="card" style="border-color:var(--gold-line);">
+                <div class="card-title">两阶段本地 PIN 审批 + Secret Shield<span class="tag warn">安全兜底</span></div>
+                <div style="font-size:12px; color:var(--ink-sub); margin-bottom:6px;">
+                  AI 请求执行写入 / Shell 命令时，本机弹出 6 位 PIN 确认，输出层自动掩码 API Key 与私钥：
+                </div>
+                <div style="display:flex; align-items:center; justify-content:space-between; margin-top:8px;">
+                  <div class="pin-digits">
+                    <span>4</span><span>8</span><span>2</span><span>9</span><span>1</span><span>6</span>
+                  </div>
+                  <div style="display:flex; gap:6px;">
+                    <span class="mini-btn primary">✓ 本机放行</span>
+                    <span class="mini-btn">✕ 一键急停</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCENE 6: KEY HIGHLIGHTS -->
+      <section class="scene" data-title="06 核心特点总结" data-time="3:25–3:55"
+        data-sub-bili="总结四个让我离不开的点：数据全蹲你本机 SQLite、400KB 免换包热更新不掉辅助权限、宋韵水墨主题巨耐看，而且老老实实守规矩，个人用着特别踏实。"
+        data-sub-yt="四个工程取舍值得重点提：SHA256 校验的 400KB 免换包热更新保留系统权限、SQLite WAL 本地优先架构、离线 KaTeX/Mermaid 渲染与双东方主题，以及清晰的个人合规使用边界。">
+        <div style="padding: 4px 6px;">
+          <div class="eyebrow">Why Gemini Cooperation</div>
+          <h2 style="font-family:var(--font-serif); font-size:30px; margin-bottom:14px;">为什么它用起来特别顺手？四个核心特点</h2>
+          <div class="grid-2" style="gap:14px;">
+            <div class="card" style="padding:16px;">
+              <div class="card-title">1. 双层自动更新 · 400KB 免换包热更新<span class="tag ok">不掉辅助功能权限</span></div>
+              <p style="font-size:13px; color:var(--ink-sub); line-height:1.6;">
+                前端和服务端日常更新直接通过 SHA256 校验热切换到 <span class="mono">~/.gemini-cooperation/hot-server/</span>，不用重新拖 .app、不触发 Gatekeeper 拦截，异常自动回退。
+              </p>
+            </div>
+            <div class="card" style="padding:16px;">
+              <div class="card-title">2. 100% 本地优先 &amp; 安全隔离<span class="tag">零云端上传</span></div>
+              <p style="font-size:13px; color:var(--ink-sub); line-height:1.6;">
+                SQLite WAL 本地落盘、写接口校验 Loopback + Origin + 动态令牌、公网 MCP 与本机面板双端口物理隔离、输出层 Secret Shield 自动脱敏。
+              </p>
+            </div>
+            <div class="card" style="padding:16px;">
+              <div class="card-title">3. 宋韵工笔 / 水墨风东方美学<span class="tag">顶栏一键切换</span></div>
+              <p style="font-size:13px; color:var(--ink-sub); line-height:1.6;">
+                告别千篇一律的 AI 紫黑渐变，内置浅/深四态主题，原生窗口底色实时联动；KaTeX 公式、Mermaid 图表全离线本地渲染，无外部 CDN 依赖。
+              </p>
+            </div>
+            <div class="card" style="padding:16px;">
+              <div class="card-title">4. 极致省 Token 工程细节<span class="tag ok">实测省 79.2%</span></div>
+              <p style="font-size:13px; color:var(--ink-sub); line-height:1.6;">
+                MCP 15 工具冻结门面 + 截图自动缩放压缩 + 长会话 20 轮无损 <span class="mono">/handoff</span> + 零注入只读额度观测，严守个人合理使用边界。
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCENE 7: OUTRO / GITHUB CTA -->
+      <section class="scene" data-title="07 开源地址与结尾" data-time="3:55–4:15"
+        data-sub-bili="项目已经 MIT 全开源了，GitHub 搜 rycan-top 就能找到 gemini-cooperation。觉得顺手给个三连加个 Star，踩坑或者想加啥功能直接评论区和 Issue 见！"
+        data-sub-yt="项目以 MIT 协议开源在 GitHub：rycan-top/gemini-cooperation，安装命令和文档都在仓库里。如果你有架构建议或使用反馈，欢迎提 Issue 或 PR 一起完善。">
+        <div style="text-align:center; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:16px;">
+          <div class="eyebrow">MIT Open Source · Welcome Star &amp; PR</div>
+          <h2 class="hero-title" style="font-size:42px; margin-bottom:4px;">去 GitHub 试试 Gemini Cooperation</h2>
+          <p style="font-size:16px; color:var(--ink-sub); max-width:660px; line-height:1.65;">
+            完全开源、本地运行、开箱即用。如果你平时也重度使用 Gemini 和 Antigravity，欢迎体验并反馈建议。
+          </p>
+          <div class="github-card" style="padding:14px 24px; font-size:16px;">
+            <span class="gh-tag" style="font-size:13px;">GitHub 作者</span>
+            <strong>rycan-top</strong>
+            <span style="color:var(--ink-muted);">/</span>
+            <strong style="color:var(--accent);">https://github.com/rycan-top/gemini-cooperation</strong>
+          </div>
+          <div class="term-box" style="text-align:left; max-width:860px; width:100%;">
+            <span class="prompt">$</span> <span class="cmd">curl -fsSL https://raw.githubusercontent.com/rycan-top/gemini-cooperation/main/scripts/install-app.sh | bash</span>
+          </div>
+          <div style="font-size:12.5px; color:var(--ink-muted);">
+            全部演示数据均为脱敏掩码示例 · Copyright (c) 2026 rycan-top · MIT License
+          </div>
+        </div>
+      </section>
+
+    </div>
+
+    <!-- Bottom Subtitle Overlay -->
+    <div class="subtitle-bar" id="subtitleBar">
+      <span class="subtitle-chapter" id="subChapter">01 开场亮相</span>
+      <span class="subtitle-text" id="subText"></span>
+      <span class="subtitle-gh">github.com/rycan-top/gemini-cooperation</span>
+    </div>
+  </div>
+
+  <!-- Interactive Chapter Timeline -->
+  <div class="timeline" id="timeline"></div>
+
+  <script>
+    const scenes = Array.from(document.querySelectorAll(".scene"));
+    const timelineEl = document.getElementById("timeline");
+    const subBar = document.getElementById("subtitleBar");
+    const subChapter = document.getElementById("subChapter");
+    const subText = document.getElementById("subText");
+    const btnPlay = document.getElementById("btnPlay");
+    const btnPrev = document.getElementById("btnPrev");
+    const btnNext = document.getElementById("btnNext");
+    const btnColorMode = document.getElementById("btnColorMode");
+    const btnTheme = document.getElementById("btnTheme");
+    const btnVoiceStyle = document.getElementById("btnVoiceStyle");
+    const btnSub = document.getElementById("btnSub");
+
+    const SCENE_DURATION_MS = 7500;
+    let current = 0;
+    let playing = true;
+    let elapsed = 0;
+    let lastTick = performance.now();
+    let showSub = true;
+    let voiceStyle = "bili"; // "bili" | "yt"
+
+    // Build chapter pills
+    const pills = scenes.map((sec, idx) => {
+      const btn = document.createElement("button");
+      btn.className = "chapter-pill" + (idx === 0 ? " active" : "");
+      btn.innerHTML = `
+        <div>${sec.dataset.title}</div>
+        <small>${sec.dataset.time}</small>
+        <div class="chapter-progress"></div>
+      `;
+      btn.addEventListener("click", () => goTo(idx));
+      timelineEl.appendChild(btn);
+      return btn;
+    });
+
+    function goTo(idx) {
+      current = (idx + scenes.length) % scenes.length;
+      elapsed = 0;
+      scenes.forEach((s, i) => s.classList.toggle("active", i === current));
+      pills.forEach((p, i) => {
+        p.classList.toggle("active", i === current);
+        const bar = p.querySelector(".chapter-progress");
+        bar.style.width = i < current ? "100%" : "0%";
+      });
+      const active = scenes[current];
+      subChapter.textContent = active.dataset.title;
+      subText.textContent = voiceStyle === "bili" ? active.dataset.subBili : active.dataset.subYt;
+    }
+
+    function tick(now) {
+      const dt = now - lastTick;
+      lastTick = now;
+      if (playing) {
+        elapsed += dt;
+        const pct = Math.min(100, (elapsed / SCENE_DURATION_MS) * 100);
+        pills[current].querySelector(".chapter-progress").style.width = pct + "%";
+        if (elapsed >= SCENE_DURATION_MS) {
+          goTo(current + 1);
+        }
+      }
+      requestAnimationFrame(tick);
+    }
+
+    btnPlay.addEventListener("click", () => {
+      playing = !playing;
+      btnPlay.textContent = playing ? "⏸ 暂停自动演示" : "▶ 继续自动演示";
+    });
+    btnPrev.addEventListener("click", () => goTo(current - 1));
+    btnNext.addEventListener("click", () => goTo(current + 1));
+
+    btnColorMode.addEventListener("click", () => {
+      const html = document.documentElement;
+      const next = html.getAttribute("data-theme") === "light" ? "dark" : "light";
+      html.setAttribute("data-theme", next);
+      btnColorMode.textContent = next === "light" ? "☀️ 浅色 / 深色" : "🌙 深色 / 浅色";
+    });
+
+    btnTheme.addEventListener("click", () => {
+      const html = document.documentElement;
+      const next = html.getAttribute("data-style") === "song" ? "ink" : "song";
+      html.setAttribute("data-style", next);
+      document.querySelectorAll(".theme-label").forEach(el => {
+        el.textContent = next === "song" ? "宋韵" : "水墨";
+      });
+    });
+
+    btnVoiceStyle.addEventListener("click", () => {
+      voiceStyle = voiceStyle === "bili" ? "yt" : "bili";
+      btnVoiceStyle.textContent = voiceStyle === "bili" ? "🎙 口播：B站轻松吐槽风" : "⚡ 口播：YouTube 极客技术风";
+      const active = scenes[current];
+      subText.textContent = voiceStyle === "bili" ? active.dataset.subBili : active.dataset.subYt;
+    });
+
+    btnSub.addEventListener("click", () => {
+      showSub = !showSub;
+      subBar.classList.toggle("hidden", !showSub);
+      btnSub.textContent = showSub ? "💬 字幕：开" : "💬 字幕：关";
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowRight") goTo(current + 1);
+      else if (e.key === "ArrowLeft") goTo(current - 1);
+      else if (e.key === " ") { e.preventDefault(); btnPlay.click(); }
+      else if (e.key.toLowerCase() === "t") btnTheme.click();
+      else if (e.key.toLowerCase() === "d") btnColorMode.click();
+      else if (e.key.toLowerCase() === "s") btnVoiceStyle.click();
+    });
+
+    // Init
+    goTo(0);
+    requestAnimationFrame(tick);
+  </script>
+</body>
+</html>
