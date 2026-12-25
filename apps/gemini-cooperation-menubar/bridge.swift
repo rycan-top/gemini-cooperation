@@ -1471,32 +1471,9 @@ extension AppDelegate {
         if hasExplicitTarget {
             DispatchQueue.global(qos: .userInteractive).async { [weak self] in
                 guard let self else { return }
-                self.switchToGeminiConversation(
-                    targetKey: targetSessionKey,
-                    targetTitle: targetSessionTitle,
-                    targetConvId: targetConvId,
-                    createNewChat: false,
-                    verifyAfterSwitch: true,
-                    silentBackground: silentBackground
-                ) { outcome in
-                    let switched = outcome["switched"] as? Bool ?? false
+                let finalizeSwitched: ([String: Any]) -> Void = { outcome in
                     let actualKey = outcome["session_key"] as? String ?? targetSessionKey
                     let actualTitle = outcome["session_title"] as? String ?? targetSessionTitle
-                    if !switched {
-                        self.logPaste("reqId=\(reqId) switch failed targetKey=\(targetSessionKey) title=\(targetSessionTitle)")
-                        finishPaste([
-                            "ok": true,
-                            "copied": false,
-                            "pasted": false,
-                            "auto_sent": false,
-                            "background_deferred": outcome["background_deferred"] as? Bool ?? false,
-                            "session_mismatch": !(outcome["background_deferred"] as? Bool ?? false),
-                            "session_key": actualKey,
-                            "session_title": actualTitle,
-                            "hint": outcome["hint"] as? String ?? "未能切到目标会话「\(targetSessionTitle)」，已保留在队列中防止跨会话误发",
-                        ])
-                        return
-                    }
                     if checkBusyAfterSwitch {
                         if self.isWithinPostSendAntiMergeGrace(actualKey) {
                             self.logPaste("reqId=\(reqId) antiMergeGrace after switch key=\(actualKey) title=\(actualTitle)")
@@ -1533,6 +1510,86 @@ extension AppDelegate {
                     DispatchQueue.main.async {
                         proceedWithPaste(actualKey, actualTitle, checkBusyAfterSwitch)
                     }
+                }
+
+                self.switchToGeminiConversation(
+                    targetKey: targetSessionKey,
+                    targetTitle: targetSessionTitle,
+                    targetConvId: targetConvId,
+                    createNewChat: false,
+                    verifyAfterSwitch: true,
+                    silentBackground: silentBackground
+                ) { outcome in
+                    let switched = outcome["switched"] as? Bool ?? false
+                    let actualKey = outcome["session_key"] as? String ?? targetSessionKey
+                    let actualTitle = outcome["session_title"] as? String ?? targetSessionTitle
+                    if switched {
+                        finalizeSwitched(outcome)
+                        return
+                    }
+                    let bgDeferred = outcome["background_deferred"] as? Bool ?? false
+                    if bgDeferred && silentBackground {
+                        let idleSec = min(self.currentUserInputIdleSeconds(), clientIdleSeconds)
+                        if !clientComposing && idleSec >= 2.5 {
+                            self.logPaste("reqId=\(reqId) bg switch deferred but user idle \(String(format: "%.2f", idleSec))s -> flash-activate retry")
+                            didActivateGemini = true
+                            self.switchToGeminiConversation(
+                                targetKey: targetSessionKey,
+                                targetTitle: targetSessionTitle,
+                                targetConvId: targetConvId,
+                                createNewChat: false,
+                                verifyAfterSwitch: true,
+                                silentBackground: false
+                            ) { retryOutcome in
+                                let retrySwitched = retryOutcome["switched"] as? Bool ?? false
+                                let retryKey = retryOutcome["session_key"] as? String ?? targetSessionKey
+                                let retryTitle = retryOutcome["session_title"] as? String ?? targetSessionTitle
+                                if retrySwitched {
+                                    finalizeSwitched(retryOutcome)
+                                    return
+                                }
+                                self.logPaste("reqId=\(reqId) flash-activate switch failed targetKey=\(targetSessionKey) title=\(targetSessionTitle)")
+                                finishPaste([
+                                    "ok": true,
+                                    "copied": false,
+                                    "pasted": false,
+                                    "auto_sent": false,
+                                    "background_deferred": false,
+                                    "session_mismatch": true,
+                                    "session_key": retryKey,
+                                    "session_title": retryTitle,
+                                    "hint": retryOutcome["hint"] as? String ?? "未能切到目标会话「\(targetSessionTitle)」，已保留在队列中防止跨会话误发",
+                                ])
+                            }
+                            return
+                        }
+                        self.logPaste("reqId=\(reqId) bg switch deferred -> waiting 2.5s user idle (cur=\(String(format: "%.2f", idleSec))s)")
+                        finishPaste([
+                            "ok": true,
+                            "copied": false,
+                            "pasted": false,
+                            "auto_sent": false,
+                            "background_deferred": true,
+                            "waiting_user_idle": true,
+                            "user_idle_seconds": idleSec,
+                            "session_key": actualKey,
+                            "session_title": actualTitle,
+                            "hint": "检测到键鼠操作，停手 2.5 秒后自动闪切目标会话发送并切回；点「立即发」可现在发",
+                        ])
+                        return
+                    }
+                    self.logPaste("reqId=\(reqId) switch failed targetKey=\(targetSessionKey) title=\(targetSessionTitle)")
+                    finishPaste([
+                        "ok": true,
+                        "copied": false,
+                        "pasted": false,
+                        "auto_sent": false,
+                        "background_deferred": bgDeferred,
+                        "session_mismatch": !bgDeferred,
+                        "session_key": actualKey,
+                        "session_title": actualTitle,
+                        "hint": outcome["hint"] as? String ?? "未能切到目标会话「\(targetSessionTitle)」，已保留在队列中防止跨会话误发",
+                    ])
                 }
             }
             return

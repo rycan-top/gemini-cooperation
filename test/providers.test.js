@@ -162,16 +162,26 @@ assert.ok(!JSON.stringify(claudeProbe).includes("sk-claude-secret-never-leak"));
 try { fs.rmSync(codexTmp, { recursive: true, force: true }); } catch {}
 try { fs.rmSync(claudeTmp, { recursive: true, force: true }); } catch {}
 
-// Local installed software scanner (detects apps & dotdirs cleanly)
+// Local installed software scanner (detects apps, dotdirs, ~/.opencode/bin & command-code cleanly)
 const scanHome = fs.mkdtempSync(path.join(os.tmpdir(), "gc-scan-home-"));
 const scanApps = fs.mkdtempSync(path.join(os.tmpdir(), "gc-scan-apps-"));
 fs.mkdirSync(path.join(scanHome, ".codex"), { recursive: true });
 fs.mkdirSync(path.join(scanHome, ".cursor"), { recursive: true });
+fs.mkdirSync(path.join(scanHome, ".opencode", "bin"), { recursive: true });
+fs.writeFileSync(path.join(scanHome, ".opencode", "bin", "opencode"), "#!/bin/sh\necho ok\n");
+fs.chmodSync(path.join(scanHome, ".opencode", "bin", "opencode"), 0o755);
+fs.mkdirSync(path.join(scanHome, ".local", "bin"), { recursive: true });
+fs.writeFileSync(path.join(scanHome, ".local", "bin", "command-code"), "#!/bin/sh\necho ok\n");
+fs.chmodSync(path.join(scanHome, ".local", "bin", "command-code"), 0o755);
 fs.mkdirSync(path.join(scanApps, "Muse.app"), { recursive: true });
 const scanned = scanInstalledProviders({ homeOverride: scanHome, appsDirOverride: scanApps, skipEnv: true, platformOverride: "darwin" });
 assert.equal(scanned.find(x => x.id === "openai")?.detected, true);
 assert.equal(scanned.find(x => x.id === "cursor")?.detected, true);
 assert.equal(scanned.find(x => x.id === "muse")?.detected, true);
+assert.equal(scanned.find(x => x.id === "opencode")?.detected, true);
+assert.ok(scanned.find(x => x.id === "opencode")?.sources.includes("opencode CLI"));
+assert.equal(scanned.find(x => x.id === "command-code")?.detected, true);
+assert.ok(scanned.find(x => x.id === "command-code")?.sources.includes("command-code CLI"));
 assert.equal(scanned.find(x => x.id === "windsurf")?.detected, false);
 try { fs.rmSync(scanHome, { recursive: true, force: true }); } catch {}
 try { fs.rmSync(scanApps, { recursive: true, force: true }); } catch {}

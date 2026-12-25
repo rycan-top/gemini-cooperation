@@ -784,8 +784,10 @@
             esc(f.file) +
             '">' +
             '<div class="changes-file-main">' +
-            '<span class="changes-status-tag">' +
-            esc(f.status === "S" ? "快照" : f.status) +
+            '<span class="changes-status-tag"' +
+            (f.status === "??" ? ' title="未跟踪的新文件 (Untracked)"' : "") +
+            ">" +
+            esc(f.status === "S" ? "快照" : f.status === "??" ? "U" : f.status) +
             "</span>" +
             '<span class="changes-file-name" title="' +
             esc(f.abs_path) +

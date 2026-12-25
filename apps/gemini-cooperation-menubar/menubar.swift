@@ -829,13 +829,22 @@ extension AppDelegate {
             self.hudBannerPanel = banner
             self.hudBannerAction = onClick
 
-            NSSound(named: NSSound.Name("Glass"))?.play()
+            self.playGentleNotificationSound()
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.18
                 banner.animator().alphaValue = 1.0
             }
             self.hudBannerTimer = Timer.scheduledTimer(withTimeInterval: 4.5, repeats: false) { [weak self] _ in
                 self?.dismissAppIconBanner()
+            }
+        }
+    }
+
+    private func playGentleNotificationSound() {
+        DispatchQueue.main.async {
+            if let s = NSSound(named: NSSound.Name("Tink")) ?? NSSound(named: NSSound.Name("Pop")) {
+                s.volume = 0.22
+                s.play()
             }
         }
     }
@@ -851,9 +860,10 @@ extension AppDelegate {
                 let content = UNMutableNotificationContent()
                 content.title = titleText
                 content.body = safeBody
-                content.sound = .default
+                content.sound = nil
                 let req = UNNotificationRequest(identifier: "gemini_reply_\(UUID().uuidString)", content: content, trigger: nil)
                 center.add(req, withCompletionHandler: nil)
+                self.playGentleNotificationSound()
             } else {
                 // Use our own native App-Icon floating banner instead of osascript (Script Editor scroll icon)
                 self.showAppIconBanner(title: titleText, body: safeBody) { [weak self] in
@@ -875,9 +885,10 @@ extension AppDelegate {
                 let content = UNMutableNotificationContent()
                 content.title = safeTitle
                 content.body = safeBody
-                content.sound = .default
+                content.sound = nil
                 let req = UNNotificationRequest(identifier: "quota_alert_\(UUID().uuidString)", content: content, trigger: nil)
                 center.add(req, withCompletionHandler: nil)
+                self.playGentleNotificationSound()
             } else {
                 self.showAppIconBanner(title: safeTitle, body: safeBody) { [weak self] in
                     self?.showPanel()
@@ -890,9 +901,9 @@ extension AppDelegate {
     // MARK: - UNUserNotificationCenterDelegate
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         if #available(macOS 11.0, *) {
-            completionHandler([.banner, .sound])
+            completionHandler([.banner])
         } else {
-            completionHandler([.alert, .sound])
+            completionHandler([.alert])
         }
     }
 

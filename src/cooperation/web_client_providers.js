@@ -240,13 +240,22 @@ export const CLIENT_SCRIPT_PART = `
             const used = Math.min(100, Math.max(0, Number(w.usedPercent) || 0));
             const rem = Math.max(0, Math.round((100 - used) * 10) / 10);
             const col = provRingColor(rem, w.accent || "ok");
+            const cdText = provCountdownText(w.resetAt, w.resetLabel);
+            const pace = provComputePace(w);
+            const tickHtml = pace ? ('<span class="prov-pace-tick" style="left:' + pace.idealRemPct + '%;" title="均匀基准剩余 ' + pace.idealRemPct + '%"></span>') : '';
+            const paceSpan = pace
+              ? (' · <span class="prov-pace ' + (pace.paceDelta >= 0 ? 'is-good' : 'is-warn') + '">' + (pace.paceDelta >= 0 ? ('比均匀省 +' + pace.paceDelta + '%') : ('超前消耗 ' + Math.abs(pace.paceDelta) + '%')) + '</span>')
+              : '';
             return '<div class="prov-win-item">' +
               '<div class="prov-win-row">' +
                 '<span class="prov-win-lbl">' + esc(w.label) + '</span>' +
                 '<strong class="prov-win-val" style="color:' + col + ';">剩余 ' + rem + '%</strong>' +
               '</div>' +
-              '<div class="prov-bar-track"><div class="prov-bar-fill" style="width:' + rem + '%;background:' + col + ';"></div></div>' +
-              (provCountdownText(w.resetAt, w.resetLabel) ? '<div class="prov-win-sub">' + esc(provCountdownText(w.resetAt, w.resetLabel)) + '</div>' : '') +
+              '<div class="prov-bar-track">' +
+                '<div class="prov-bar-fill" style="width:' + rem + '%;background:' + col + ';"></div>' +
+                tickHtml +
+              '</div>' +
+              ((cdText || paceSpan) ? '<div class="prov-win-sub">' + esc(cdText) + paceSpan + '</div>' : '') +
             '</div>';
           }).join("") +
         '</div>'
@@ -287,6 +296,9 @@ export const CLIENT_SCRIPT_PART = `
     anthropic: "claude-color.svg",
     claude: "claude-color.svg",
     opencode: "opencode.svg",
+    "command-code": "command-code.svg",
+    "github-copilot": "copilot.svg",
+    copilot: "copilot.svg",
     moonshot: "kimi.svg",
     "kimi-code": "kimi.svg",
     zhipu: "zhipu-color.svg",
@@ -303,13 +315,21 @@ export const CLIENT_SCRIPT_PART = `
     siliconflow: "siliconcloud-color.svg",
     cline: "cline.svg",
   };
+  function provFallbackToneIdx(seed) {
+    const s = String(seed || "");
+    let h = 0;
+    for (let i = 0; i < s.length; i++) h = ((h * 31) + s.charCodeAt(i)) >>> 0;
+    return h % 6;
+  }
   function provBrandIconHtml(id, name, sizeCls = "") {
     const file = PROV_BRAND_ICON_FILES[id] || "";
     if (file) {
       return '<span class="prov-brand-svg' + (sizeCls ? " " + sizeCls : "") + '"><img src="/cooperation/hud/assets/icons/' + esc(file) + '" alt="" loading="lazy" /></span>';
     }
-    const ch = String(name || id || "•").trim().slice(0, 1).toUpperCase();
-    return '<span class="prov-brand-svg is-fallback' + (sizeCls ? " " + sizeCls : "") + '">' + esc(ch) + '</span>';
+    const raw = String(name || id || "•").trim();
+    const ch = (raw.replace(/^[^A-Za-z0-9\u4e00-\u9fff]+/, "").slice(0, 1) || raw.slice(0, 1) || "•").toUpperCase();
+    const tone = provFallbackToneIdx(id || name);
+    return '<span class="prov-brand-svg is-fallback' + (sizeCls ? " " + sizeCls : "") + '" data-tone="' + tone + '" aria-hidden="true">' + esc(ch) + '</span>';
   }
   function provCountdown(resetAt) {
     const t = Date.parse(resetAt); if (!t) return "";
@@ -324,14 +344,14 @@ export const CLIENT_SCRIPT_PART = `
     if (!raw) return NaN;
     const now = new Date();
     // 1) "HH:MM" (e.g. "22:58")
-    const hm = raw.match(/^(\d{1,2}):(\d{2})$/);
+    const hm = raw.match(/^(\\d{1,2}):(\\d{2})$/);
     if (hm) {
       const target = new Date(now.getFullYear(), now.getMonth(), now.getDate(), Number(hm[1]), Number(hm[2]), 0, 0);
       if (target.getTime() <= now.getTime()) target.setDate(target.getDate() + 1);
       return target.getTime();
     }
     // 2) "Dec 30 at 18:58" or "Dec 30, 18:58"
-    const enMon = raw.match(/(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+(\d{1,2})(?:\s*(?:at|,)\s*(\d{1,2}):(\d{2}))?/i);
+    const enMon = raw.match(/(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\\s+(\\d{1,2})(?:\\s*(?:at|,)\\s*(\\d{1,2}):(\\d{2}))?/i);
     if (enMon) {
       const months = { jan:0, feb:1, mar:2, apr:3, may:4, jun:5, jul:6, aug:7, sep:8, oct:9, nov:10, dec:11 };
       const mon = months[enMon[1].slice(0, 3).toLowerCase()];
@@ -346,7 +366,7 @@ export const CLIENT_SCRIPT_PART = `
       return target.getTime();
     }
     // 3) "12月30日" / "周限额重置时间：12月30日" (optional HH:MM)
-    const zhDate = raw.match(/(\d{1,2})\s*月\s*(\d{1,2})\s*日(?:\s*(\d{1,2}):(\d{2}))?/);
+    const zhDate = raw.match(/(\\d{1,2})\\s*月\\s*(\\d{1,2})\\s*日(?:\\s*(\\d{1,2}):(\\d{2}))?/);
     if (zhDate) {
       const mon = Number(zhDate[1]) - 1;
       const day = Number(zhDate[2]);
@@ -376,6 +396,89 @@ export const CLIENT_SCRIPT_PART = `
       return provCountdown(new Date(ts).toISOString());
     }
     return raw;
+  }
+  function provParseCountdownMs(label) {
+    const raw = String(label || "").trim();
+    if (!raw) return NaN;
+    let total = 0, hit = false;
+    const dM = raw.match(/(\\d+)\\s*(?:天|d\\b)/i);
+    if (dM) { total += Number(dM[1]) * 86400000; hit = true; }
+    const hM = raw.match(/(\\d+)\\s*(?:小时|h\\b)/i);
+    if (hM) { total += Number(hM[1]) * 3600000; hit = true; }
+    const mM = raw.match(/(\\d+)\\s*(?:分钟|分|m\\b)/i);
+    if (mM) { total += Number(mM[1]) * 60000; hit = true; }
+    return hit ? total : NaN;
+  }
+  function provWindowDurationMs(label) {
+    const s = String(label || "").toLowerCase();
+    if (/5\\s*h|5\\s*小时|当前/.test(s)) return 5 * 3600000;
+    if (/7\\s*d|7\\s*天|周|week/.test(s)) return 7 * 86400000;
+    if (/30\\s*d|月|month/.test(s)) return 30 * 86400000;
+    return 7 * 86400000;
+  }
+  function provComputePace(w) {
+    if (!w) return null;
+    const rawLbl = String(w.resetLabel || "");
+    if (/满额|full|idle/i.test(rawLbl) && Number(w.usedPercent || 0) <= 0.1) return null;
+    const durationMs = provWindowDurationMs(w.label);
+    let remMs = NaN;
+    if (w.resetAt) {
+      const t = Date.parse(w.resetAt);
+      if (Number.isFinite(t)) remMs = t - Date.now();
+    }
+    if (!Number.isFinite(remMs) && w.resetLabel) {
+      remMs = provParseCountdownMs(w.resetLabel);
+      if (!Number.isFinite(remMs)) {
+        const t = provParseResetLabelToMs(w.resetLabel);
+        if (Number.isFinite(t)) remMs = t - Date.now();
+      }
+    }
+    const used = Math.min(100, Math.max(0, Number(w.usedPercent) || 0));
+    const actualRem = Math.max(0, Math.round((100 - used) * 10) / 10);
+    let elapsedPct = typeof w.elapsedPct === "number" ? w.elapsedPct : NaN;
+    if (!Number.isFinite(elapsedPct)) {
+      if (!Number.isFinite(remMs) || remMs < 0) return null;
+      const clampedRem = Math.min(durationMs, Math.max(0, remMs));
+      elapsedPct = ((durationMs - clampedRem) / durationMs) * 100;
+    } else if (!Number.isFinite(remMs)) {
+      remMs = durationMs * Math.max(0, (100 - elapsedPct) / 100);
+    }
+    const idealRemPct = Math.max(0, Math.min(100, Math.round((100 - elapsedPct) * 10) / 10));
+    const paceDelta = Math.round(actualRem - idealRemPct);
+    const elapsedMs = durationMs * (elapsedPct / 100);
+    let survives = true;
+    let etaText = "按当前速度，能撑到重置";
+    let msToEmpty = Infinity;
+    if (actualRem <= 0) {
+      survives = false;
+      msToEmpty = 0;
+      etaText = "当前周期额度已用完";
+    } else if (used > 0.5 && elapsedMs > 60000) {
+      const ratePerMs = used / elapsedMs;
+      msToEmpty = actualRem / ratePerMs;
+      if (msToEmpty < remMs) {
+        survives = false;
+        const etaTs = Date.now() + msToEmpty;
+        const etaCd = provCountdown(new Date(etaTs).toISOString()).replace(/后重置$/, "后用完");
+        etaText = "预计 " + provFormatDateShort(etaTs) + " 用完（" + etaCd + "）";
+      }
+    }
+    const cycleStartTs = Date.now() - elapsedMs;
+    const resetTs = Date.now() + Math.max(0, remMs);
+    return {
+      label: w.label || "",
+      durationMs,
+      elapsedPct: Math.max(0, Math.min(100, elapsedPct)),
+      idealRemPct,
+      actualRem,
+      paceDelta,
+      survives,
+      msToEmpty,
+      remMs: Math.max(0, remMs),
+      cycleStartTs,
+      resetTs,
+      etaText,
+    };
   }
   function provFormatResetShort(resetAt) {
     const t = Date.parse(resetAt);
@@ -575,19 +678,33 @@ export const CLIENT_SCRIPT_PART = `
   }
 
   async function provScanLocalSoftware() {
+    if (provScanLoading) return;
     provScanLoading = true;
+    provScanStatus = { kind: "loading", text: "正在扫描本机已安装的 AI CLI 与桌面工具…" };
     provRender();
+    const startedAt = Date.now();
     try {
       const res = await api("/api/cooperation/providers/scan");
+      const elapsed = Date.now() - startedAt;
+      if (elapsed < 280) await new Promise((r) => setTimeout(r, 280 - elapsed));
       if (res?.config) {
         provCfg = res.config;
         provSaveLocalCache();
       }
       const detectedCount = Array.isArray(res?.items) ? res.items.filter(x => x.detected).length : 0;
+      const nowStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      provScanStatus = {
+        kind: "ok",
+        text: "扫描完成 · 本机检出 " + detectedCount + " 个已安装工具（" + nowStr + "）",
+      };
+      if (typeof window.refreshLocalAgents === "function") {
+        window.refreshLocalAgents(true, false).catch?.(() => {});
+      }
       toast(detectedCount > 0
-        ? ("✓ 扫描完成：本机检测到 " + detectedCount + " 个模型配置")
+        ? ("✓ 扫描完成：本机检测到 " + detectedCount + " 个已安装工具")
         : "扫描完成：未检测到已安装的外部模型软件");
     } catch (err) {
+      provScanStatus = { kind: "err", text: "扫描失败：" + (err?.message || err) };
       toast("扫描本机失败：" + (err?.message || err));
     } finally {
       provScanLoading = false;
@@ -653,116 +770,133 @@ export const CLIENT_SCRIPT_PART = `
     if (!wins || !wins.length) return "";
     const pts = provFilterHistory(hist).filter(x => Array.isArray(x.windows) && x.windows.length);
     const defaultAccents = ["ok", "purple", "green", "purple"];
-    const shownWins = wins.slice(0, 4);
+    // When a card has >2 windows (e.g. Antigravity 4 pools), plot the primary 7d/weekly curves so the chart stays clean and matches the cycle diagonal
+    const weeklyWins = wins.filter(w => /7d|周|week|月/i.test(String(w.label || "")));
+    const shownWins = (wins.length > 2 && weeklyWins.length) ? weeklyWins.slice(0, 2) : wins.slice(0, 2);
     const colorOf = (w, idx) => {
       const used = Math.min(100, Math.max(0, Number(w.usedPercent) || 0));
       const rem = Math.max(0, Math.round((100 - used) * 10) / 10);
       return provRingColor(rem, w.accent || defaultAccents[idx % 4]);
     };
+    const paceByIdx = shownWins.map(w => provComputePace(w));
+    const validPaces = paceByIdx.filter(Boolean);
+    const primaryPace = validPaces.find(p => !p.survives)
+      || validPaces.find(p => /7d|周|week|月/i.test(p.label))
+      || validPaces[0]
+      || null;
+
     const legend = shownWins.map((w, idx) => {
       const used = Math.min(100, Math.max(0, Number(w.usedPercent) || 0));
       const rem = Math.max(0, Math.round((100 - used) * 10) / 10);
       return '<span><i style="background:' + colorOf(w, idx) + '"></i>' + esc(w.label) + ' 剩余 ' + rem + '%</span>';
-    }).join("");
+    }).join("") + '<span><i class="is-ideal"></i>均匀基准</span>';
 
-    // SVG plot area: x in [0, 400] (xNow = 280 = 70%), y in [6, 66] (100% -> 6, 50% -> 36, 0% -> 66)
+    // SVG plot area: x in [2, 398], y in [6, 66] (100% -> 6, 50% -> 36, 0% -> 66)
     const yOf = (remPct) => Math.round(66 - (Math.min(100, Math.max(0, remPct)) / 100) * 60);
+    // Position "Now" at the real cycle elapsed fraction (clamped to [16%, 82%] so both history & forecast are clearly visible)
+    const nowFrac = primaryPace
+      ? Math.max(0.16, Math.min(0.82, primaryPace.elapsedPct / 100))
+      : 0.65;
+    const xNow = Math.round(2 + nowFrac * 396);
+    const nowLeftPct = ((xNow / 400) * 100).toFixed(1);
+    const idealYAtNow = primaryPace ? yOf(primaryPace.idealRemPct) : yOf(Math.round((1 - nowFrac) * 100));
+
+    // Ideal diagonal passes cleanly from (2, 100%) -> (xNow, idealRemPct) -> (398, 0%)
     const gridSvg =
       '<line x1="0" y1="6" x2="400" y2="6" class="prov-grid-line" vector-effect="non-scaling-stroke"/>' +
       '<line x1="0" y1="36" x2="400" y2="36" class="prov-grid-line" vector-effect="non-scaling-stroke"/>' +
       '<line x1="0" y1="66" x2="400" y2="66" class="prov-grid-line" vector-effect="non-scaling-stroke"/>' +
-      '<line x1="280" y1="2" x2="280" y2="70" class="prov-now-line" vector-effect="non-scaling-stroke"/>';
+      '<polyline fill="none" points="2,6 ' + xNow + ',' + idealYAtNow + ' 398,66" class="prov-ideal-line" vector-effect="non-scaling-stroke"/>' +
+      '<line x1="' + xNow + '" y1="2" x2="' + xNow + '" y2="70" class="prov-now-line" vector-effect="non-scaling-stroke"/>';
 
-    const buildPlotHtml = (linesSvg, dotsHtml, hoverSeries) =>
+    const tipFooter = primaryPace ? [
+      "均匀基准 " + primaryPace.idealRemPct + "% · " + (primaryPace.paceDelta >= 0 ? ("比均匀省 +" + primaryPace.paceDelta + "%") : ("超前消耗 " + Math.abs(primaryPace.paceDelta) + "%")),
+      primaryPace.etaText,
+    ] : [];
+
+    const idealDotHtml = primaryPace
+      ? '<span class="prov-trend-dot is-ideal-dot" style="left:' + nowLeftPct + '%;top:' + ((idealYAtNow / 72) * 100).toFixed(1) + '%;" title="均匀基准剩余 ' + primaryPace.idealRemPct + '%"></span>'
+      : "";
+
+    const startLabel = primaryPace ? provFormatDateShort(primaryPace.cycleStartTs) : "周期开始";
+    const endLabel = primaryPace ? provFormatDateShort(primaryPace.resetTs) : "下次重置";
+    const nowStr = provFormatDateShort(Date.now());
+
+    let linesSvg = "", dotsHtml = "";
+    const startRows = [], nowRows = [], projRows = [];
+    const cycleStartTs = primaryPace ? primaryPace.cycleStartTs : (Date.now() - 86400000);
+    const nowTs = Date.now();
+
+    shownWins.forEach((w, idx) => {
+      const used = Math.min(100, Math.max(0, Number(w.usedPercent) || 0));
+      const rem = Math.max(0, Math.round((100 - used) * 10) / 10);
+      const col = colorOf(w, idx);
+      const pace = paceByIdx[idx];
+      const yNow = yOf(rem);
+
+      // Build historical polyline anchored at (2, 100%) -> any real sampled points in this cycle -> (xNow, rem)
+      const polyPts = ["2,6"];
+      if (pts.length >= 2 && nowTs > cycleStartTs + 60000) {
+        const span = nowTs - cycleStartTs;
+        for (const p of pts) {
+          if (p.ts <= cycleStartTs || p.ts >= nowTs - 15000) continue;
+          const hit = p.windows.find(pw => pw.label === w.label) || p.windows[idx];
+          if (!hit) continue;
+          const val = Math.min(100, Math.max(0, Number(hit.rem ?? (100 - (hit.used ?? 0))) || 0));
+          const x = Math.round(2 + ((p.ts - cycleStartTs) / span) * (xNow - 2));
+          if (x > 4 && x < xNow - 2) polyPts.push(x + "," + yOf(val));
+        }
+      }
+      polyPts.push(xNow + "," + yNow);
+
+      // Real-slope dashed forecast line from (xNow, yNow):
+      // - If burning faster than average (survives === false), line slopes down to y=66 (0%) at the actual projected exhaustion X!
+      // - Otherwise slopes gently to x=398 at the projected remaining % at reset!
+      let xEnd = 398, yEnd = yNow, projRemAtEnd = rem;
+      if (pace && !pace.survives && pace.remMs > 0 && Number.isFinite(pace.msToEmpty)) {
+        const fracToEmpty = Math.max(0.04, Math.min(1, pace.msToEmpty / pace.remMs));
+        xEnd = Math.round(xNow + fracToEmpty * (398 - xNow));
+        yEnd = 66;
+        projRemAtEnd = 0;
+      } else if (pace && pace.elapsedPct > 1 && used > 0) {
+        const totalProjUsed = used * (100 / pace.elapsedPct);
+        projRemAtEnd = Math.max(0, Math.round((100 - totalProjUsed) * 10) / 10);
+        yEnd = yOf(projRemAtEnd);
+      }
+
+      linesSvg += '<polyline fill="none" stroke="' + col + '" stroke-width="2" vector-effect="non-scaling-stroke" points="' + polyPts.join(" ") + '"/>' +
+        '<line x1="' + xNow + '" y1="' + yNow + '" x2="' + xEnd + '" y2="' + yEnd + '" stroke="' + col + '" stroke-width="1.6" stroke-dasharray="4 4" vector-effect="non-scaling-stroke" opacity="0.72"/>';
+      dotsHtml += '<span class="prov-trend-dot" style="left:' + nowLeftPct + '%;top:' + ((yNow / 72) * 100).toFixed(1) + '%;background:' + col + ';"></span>';
+
+      startRows.push({ label: w.label, val: "100%", color: col });
+      nowRows.push({ label: w.label, val: rem + "%", color: col });
+      projRows.push({ label: w.label, val: projRemAtEnd <= 0 ? "已用完 (0%)" : ("预计剩 " + projRemAtEnd + "%"), color: col });
+    });
+
+    const hoverSeries = {
+      footer: tipFooter,
+      pts: [
+        { xPct: 2, time: startLabel, rows: startRows },
+        { xPct: Number(nowLeftPct), time: nowStr + "（现在）", rows: nowRows },
+        { xPct: 98, time: endLabel + "（重置）", rows: projRows },
+      ],
+    };
+
+    const verdict = primaryPace ? primaryPace.etaText : "悬停查看历史详情";
+    const verdictCls = primaryPace && !primaryPace.survives ? " is-warn" : "";
+    return '<div class="prov-trend-box">' +
+      '<div class="prov-trend-head"><span>剩余额度走势</span><span class="prov-trend-note' + verdictCls + '">' + esc(verdict) + '</span></div>' +
       '<div class="prov-trend-body">' +
         '<div class="prov-y-axis"><span>100%</span><span>50%</span><span>0%</span></div>' +
         '<div class="prov-trend-plot" data-trend-series="' + esc(JSON.stringify(hoverSeries)) + '">' +
           '<svg class="prov-trend-svg" viewBox="0 0 400 72" preserveAspectRatio="none">' + gridSvg + linesSvg + '</svg>' +
+          idealDotHtml +
           dotsHtml +
           '<div class="prov-trend-cursor"></div>' +
           '<div class="prov-trend-tip"></div>' +
         '</div>' +
-      '</div>';
-
-    if (pts.length < 2) {
-      const nowStr = provFormatDateShort(Date.now());
-      const startRows = [], nowRows = [], projRows = [];
-      let linesSvg = "", dotsHtml = "";
-      shownWins.forEach((w, idx) => {
-        const used = Math.min(100, Math.max(0, Number(w.usedPercent) || 0));
-        const rem = Math.max(0, Math.round((100 - used) * 10) / 10);
-        const col = colorOf(w, idx);
-        const yNow = yOf(rem);
-        const drop = 100 - rem;
-        const projRem = Math.max(0, Math.round((rem - drop * 0.45) * 10) / 10);
-        const yProj = yOf(projRem);
-        startRows.push({ label: w.label, val: "100%", color: col });
-        nowRows.push({ label: w.label, val: rem + "%", color: col });
-        projRows.push({ label: w.label, val: "预计 " + projRem + "%", color: col });
-        linesSvg += '<polyline fill="none" stroke="' + col + '" stroke-width="2" vector-effect="non-scaling-stroke" points="2,6 280,' + yNow + '"/>' +
-          '<line x1="280" y1="' + yNow + '" x2="398" y2="' + yProj + '" stroke="' + col + '" stroke-width="1.5" stroke-dasharray="4 4" vector-effect="non-scaling-stroke" opacity="0.65"/>';
-        dotsHtml += '<span class="prov-trend-dot" style="left:70%;top:' + ((yNow / 72) * 100).toFixed(1) + '%;background:' + col + ';"></span>';
-      });
-      const hoverSeries = {
-        pts: [
-          { xPct: 2, time: "周期开始", rows: startRows },
-          { xPct: 70, time: nowStr + "（现在）", rows: nowRows },
-          { xPct: 98, time: "重置前预测", rows: projRows },
-        ],
-      };
-      const primaryWin = shownWins.find(w => typeof w.pacePct === "number");
-      const verdict = typeof primaryWin?.pacePct === "number"
-        ? (primaryWin.pacePct >= 0 ? "按当前进度，能撑到重置" : "按当前进度，可能提前用完")
-        : "悬停查看各时刻详情";
-      return '<div class="prov-trend-box">' +
-        '<div class="prov-trend-head"><span>剩余额度走势</span><span class="prov-trend-note">' + esc(verdict) + '</span></div>' +
-        buildPlotHtml(linesSvg, dotsHtml, hoverSeries) +
-        '<div class="prov-trend-axis"><span>周期开始</span><span>现在</span><span>下次重置</span></div>' +
-        '<div class="prov-trend-legend">' + legend + '</div>' +
-      '</div>';
-    }
-
-    const t0 = pts[0].ts, tNow = Math.max(pts[pts.length - 1].ts, t0 + 1);
-    let linesSvg = "", dotsHtml = "";
-    shownWins.forEach((w, idx) => {
-      const series = pts.map(p => {
-        const hit = p.windows.find(pw => pw.label === w.label) || p.windows[idx];
-        if (!hit) return null;
-        const val = hit.rem ?? (100 - (hit.used ?? 0));
-        return { ts: p.ts, val: Math.min(100, Math.max(0, Number(val) || 0)) };
-      }).filter(Boolean);
-      if (series.length < 2) return;
-      const col = colorOf(w, idx);
-      const coords = series.map(s => {
-        const x = Math.round(((s.ts - t0) / (tNow - t0)) * 278 + 2);
-        const y = yOf(s.val);
-        return x + "," + y;
-      }).join(" ");
-      const last = series[series.length - 1];
-      const ly = yOf(last.val);
-      const drop = Math.max(0, series[0].val - last.val);
-      const projY = yOf(Math.max(0, last.val - drop * 0.45));
-      linesSvg += '<polyline fill="none" stroke="' + col + '" stroke-width="2" vector-effect="non-scaling-stroke" points="' + coords + '"/>' +
-        '<line x1="280" y1="' + ly + '" x2="398" y2="' + projY + '" stroke="' + col + '" stroke-width="1.5" stroke-dasharray="4 4" vector-effect="non-scaling-stroke" opacity="0.65"/>';
-      dotsHtml += '<span class="prov-trend-dot" style="left:70%;top:' + ((ly / 72) * 100).toFixed(1) + '%;background:' + col + ';"></span>';
-    });
-    const hoverPts = pts.map(p => ({
-      xPct: Math.round((((p.ts - t0) / (tNow - t0)) * 278 + 2) / 4),
-      time: provFormatDateShort(p.ts),
-      rows: shownWins.map((w, idx) => {
-        const hit = p.windows.find(pw => pw.label === w.label) || p.windows[idx];
-        const val = hit ? Math.min(100, Math.max(0, Number(hit.rem ?? (100 - (hit.used ?? 0))) || 0)) : null;
-        return { label: w.label, val: val !== null ? (val + "%") : "—", color: colorOf(w, idx) };
-      }),
-    }));
-    const primaryWin = shownWins.find(w => typeof w.pacePct === "number") || shownWins[0];
-    const paceVerdict = typeof primaryWin?.pacePct === "number"
-      ? (primaryWin.pacePct >= 0 ? "按当前进度，能撑到重置" : "按当前进度，可能提前用完")
-      : "悬停查看历史详情";
-    return '<div class="prov-trend-box">' +
-      '<div class="prov-trend-head"><span>剩余额度走势</span><span class="prov-trend-note">' + esc(paceVerdict) + '</span></div>' +
-      buildPlotHtml(linesSvg, dotsHtml, { pts: hoverPts }) +
-      '<div class="prov-trend-axis"><span>' + esc(provFormatDateShort(t0)) + '</span><span>现在</span><span>下次重置</span></div>' +
+      '</div>' +
+      '<div class="prov-trend-axis"><span>' + esc(startLabel) + '</span><span>现在</span><span>' + esc(endLabel) + '</span></div>' +
       '<div class="prov-trend-legend">' + legend + '</div>' +
     '</div>';
   }
@@ -919,13 +1053,13 @@ export const CLIENT_SCRIPT_PART = `
               const rem = Math.max(0, Math.round((100 - used) * 10) / 10);
               const valLabel = "剩余 " + rem + "%";
               const col = provRingColor(rem, wIdx === 0 ? "ok" : (wIdx === 1 ? "purple" : "green"));
-              const tickPos = typeof w.elapsedPct === "number"
-                ? Math.max(0, Math.min(100, 100 - w.elapsedPct))
-                : null;
+              const pace = provComputePace(w);
+              const tickPos = pace ? pace.idealRemPct : (typeof w.elapsedPct === "number" ? Math.max(0, Math.min(100, 100 - w.elapsedPct)) : null);
               const cd = provCountdownText(w.resetAt, w.resetLabel);
               const resetParts = cd ? [cd] : [];
-              const paceHtml = typeof w.pacePct === "number"
-                ? (' · <span class="prov-pace ' + (w.pacePct >= 0 ? 'is-good' : 'is-warn') + '">配速 ' + (w.pacePct >= 0 ? '+' : '') + w.pacePct + '%</span>')
+              const paceVal = pace ? pace.paceDelta : (typeof w.pacePct === "number" ? w.pacePct : null);
+              const paceHtml = paceVal !== null
+                ? (' · <span class="prov-pace ' + (paceVal >= 0 ? 'is-good' : 'is-warn') + '">' + (paceVal >= 0 ? ('比均匀省 +' + paceVal + '%') : ('超前消耗 ' + Math.abs(paceVal) + '%')) + '</span>')
                 : "";
               const heldWarn = isWeeklyOut && /5\s*(h|小时)/i.test(w.label || "")
                 ? '<div class="prov-win-sub is-warn">周额度已用完，当前窗口受限</div>'
@@ -1011,60 +1145,88 @@ export const CLIENT_SCRIPT_PART = `
     return card;
   }
 
-  function provRenderTableHtml(orderedItems) {
+  const provTableExpandedIds = new Set();
+
+  function provRenderTableHtml(orderedItems, vaultLabel) {
     const rows = orderedItems.map((entry) => {
+      const id = entry.id;
+      const isExpanded = provTableExpandedIds.has(id);
+      const chevron = '<span class="prov-tbl-caret' + (isExpanded ? ' is-open' : '') + '" aria-hidden="true">▸</span>';
+      let detailRow = "";
+      if (isExpanded) {
+        const prevOverride = provExpandedOverrides.get(id);
+        provExpandedOverrides.set(id, true);
+        const detailCard = entry.kind === "builtin"
+          ? provRenderBuiltinCardHtml(entry.data)
+          : provRenderCardHtml(entry.data, vaultLabel);
+        if (prevOverride === undefined) provExpandedOverrides.delete(id);
+        else provExpandedOverrides.set(id, prevOverride);
+        detailRow = '<tr class="prov-tbl-detail-row"><td colspan="6"><div class="prov-tbl-detail-inner">' + detailCard + '</div></td></tr>';
+      }
+
       if (entry.kind === "builtin") {
         const item = entry.data;
         const wins = Array.isArray(item.windows) ? item.windows : [];
         const metricHtml = wins.length
-          ? wins.map((w, idx) => {
+          ? '<div class="prov-tbl-chips">' + wins.map((w, idx) => {
               const used = Math.min(100, Math.max(0, Number(w.usedPercent) || 0));
               const rem = Math.max(0, Math.round((100 - used) * 10) / 10);
               const col = provRingColor(rem, w.accent || (idx === 0 ? "ok" : "purple"));
               return '<span class="prov-tbl-chip">' + esc(w.label) + ' <b style="color:' + col + ';">剩余 ' + rem + '%</b></span>';
-            }).join(" ")
-          : '<span class="card-meta">同步中…</span>';
-        return '<tr draggable="true" data-prov-drag="' + esc(item.id) + '">' +
-          '<td><div style="display:flex;align-items:center;gap:8px;"><span class="prov-drag-grip" title="拖拽调整顺序">⋮⋮</span>' + provBrandIconHtml(item.id, item.name, "sm") + '<strong>' + esc(item.name) + '</strong></div></td>' +
-          '<td class="card-meta">' + esc(item.plan || "") + '</td>' +
-          '<td>' + metricHtml + '</td>' +
-          '<td class="card-meta">—</td>' +
-          '<td class="card-meta" style="font-variant-numeric:tabular-nums;">' + (item.updatedAt ? esc(provFormatLocalHm(item.updatedAt)) : "—") + '</td>' +
-          '<td style="text-align:right;"><button type="button" class="btn xs ghost" data-prov-refresh-all="1">↻</button></td>' +
-        '</tr>';
+            }).join("") + '</div>'
+          : '<span class="prov-tbl-empty">同步中…</span>';
+        return '<tr class="prov-tbl-row' + (isExpanded ? ' is-expanded' : '') + '" draggable="true" data-prov-drag="' + esc(item.id) + '" data-prov-tbl-toggle="' + esc(item.id) + '">' +
+          '<td class="prov-tbl-model"><div class="prov-tbl-model-cell"><span class="prov-drag-grip" title="拖拽调整顺序">⋮⋮</span>' + chevron + provBrandIconHtml(item.id, item.name, "sm") + '<strong class="prov-tbl-name">' + esc(item.name) + '</strong></div></td>' +
+          '<td class="prov-tbl-muted">' + esc(item.plan || "—") + '</td>' +
+          '<td class="prov-tbl-metric">' + metricHtml + '</td>' +
+          '<td class="prov-tbl-muted prov-tbl-num is-center">—</td>' +
+          '<td class="prov-tbl-muted prov-tbl-num is-center">' + (item.updatedAt ? esc(provFormatLocalHm(item.updatedAt)) : "—") + '</td>' +
+          '<td class="prov-tbl-act"><button type="button" class="btn xs ghost" data-prov-refresh-all="1" title="刷新">↻</button></td>' +
+        '</tr>' + detailRow;
       }
       const p = entry.data;
       const acct = p.accounts.find(a => a.id === p.activeAccountId) || p.accounts[0];
       const snap = acct ? provSnapCache[provCacheKey(p, acct)] : null;
       const wins = Array.isArray(snap?.windows) ? snap.windows : [];
-      let metricHtml = '<span class="card-meta">—</span>';
+      let metricHtml = '<span class="prov-tbl-empty">—</span>';
       if (snap?.error) {
         metricHtml = '<span style="color:var(--q-danger,#c0392b);font-size:12px;">' + esc(snap.error) + '</span>';
       } else if (snap?.balance && snap.balance.amount !== null && snap.balance.amount !== undefined) {
         const sym = snap.balance.currency === "USD" ? "$" : (snap.balance.currency === "CNY" ? "¥" : "");
-        metricHtml = '<strong style="font-variant-numeric:tabular-nums;">' + esc(sym + snap.balance.amount + (sym ? "" : " " + (snap.balance.currency || ""))) + '</strong>';
+        metricHtml = '<strong class="prov-tbl-num">' + esc(sym + snap.balance.amount + (sym ? "" : " " + (snap.balance.currency || ""))) + '</strong>';
       } else if (wins.length) {
-        metricHtml = wins.map((w, idx) => {
+        metricHtml = '<div class="prov-tbl-chips">' + wins.map((w, idx) => {
           const used = Math.min(100, Math.max(0, Number(w.usedPercent) || 0));
           const rem = Math.max(0, Math.round((100 - used) * 10) / 10);
           const col = provRingColor(rem, idx === 0 ? "ok" : (idx === 1 ? "purple" : "green"));
           return '<span class="prov-tbl-chip">' + esc(w.label) + ' <b style="color:' + col + ';">剩余 ' + rem + '%</b></span>';
-        }).join(" ");
+        }).join("") + '</div>';
       }
       const paceWin = wins.find(w => typeof w.pacePct === "number");
       const paceText = paceWin ? ((paceWin.pacePct >= 0 ? "+" : "") + paceWin.pacePct + "%") : "—";
-      return '<tr draggable="true" data-prov-drag="' + esc(p.id) + '">' +
-        '<td><div style="display:flex;align-items:center;gap:8px;"><span class="prov-drag-grip" title="拖拽调整顺序">⋮⋮</span>' + provBrandIconHtml(p.id, p.name, "sm") + '<strong>' + esc(p.name) + '</strong></div></td>' +
-        '<td class="card-meta">' + (snap?.plan || acct?.plan ? esc(snap?.plan || acct?.plan) : provMaskHtml(acct?.label || "")) + '</td>' +
-        '<td>' + metricHtml + '</td>' +
-        '<td class="card-meta" style="font-variant-numeric:tabular-nums;">' + esc(paceText) + '</td>' +
-        '<td class="card-meta" style="font-variant-numeric:tabular-nums;">' + (snap?.updatedAt ? esc(provFormatLocalHm(snap.updatedAt)) : "—") + '</td>' +
-        '<td style="text-align:right;"><button type="button" class="btn xs ghost" data-prov-refresh="' + esc(p.id) + '">↻</button></td>' +
-      '</tr>';
+      return '<tr class="prov-tbl-row' + (isExpanded ? ' is-expanded' : '') + '" draggable="true" data-prov-drag="' + esc(p.id) + '" data-prov-tbl-toggle="' + esc(p.id) + '">' +
+        '<td class="prov-tbl-model"><div class="prov-tbl-model-cell"><span class="prov-drag-grip" title="拖拽调整顺序">⋮⋮</span>' + chevron + provBrandIconHtml(p.id, p.name, "sm") + '<strong class="prov-tbl-name">' + esc(p.name) + '</strong></div></td>' +
+        '<td class="prov-tbl-muted">' + (snap?.plan || acct?.plan ? esc(snap?.plan || acct?.plan) : provMaskHtml(acct?.label || "—")) + '</td>' +
+        '<td class="prov-tbl-metric">' + metricHtml + '</td>' +
+        '<td class="prov-tbl-muted prov-tbl-num is-center">' + esc(paceText) + '</td>' +
+        '<td class="prov-tbl-muted prov-tbl-num is-center">' + (snap?.updatedAt ? esc(provFormatLocalHm(snap.updatedAt)) : "—") + '</td>' +
+        '<td class="prov-tbl-act"><button type="button" class="btn xs ghost" data-prov-refresh="' + esc(p.id) + '" title="刷新">↻</button></td>' +
+      '</tr>' + detailRow;
     }).join("");
     return '<div class="prov-table-wrap"><table class="prov-table">' +
-      '<thead><tr><th>模型</th><th>档位 / 账号</th><th>剩余 / 余额</th><th>配速</th><th>更新</th><th></th></tr></thead>' +
+      '<thead><tr><th>模型</th><th>档位 / 账号</th><th class="is-center">剩余 / 余额</th><th class="is-center">配速</th><th class="is-center">更新</th><th></th></tr></thead>' +
       '<tbody>' + rows + '</tbody></table></div>';
+  }
+
+  let provScanStatus = null;
+
+  const PROV_VENDOR_IDS = new Set([
+    "anthropic", "openai", "gemini", "deepseek", "xai",
+    "moonshot", "kimi-code", "zhipu", "minimax", "qwen",
+  ]);
+
+  function provCategoryOf(it) {
+    return PROV_VENDOR_IDS.has(it.id) ? "vendor" : "relay";
   }
 
   function provRenderDrawerHtml(extProviders, extraPresets, detectedById, presetIds) {
@@ -1093,8 +1255,7 @@ export const CLIENT_SCRIPT_PART = `
       });
     }
     const detectedItems = allItems.filter(it => it.detected);
-    const subItems = allItems.filter(it => !it.detected && it.adapter !== "balance_api");
-    const apiItems = allItems.filter(it => !it.detected && it.adapter === "balance_api");
+    const otherItems = allItems.filter(it => !it.detected);
     const enabledCount = allItems.filter(it => it.enabled).length;
 
     const renderChip = (it) => {
@@ -1107,35 +1268,62 @@ export const CLIENT_SCRIPT_PART = `
       '</label>';
     };
 
+    const renderSubGroups = (items) => {
+      const vendors = items.filter(it => provCategoryOf(it) === "vendor");
+      const relays = items.filter(it => provCategoryOf(it) === "relay");
+      let out = "";
+      if (vendors.length) {
+        out += '<div class="prov-drawer-subsec"><h5><strong>供应商</strong><span>模型厂商的 API</span></h5><div class="prov-drawer-chips">' + vendors.map(renderChip).join("") + '</div></div>';
+      }
+      if (relays.length) {
+        out += '<div class="prov-drawer-subsec"><h5><strong>中转</strong><span>一个密钥，多家模型</span></h5><div class="prov-drawer-chips">' + relays.map(renderChip).join("") + '</div></div>';
+      }
+      return out;
+    };
+
+    const scanBarHtml = provScanStatus
+      ? ('<div class="prov-drawer-scan-bar is-' + esc(provScanStatus.kind) + '">' +
+          (provScanStatus.kind === "loading"
+            ? '<span class="mcp-spin-icon" aria-hidden="true"></span>'
+            : '<span class="ink-dot ' + (provScanStatus.kind === "ok" ? "ok" : "danger") + '" aria-hidden="true"></span>') +
+          '<span>' + esc(provScanStatus.text) + '</span>' +
+        '</div>')
+      : '<div class="prov-drawer-scan-bar is-idle"><span>新装了 AI 工具？点右上角「↻ 扫描本机」立即刷新识别。</span></div>';
+
     return '<div class="prov-drawer-mask" id="provDrawerMask"></div>' +
       '<aside class="prov-drawer" role="dialog" aria-label="管理模型">' +
-        '<div class="prov-drawer-head"><h3>管理模型</h3><button type="button" class="btn xs ghost" id="provDrawerClose">✕</button></div>' +
+        '<div class="prov-drawer-head">' +
+          '<h3>管理模型</h3>' +
+          '<div class="prov-drawer-head-actions">' +
+            '<button type="button" class="btn xs primary" id="provScanBtn"' + (provScanLoading ? ' disabled' : '') + ' title="重新扫描本机已安装的 AI CLI 与桌面工具（与 MCP 多智能体协同共用同一套扫描）">' +
+              (provScanLoading ? '<span class="mcp-spin-icon" aria-hidden="true"></span>扫描中…' : '↻ 扫描本机') +
+            '</button>' +
+            '<button type="button" class="btn xs ghost" id="provDrawerClose" aria-label="关闭">✕</button>' +
+          '</div>' +
+        '</div>' +
         '<div class="prov-drawer-body">' +
-          (detectedItems.length
-            ? '<div class="prov-drawer-sec"><h4>本机已检测到 · ' + detectedItems.length + '</h4><div class="prov-drawer-chips">' + detectedItems.map(renderChip).join("") + '</div></div>'
+          scanBarHtml +
+          '<div class="prov-drawer-sec">' +
+            '<h4>本机已检测到 · ' + detectedItems.length + '</h4>' +
+            '<div class="prov-drawer-sec-note">与 MCP「多智能体协同」共用同一套扫描：此处勾选控制看额度，派单页开关控制能否派活。</div>' +
+            (detectedItems.length
+              ? renderSubGroups(detectedItems)
+              : '<div class="prov-drawer-sec-note">暂未检测到已安装的 AI 工具，可点右上角「↻ 扫描本机」重试。</div>') +
+          '</div>' +
+          (otherItems.length
+            ? '<div class="prov-drawer-sec">' +
+                '<h4>本机未检测到 · ' + otherItems.length + '</h4>' +
+                renderSubGroups(otherItems) +
+              '</div>'
             : '') +
-          (subItems.length
-            ? '<div class="prov-drawer-sec"><h4>订阅与桌面工具</h4><div class="prov-drawer-chips">' + subItems.map(renderChip).join("") + '</div></div>'
-            : '') +
-          (apiItems.length
-            ? '<div class="prov-drawer-sec"><h4>按量 API 供应商</h4><div class="prov-drawer-chips">' + apiItems.map(renderChip).join("") + '</div></div>'
-            : '') +
-          '<div class="prov-drawer-sec"><h4>自定义厂商</h4>' +
-            '<div class="prov-drawer-custom">' +
-              '<input id="provNewName" type="text" placeholder="名称，如 OpenRouter">' +
-              '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">' +
-                '<div class="style-seg" role="group">' +
-                  '<button type="button" class="style-seg-btn' + (provNewAdapterVal === "manual" ? " active" : "") + '" data-prov-new-adapter="manual">手动校准</button>' +
-                  '<button type="button" class="style-seg-btn' + (provNewAdapterVal === "balance_api" ? " active" : "") + '" data-prov-new-adapter="balance_api">余额 API</button>' +
-                '</div>' +
-                '<button type="button" class="btn xs primary" id="provAddBtn" style="margin-left:auto;">添加</button>' +
-              '</div>' +
-              '<input id="provNewBase" type="text" placeholder="接口地址（如 https://...）" style="' + (provNewAdapterVal === "balance_api" ? "" : "display:none;") + '">' +
-            '</div>' +
+          '<div class="prov-drawer-ticket-hint">' +
+            '<span>未收录的 AI 工具？前往</span>' +
+            '<button type="button" class="prov-link-btn" id="provRequestToolBtn">设置 → 反馈 / 提交工单</button>' +
+            '<span>申请适配</span>' +
           '</div>' +
         '</div>' +
         '<div class="prov-drawer-foot">' +
-          '<button type="button" class="btn xs ghost" id="provScanBtn"' + (provScanLoading ? ' disabled' : '') + '>' + (provScanLoading ? '扫描中…' : '扫描本机') + '</button>' +
+          '<span class="card-meta" style="font-size:11.5px;">勾选后在额度页展示</span>' +
           '<button type="button" class="btn xs primary" id="provDrawerDone" style="margin-left:auto;">完成（已选 ' + enabledCount + '）</button>' +
         '</div>' +
       '</aside>';
@@ -1199,7 +1387,7 @@ export const CLIENT_SCRIPT_PART = `
 
     if (totalModels) {
       if (provViewMode === "table") {
-        html += provRenderTableHtml(orderedItems);
+        html += provRenderTableHtml(orderedItems, vaultLabel);
       } else {
         // True 2-column independent masonry (expanded card in one column never leaves blank hole in the other!)
         const allCardsHtml = orderedItems.map((entry) =>
@@ -1219,8 +1407,16 @@ export const CLIENT_SCRIPT_PART = `
     }
 
     html += '</div></details>';
-    html += provRenderDrawerHtml(extProviders, extraPresets, detectedById, presetIds);
     root.innerHTML = html;
+
+    // Mount drawer in a document.body portal so it always floats above the sticky topbar
+    let portal = document.getElementById("provDrawerPortal");
+    if (!portal) {
+      portal = document.createElement("div");
+      portal.id = "provDrawerPortal";
+      document.body.appendChild(portal);
+    }
+    portal.innerHTML = provRenderDrawerHtml(extProviders, extraPresets, detectedById, presetIds);
     provHideLegacy();
     setTimeout(provHideLegacy, 800);
 
@@ -1273,10 +1469,24 @@ export const CLIENT_SCRIPT_PART = `
       provExpandedOverrides.set(pid, true);
       provRender();
     });
+    root.querySelectorAll("[data-prov-tbl-toggle]").forEach(tr => {
+      tr.addEventListener("click", (ev) => {
+        if (ev.target.closest("button, a, input, select, .prov-drag-grip")) return;
+        const pid = tr.dataset.provTblToggle;
+        if (!pid) return;
+        if (provTableExpandedIds.has(pid)) provTableExpandedIds.delete(pid);
+        else provTableExpandedIds.add(pid);
+        provRender();
+      });
+    });
     root.querySelectorAll("[data-prov-collapse]").forEach(b => b.onclick = (ev) => {
       ev.stopPropagation();
       const pid = b.dataset.provCollapse;
-      provExpandedOverrides.set(pid, !provIsCardExpanded(pid));
+      if (provViewMode === "table") {
+        provTableExpandedIds.delete(pid);
+      } else {
+        provExpandedOverrides.set(pid, !provIsCardExpanded(pid));
+      }
       provRender();
     });
     root.querySelectorAll("[data-prov-menu-btn]").forEach(b => b.onclick = (ev) => {
@@ -1291,8 +1501,8 @@ export const CLIENT_SCRIPT_PART = `
       if (t) { t.enabled = false; provOpenMenuPid = ""; await provSave(); }
     });
 
-    // Drawer checkbox enable/disable
-    root.querySelectorAll("[data-prov-enable]").forEach(c => {
+    // Drawer checkbox enable/disable (query from portal since drawer is mounted on body)
+    portal.querySelectorAll("[data-prov-enable]").forEach(c => {
       c.onchange = async () => {
         const id = c.dataset.provEnable;
         let target = provCfg.providers.find(y => y.id === id);
@@ -1314,7 +1524,7 @@ export const CLIENT_SCRIPT_PART = `
       };
     });
 
-    root.querySelectorAll("[data-prov-del]").forEach(b => b.onclick = async (ev) => {
+    portal.querySelectorAll("[data-prov-del]").forEach(b => b.onclick = async (ev) => {
       ev.preventDefault(); ev.stopPropagation();
       const id = b.dataset.provDel;
       if (id === "gemini") return;
@@ -1322,25 +1532,13 @@ export const CLIENT_SCRIPT_PART = `
       await provSave();
     });
 
-    root.querySelectorAll("[data-prov-new-adapter]").forEach(b => b.onclick = () => {
-      provNewAdapterVal = b.dataset.provNewAdapter;
-      provRender();
-    });
-
-    document.getElementById("provAddBtn")?.addEventListener("click", async () => {
-      const name = document.getElementById("provNewName")?.value?.trim() || "";
-      if (!name) return;
-      const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || ("custom-" + Date.now());
-      if (provCfg.providers.some(y => y.id === id)) { toast("该厂商已存在"); return; }
-      provCfg.providers.push({
-        id, name, enabled: true, order: provCfg.providers.length + 1,
-        adapter: provNewAdapterVal,
-        baseUrl: (document.getElementById("provNewBase")?.value || "").trim(),
-        activeAccountId: id + "-main",
-        accounts: [{ id: id + "-main", label: "主账号", plan: "", authRef: "keychain:quota:" + id + "-main" }],
-      });
-      await provSave();
-      await provFetchOne(id);
+    document.getElementById("provRequestToolBtn")?.addEventListener("click", () => {
+      closeDrawer();
+      if (typeof window.openToolRequestTicket === "function") {
+        window.openToolRequestTicket("额度页 · 管理模型");
+      } else {
+        toast("请点击右上角「反馈/报告问题」提交新工具适配工单");
+      }
     });
 
     document.getElementById("provExportBtn")?.addEventListener("click", () => {
@@ -1379,11 +1577,16 @@ export const CLIENT_SCRIPT_PART = `
         }
         cursor.style.display = "block";
         cursor.style.left = nearest.xPct + "%";
+        const footLines = Array.isArray(parsed?.footer) ? parsed.footer : [];
+        const footHtml = footLines.length
+          ? '<div class="prov-tip-foot">' + footLines.map(l => '<div>' + esc(l) + '</div>').join("") + '</div>'
+          : "";
         tip.innerHTML =
           '<div class="prov-tip-time">' + esc(nearest.time) + '</div>' +
           (nearest.rows || []).map(r =>
             '<div class="prov-tip-row"><span class="prov-tip-dot" style="background:' + r.color + ';"></span><span class="prov-tip-lbl">' + esc(r.label) + '</span><strong class="prov-tip-val">' + esc(r.val) + '</strong></div>'
-          ).join("");
+          ).join("") +
+          footHtml;
         tip.style.display = "block";
         const placeLeft = nearest.xPct > 56;
         tip.style.left = placeLeft ? "auto" : ("min(" + (nearest.xPct + 2) + "%, calc(100% - 160px))");

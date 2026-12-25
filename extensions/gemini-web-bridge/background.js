@@ -1,7 +1,10 @@
 const BRIDGE_BASE = "http://127.0.0.1:3848/api/cooperation/research/bridge";
 const QUOTA_WEB_SYNC_URL = "http://127.0.0.1:3848/api/cooperation/quota/web-sync";
-const EXT_VERSION = "1.1.0";
+const EXT_VERSION = "1.1.15";
 let busyJobId = null;
+let streamActive = false;
+let streamRetryTimer = null;
+let lastWebGenerating = false;
 
 async function pushWebQuotaUpdate(payload) {
   if (!payload || typeof payload !== "object") return;
@@ -12,9 +15,22 @@ async function pushWebQuotaUpdate(payload) {
   }).catch(() => {});
 }
 
+async function pushWebSessions(payload) {
+  if (!payload || !Array.isArray(payload.conversations)) return;
+  await fetch(`${BRIDGE_BASE}/sessions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  }).catch(() => {});
+}
+
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg?.type === "gwb_quota_update" && msg.payload) {
     pushWebQuotaUpdate(msg.payload);
+  } else if (msg?.type === "gwb_heartbeat") {
+    if (typeof msg.generating === "boolean") lastWebGenerating = msg.generating;
+    if (msg.web_sessions) pushWebSessions(msg.web_sessions);
+    pollOnce();
   }
 });
 
@@ -39,14 +55,21 @@ async function findOrOpenGeminiTab() {
 
 async function waitForTabReady(tabId, timeoutMs = 15000) {
   const deadline = Date.now() + timeoutMs;
+  let injected = false;
   while (Date.now() < deadline) {
     try {
       const pong = await chrome.tabs.sendMessage(tabId, { type: "gwb_ping" });
       if (pong && pong.ok) return true;
     } catch {
-      // content script still loading
+      // Tab was already open before extension loaded/reloaded — inject content.js dynamically
+      if (!injected && chrome.scripting?.executeScript) {
+        injected = true;
+        try {
+          await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
+        } catch {}
+      }
     }
-    await new Promise((r) => setTimeout(r, 500));
+    await new Promise((r) => setTimeout(r, 450));
   }
   return false;
 }
@@ -64,7 +87,8 @@ async function pollOnce() {
   try {
     const tabs = await chrome.tabs.query({ url: "https://gemini.google.com/*" });
     const tabUrl = tabs[0]?.url || "";
-    const url = `${BRIDGE_BASE}/poll?ext_ver=${encodeURIComponent(EXT_VERSION)}&tab_url=${encodeURIComponent(tabUrl)}`;
+    const busyParam = tabUrl && lastWebGenerating ? "1" : "0";
+    const url = `${BRIDGE_BASE}/poll?ext_ver=${encodeURIComponent(EXT_VERSION)}&tab_url=${encodeURIComponent(tabUrl)}&busy=${busyParam}`;
     const res = await fetch(url, { cache: "no-store" });
     if (!res.ok) return;
     const data = await res.json();
@@ -77,6 +101,15 @@ async function pollOnce() {
     busyJobId = job.id;
     try {
       const tab = await findOrOpenGeminiTab();
+      const targetUrl = String(job.target_url || "").trim();
+      if (targetUrl && targetUrl.startsWith("https://gemini.google.com/")) {
+        const curUrl = String(tab.url || "").split("?")[0].replace(/\/+$/, "");
+        const wantUrl = targetUrl.split("?")[0].replace(/\/+$/, "");
+        if (curUrl !== wantUrl) {
+          await chrome.tabs.update(tab.id, { url: targetUrl });
+          await new Promise((r) => setTimeout(r, 1400));
+        }
+      }
       const ready = await waitForTabReady(tab.id, 18000);
       if (!ready) {
         await reportComplete({
@@ -117,13 +150,90 @@ async function pollOnce() {
   }
 }
 
-// Keep lightweight heartbeat every 3s while service worker is active, plus 1-min alarm wake & 2-min silent quota sync
-setInterval(pollOnce, 3000);
+async function reinjectOpenGeminiTabs() {
+  if (!chrome.scripting?.executeScript) return;
+  try {
+    const tabs = await chrome.tabs.query({ url: "https://gemini.google.com/*" });
+    for (const tab of tabs) {
+      if (tab.id) {
+        chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ["content.js"] }).catch(() => {});
+      }
+    }
+  } catch {}
+}
+
+async function connectBridgeStream() {
+  if (streamActive) return;
+  streamActive = true;
+  if (streamRetryTimer) {
+    clearTimeout(streamRetryTimer);
+    streamRetryTimer = null;
+  }
+  try {
+    const tabs = await chrome.tabs.query({ url: "https://gemini.google.com/*" });
+    const tabUrl = tabs[0]?.url || "";
+    const url = `${BRIDGE_BASE}/stream?ext_ver=${encodeURIComponent(EXT_VERSION)}&tab_url=${encodeURIComponent(tabUrl)}`;
+    const res = await fetch(url, { cache: "no-store" });
+    if (!res.ok || !res.body) throw new Error("stream_failed");
+    // Immediately check if any queued job is waiting
+    pollOnce();
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      if (buf.includes("event: job")) {
+        buf = "";
+        pollOnce();
+      } else if (buf.length > 4096) {
+        buf = buf.slice(-512);
+      }
+    }
+  } catch {
+    // Server offline or restarting — retry automatically
+  } finally {
+    streamActive = false;
+    streamRetryTimer = setTimeout(connectBridgeStream, 2000);
+  }
+}
+
+chrome.tabs.onRemoved.addListener(() => {
+  pollOnce();
+});
+chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
+  if (changeInfo.status === "complete" && String(tab?.url || "").startsWith("https://gemini.google.com/")) {
+    pollOnce();
+  }
+});
+
+chrome.runtime.onInstalled.addListener(() => {
+  reinjectOpenGeminiTabs();
+  connectBridgeStream();
+  pollOnce();
+});
+chrome.runtime.onStartup.addListener(() => {
+  reinjectOpenGeminiTabs();
+  connectBridgeStream();
+  pollOnce();
+});
+
+// Keep lightweight heartbeat + SSE stream + 1-min alarm wake & silent quota sync
+setInterval(() => {
+  if (!streamActive) connectBridgeStream();
+  pollOnce();
+}, 4000);
 chrome.alarms.create("gwb_poll_keepalive", { periodInMinutes: 1 });
 chrome.alarms.create("gwb_quota_refresh", { periodInMinutes: 1 });
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === "gwb_poll_keepalive") pollOnce();
+  if (alarm.name === "gwb_poll_keepalive") {
+    connectBridgeStream();
+    pollOnce();
+  }
   if (alarm.name === "gwb_quota_refresh") triggerSilentGeminiQuotaRefresh();
 });
+reinjectOpenGeminiTabs();
+connectBridgeStream();
 pollOnce();
 setTimeout(triggerSilentGeminiQuotaRefresh, 4000);

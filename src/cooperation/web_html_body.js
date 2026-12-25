@@ -189,10 +189,16 @@ export function renderCooperationBody() {
             <input id="queueImageFileInput" type="file" multiple style="display:none;" />
             <span id="queueImageCountHint" class="card-meta" style="display:none;"></span>
           </div>
-          <button id="btnAddQueueSingle" class="btn ok sm" style="display:inline-flex; align-items:center; justify-content:center; gap:6px; padding:6px 14px;" type="button">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
-            <span id="btnAddQueueLabel">发送到 Gemini · ↵</span>
-          </button>
+          <div style="display:flex; align-items:center; gap:8px;">
+            <div id="queueChannelSwitch" class="queue-channel-seg" role="group" aria-label="发送通道">
+              <button type="button" class="queue-ch-btn active" data-queue-channel="app" title="发送到桌面端 Gemini.app"><span id="qchDotApp" class="qch-dot" aria-hidden="true"></span>Gemini.app</button>
+              <button type="button" class="queue-ch-btn" data-queue-channel="web" title="通过 Chrome 扩展直接发往 gemini.google.com（不唤起 Gemini.app）"><span id="qchDotWeb" class="qch-dot" aria-hidden="true"></span>网页版</button>
+            </div>
+            <button id="btnAddQueueSingle" class="btn ok sm" style="display:inline-flex; align-items:center; justify-content:center; gap:6px; padding:6px 14px;" type="button">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+              <span id="btnAddQueueLabel">发送到 Gemini · ↵</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -322,8 +328,8 @@ flowchart LR
   <!-- TAB: MCP SERVICE, STATUS, TOOLS, TUNNEL, PIN GATE & REVERSE RESEARCH BRIDGE -->
   <section id="view-mcp" class="view">
     <div class="mcp-top-bar">
-      <div class="mcp-top-bar-left" style="display:flex; flex-direction:column; gap:4px; align-items:flex-start;">
-        <div id="mcpPlainStatus" style="font-size:13px; font-weight:600;">○ 检测中…</div>
+      <div class="mcp-top-bar-left" style="display:flex; flex-direction:row; flex-wrap:wrap; gap:10px; align-items:center; min-width:0;">
+        <div id="mcpPlainStatus" style="font-size:13px; font-weight:600; white-space:nowrap;">○ 检测中…</div>
         <div id="mcpInlineLayers" class="mcp-inline-layers" aria-label="本地 MCP 与公网隧道状态">
           <span class="mcp-layer-chip is-off"><span class="mcp-layer-dot"></span><span>本地 MCP 服务 · 检测中</span></span><span class="mcp-layer-chip is-off"><span class="mcp-layer-dot"></span><span>公网隧道 · 检测中</span></span>
         </div>
@@ -341,15 +347,14 @@ flowchart LR
         <summary class="settings-advanced-summary"><span class="mcp-row-title">多智能体协同</span><span id="localAgentsSummaryMeta" class="card-meta mcp-row-meta">派单 &amp; 省额度查资料</span></summary>
         <div class="settings-advanced-body mcp-fold-inner">
           <div class="agent-list-bar">
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;">
-              <span class="agent-list-eyebrow">派单给本机 AI（Gemini → 其他 AI）</span>
-              <span id="localAgentsScanStatus" class="card-meta"></span>
-            </div>
+            <span class="agent-list-eyebrow">派单给本机 AI（Gemini → 其他 AI）</span>
             <div class="mcp-subcard-actions">
               <button id="btnLocalAgentsProbe" class="btn xs" type="button" title="仅手动点击触发：对已开启的命令行 AI 跑一条无害的「只回复 OK」连通性测试">一键探活</button>
-              <button id="btnLocalAgentsRefresh" class="btn xs ghost" type="button">↻ 重新检测</button>
+              <button id="btnLocalAgentsRefresh" class="btn xs primary" type="button" title="重新扫描本机已安装的 Top 18 CLI 与 Top 20 桌面端（与额度页共用同一套扫描）">↻ 重新检测</button>
             </div>
           </div>
+          <div id="localAgentsScanStatus" class="agent-scan-status"></div>
+          <div class="agent-link-note">与额度页共用同一套本机扫描：此处开关仅控制能否派活，查看额度请在「额度 → 管理模型」勾选。</div>
           <div id="localAgentsRoot"><div class="card-meta">展开后自动检测本机已安装的 AI 工具…</div></div>
 
           <div class="agent-list-bar" style="margin-top:10px;">
@@ -730,9 +735,10 @@ flowchart LR
   </div>
   <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
     <span id="feedbackPreviewHint" class="card-meta">填写描述后预览会自动更新；手动改过预览则以预览为准。</span>
-    <span style="display:flex; gap:8px;">
+    <span style="display:flex; gap:8px; flex-wrap:wrap;">
       <button id="btnFeedbackRegen" type="button" class="btn">重新生成预览</button>
-      <button id="btnFeedbackCopy" type="button" class="btn primary">复制报告</button>
+      <button id="btnFeedbackCopy" type="button" class="btn">复制报告</button>
+      <button id="btnFeedbackOpenGithub" type="button" class="btn primary">前往 GitHub 提交工单 ↗</button>
     </span>
   </div>
 </dialog>
@@ -1013,6 +1019,15 @@ flowchart LR
                 <input id="chkMcpFeatureEnabled" type="checkbox" />
                 <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
               </label>
+            </div>
+          </div>
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <div class="settings-row-label">Gemini 网页版浏览器扩展</div>
+              <div class="settings-row-desc">仅连接 gemini.google.com 与本机面板：支持队列直发网页版（文字/图片）与同步网页会话、后台全自动承接其他 AI 查资料、以及静默同步 Gemini 网页版 5h / 周额度。不安装也可使用本地 Gemini.app。</div>
+            </div>
+            <div class="settings-row-actions">
+              <button id="btnSettingsWebExtGuide" class="btn xs" type="button" title="查看 Chrome 扩展安装步骤并一键打开扩展目录">安装引导</button>
             </div>
           </div>
         </div>

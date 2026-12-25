@@ -1577,7 +1577,15 @@ export const CLIENT_SCRIPT_PART = `(() => {
         } else if (status?.trackError) {
           toast("同步入库失败：" + status.trackError);
         } else if (!status?.hasActiveWindow) {
-          toast("Gemini.app 窗口当前未显示，请先显示 Gemini 窗口并展开左侧边栏后再点同步");
+          const webSess = await api("/api/cooperation/research/bridge/sessions").catch(() => null);
+          const webOnline = Boolean(webSess?.web_bridge?.online && webSess?.web_bridge?.tab_url);
+          const webCnt = webOnline && Array.isArray(webSess?.conversations) ? webSess.conversations.length : 0;
+          if (webCnt > 0) {
+            await loadState();
+            toast("✓ 已从 Gemini 网页版同步 " + webCnt + " 条会话（Gemini.app 未打开）");
+          } else {
+            toast("未检测到已打开的 Gemini.app 窗口或 Gemini 网页版标签页，请先打开其中一个后再同步");
+          }
         } else if (foundCnt > 0) {
           const added = status?.trackResult?.created_count || 0;
           const updated = status?.trackResult?.updated_count || 0;

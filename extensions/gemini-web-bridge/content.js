@@ -78,11 +78,11 @@
       return;
     }
     composer.textContent = "";
-    document.execCommand("insertText", false, text);
-    if (!composer.textContent || composer.textContent.trim().length < Math.min(20, text.length)) {
+    const ok = document.execCommand("insertText", false, text);
+    if (!ok || !composer.textContent || composer.textContent.trim().length < Math.min(10, text.trim().length)) {
       composer.textContent = text;
+      composer.dispatchEvent(new Event("input", { bubbles: true }));
     }
-    composer.dispatchEvent(new InputEvent("input", { bubbles: true, data: text }));
   }
 
   async function runResearchJob(job) {
@@ -100,18 +100,57 @@
       };
     }
 
-    const beforeCount = collectAssistantMessages().length;
-    await attachFilesViaPaste(composer, job.attachments || []);
-    insertTextIntoComposer(composer, job.full_prompt || "");
-    await new Promise((r) => setTimeout(r, 350));
+    if (job.mode === "chat" && isGenerating()) {
+      return {
+        ok: false,
+        error: "web_busy",
+      };
+    }
 
-    const sendBtn = findSendButton();
-    if (sendBtn && !sendBtn.disabled) {
-      sendBtn.click();
-    } else {
+    const beforeCount = collectAssistantMessages().length;
+    const hasAtts = Array.isArray(job.attachments) && job.attachments.length > 0;
+    await attachFilesViaPaste(composer, job.attachments || []);
+    const textToSend = (job.mode === "chat" ? (job.prompt || job.full_prompt || "") : (job.full_prompt || job.prompt || "")).trim();
+    if (textToSend) {
+      insertTextIntoComposer(composer, textToSend);
+    }
+    // Wait for Angular to enable the send button (up to 4s when images are attached, 1.5s for text)
+    await new Promise((r) => setTimeout(r, 120));
+    const waitEnd = Date.now() + (hasAtts ? 4000 : 1500);
+    let sendBtn = findSendButton();
+    while (Date.now() < waitEnd && (isGenerating() || !sendBtn || sendBtn.disabled || sendBtn.getAttribute("aria-disabled") === "true")) {
+      await new Promise((r) => setTimeout(r, 150));
+      sendBtn = findSendButton();
+    }
+    const triggerSend = () => {
+      const btn = findSendButton();
+      if (btn && !btn.disabled && btn.getAttribute("aria-disabled") !== "true") {
+        btn.click();
+        return true;
+      }
       composer.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }),
+        new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }),
       );
+      return false;
+    };
+    triggerSend();
+
+    // Direct queue chat mode: verify composer actually cleared OR Gemini started generating before confirming!
+    if (job.mode === "chat") {
+      const verifyDeadline = Date.now() + 2600;
+      let retried = false;
+      while (Date.now() < verifyDeadline) {
+        await new Promise((r) => setTimeout(r, 200));
+        const curText = (composer.tagName === "TEXTAREA" ? composer.value : (composer.innerText || composer.textContent || "")).trim();
+        if (isGenerating() || (!hasAtts && curText.length === 0) || (hasAtts && curText.length === 0 && !document.querySelector('img[src^="blob:"], .file-preview, [data-test-id*="image-preview"]'))) {
+          return { ok: true, result_markdown: "已发送至 Gemini 网页版" };
+        }
+        if (!retried && Date.now() > verifyDeadline - 1400) {
+          retried = true;
+          triggerSend();
+        }
+      }
+      return { ok: false, error: "Gemini 网页版未确认发送，已保留在队列中重试" };
     }
 
     // Wait up to 3 minutes for Gemini Web to finish streaming and stabilize
@@ -193,4 +232,88 @@
     }
     return false;
   });
+
+  function collectWebConversations() {
+    const seen = new Set();
+    const list = [];
+    const curPath = location.pathname || "";
+    const curMatch = curPath.match(/\/app\/([a-zA-Z0-9_-]{6,})/);
+    const curId = curMatch ? curMatch[1] : "";
+
+    // 1) Scan both anchor links (/app/<id>) AND Angular sidebar conversation items ([data-test-id="conversation"])
+    const nodes = document.querySelectorAll('a[href*="/app/"], [data-test-id="conversation"], .conversation-items-container [role="button"], conversations-list [role="listitem"]');
+    for (const el of nodes) {
+      const a = el.tagName === "A" ? el : el.querySelector?.('a[href*="/app/"]');
+      const href = a?.getAttribute?.("href") || el.getAttribute?.("href") || "";
+      let id = "";
+      const hm = href.match(/\/app\/([a-zA-Z0-9_-]{6,})/);
+      if (hm) {
+        id = hm[1];
+      } else {
+        // Gemini Angular sidebar stores conversation id in jslog attribute like 'c_45949ac872964572'
+        const jslog = el.getAttribute?.("jslog") || el.closest?.("[jslog]")?.getAttribute?.("jslog") || "";
+        const jm = jslog.match(/["'\[]c_([a-zA-Z0-9_-]{8,})/);
+        if (jm) id = jm[1];
+      }
+      if (!id || seen.has(id)) continue;
+      const titleEl = el.querySelector?.('.conversation-title, .gds-label-l, [class*="title"]') || el;
+      const title = (titleEl.innerText || titleEl.textContent || "")
+        .replace(/\b(?:more_vert|more_horiz|push_pin|keep_off|keep|delete|edit|pin_drop|star|star_border)\b/gi, "")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (!title || title.length < 1) continue;
+      seen.add(id);
+      list.push({
+        id,
+        title: title.slice(0, 80),
+        url: "https://gemini.google.com/app/" + id,
+        active: curId === id,
+      });
+      if (list.length >= 40) break;
+    }
+
+    // 2) Always include the current open /app/<id> chat even if sidebar is collapsed
+    if (curId && !seen.has(curId)) {
+      const docTitle = (document.title || "").replace(/\s*[-–—|]\s*Google\s*Gemini.*$/i, "").replace(/^Gemini\s*[-–—:]?\s*/i, "").trim();
+      list.unshift({
+        id: curId,
+        title: (docTitle || ("网页会话 " + curId.slice(0, 6))).slice(0, 80),
+        url: "https://gemini.google.com/app/" + curId,
+        active: true,
+      });
+    }
+    return list;
+  }
+
+  let lastSessionsSig = "";
+  let lastSessionsPushAt = 0;
+  let lastGeneratingState = null;
+  // Keep MV3 Service Worker awake and polling whenever a Gemini Web tab is open
+  function pingBackground() {
+    try {
+      const convs = collectWebConversations();
+      const generating = isGenerating();
+      const sig = location.pathname + "|" + convs.map((c) => c.id + ":" + c.title).join(";");
+      const msg = { type: "gwb_heartbeat", generating };
+      const now = Date.now();
+      if (convs.length && (sig !== lastSessionsSig || now - lastSessionsPushAt >= 15000)) {
+        lastSessionsSig = sig;
+        lastSessionsPushAt = now;
+        msg.web_sessions = { conversations: convs, active_url: location.href };
+      }
+      lastGeneratingState = generating;
+      chrome.runtime.sendMessage(msg).catch?.(() => {});
+    } catch {}
+  }
+  pingBackground();
+  setInterval(pingBackground, 2000);
+  // Fast 700ms watcher so flipping generating true->false immediately notifies the queue
+  setInterval(() => {
+    try {
+      const g = isGenerating();
+      if (lastGeneratingState !== null && g !== lastGeneratingState) {
+        pingBackground();
+      }
+    } catch {}
+  }, 700);
 })();

@@ -287,6 +287,9 @@ export function getDb() {
   if (!queueCols.some((col) => col.name === "is_paused")) {
     db.exec("ALTER TABLE queue_items ADD COLUMN is_paused INTEGER NOT NULL DEFAULT 0;");
   }
+  if (!queueCols.some((col) => col.name === "target_channel")) {
+    db.exec("ALTER TABLE queue_items ADD COLUMN target_channel TEXT NOT NULL DEFAULT '';");
+  }
 
   // Safe schema migrations for folders (Folder-as-Project)
   const folderCols = db.prepare("PRAGMA table_info(folders)").all();
@@ -1487,6 +1490,7 @@ function formatQueueRow(row) {
     verify_snapshot: row.verify_snapshot || "",
     verify_fingerprint: row.verify_fingerprint || "",
     is_paused: Boolean(row.is_paused),
+    target_channel: row.target_channel === "web" || row.target_channel === "app" ? row.target_channel : "",
     sort_order: Number(row.sort_order || 0),
     created_at: row.created_at,
     updated_at: row.updated_at,
@@ -1547,6 +1551,7 @@ export function addQueueItem({
   verify_snapshot = "",
   verify_fingerprint = "",
   is_paused = false,
+  target_channel = "",
   status = "pending",
 }) {
   const db = getDb();
@@ -1588,12 +1593,13 @@ export function addQueueItem({
   // Only pending (normal enqueue) or sent (already delivered directly,
   // e.g. new-chat send carrying a Verify Gate) may be created directly;
   // a sent item is never dispatched again, so it cannot duplicate-send.
-  const initialStatus = status === "sent" ? "sent" : "pending";
+  const initialStatus = status === "sent" ? "sent" : status === "done" ? "done" : "pending";
+  const initialChannel = target_channel === "web" || target_channel === "app" ? target_channel : "";
   const initialVerifyStatus = String(verify_status || "").trim()
     || (initialStatus === "sent" && String(verify_cmd || "").trim() ? "pending" : "");
   db.prepare(
-    `INSERT INTO queue_items (id, content, status, result_summary, updated_by, session_key, session_title, gemini_conv_id, image_path, images_json, attachments_json, plan_file, plan_line_text, folder_id, verify_cmd, verify_cwd, max_retries, retry_count, verify_status, verify_snapshot, verify_fingerprint, is_paused, sort_order, created_at, updated_at)
-     VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO queue_items (id, content, status, result_summary, updated_by, session_key, session_title, gemini_conv_id, image_path, images_json, attachments_json, plan_file, plan_line_text, folder_id, verify_cmd, verify_cwd, max_retries, retry_count, verify_status, verify_snapshot, verify_fingerprint, is_paused, target_channel, sort_order, created_at, updated_at)
+     VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     clean,
@@ -1616,6 +1622,7 @@ export function addQueueItem({
     String(verify_snapshot || "").trim(),
     String(verify_fingerprint || "").trim(),
     is_paused ? 1 : 0,
+    initialChannel,
     order,
     ts,
     ts,
@@ -1685,7 +1692,7 @@ export function reorderQueueItems(orderedIds = []) {
 
 export function updateQueueItem(
   id,
-  { content, status, sort_order, append_to_tail, result_summary, updated_by, session_key, session_title, gemini_conv_id, images, keep_image_indices, attachments, keep_attachment_indices, cleanup_attachments, verify_cmd, verify_cwd, max_retries, retry_count, verify_status, verify_snapshot, verify_fingerprint, is_paused },
+  { content, status, sort_order, append_to_tail, result_summary, updated_by, session_key, session_title, gemini_conv_id, images, keep_image_indices, attachments, keep_attachment_indices, cleanup_attachments, verify_cmd, verify_cwd, max_retries, retry_count, verify_status, verify_snapshot, verify_fingerprint, is_paused, target_channel },
 ) {
   const db = getDb();
   const existing = db.prepare("SELECT * FROM queue_items WHERE id = ?").get(id);
@@ -1813,9 +1820,12 @@ export function updateQueueItem(
   const nextVerifySnapshot = verify_snapshot !== undefined ? String(verify_snapshot || "").trim() : existing.verify_snapshot || "";
   const nextVerifyFingerprint = verify_fingerprint !== undefined ? String(verify_fingerprint || "").trim() : existing.verify_fingerprint || "";
   const nextPaused = is_paused !== undefined ? (is_paused ? 1 : 0) : (existing.is_paused ? 1 : 0);
+  const nextChannel = target_channel !== undefined
+    ? (target_channel === "web" || target_channel === "app" ? target_channel : "")
+    : (existing.target_channel || "");
   db.prepare(
     `UPDATE queue_items
-     SET content = ?, status = ?, result_summary = ?, updated_by = ?, session_key = ?, session_title = ?, gemini_conv_id = ?, image_path = ?, images_json = ?, attachments_json = ?, verify_cmd = ?, verify_cwd = ?, max_retries = ?, retry_count = ?, verify_status = ?, verify_snapshot = ?, verify_fingerprint = ?, is_paused = ?, sort_order = ?, updated_at = ?
+     SET content = ?, status = ?, result_summary = ?, updated_by = ?, session_key = ?, session_title = ?, gemini_conv_id = ?, image_path = ?, images_json = ?, attachments_json = ?, verify_cmd = ?, verify_cwd = ?, max_retries = ?, retry_count = ?, verify_status = ?, verify_snapshot = ?, verify_fingerprint = ?, is_paused = ?, target_channel = ?, sort_order = ?, updated_at = ?
      WHERE id = ?`,
   ).run(
     nextContent,
@@ -1836,6 +1846,7 @@ export function updateQueueItem(
     nextVerifySnapshot,
     nextVerifyFingerprint,
     nextPaused,
+    nextChannel,
     nextOrder,
     nowIso(),
     id,

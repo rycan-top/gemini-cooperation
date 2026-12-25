@@ -1655,17 +1655,32 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     prevEl.value = report;
     feedbackPreviewEdited = false;
   }
-  document.getElementById("btnFeedbackReport")?.addEventListener("click", async () => {
+  async function openFeedbackDialogWithTemplate(prefillText = "") {
     const dlg = document.getElementById("feedbackDialog");
     if (!dlg) return;
+    const descEl = document.getElementById("feedbackDescInput");
+    if (descEl && prefillText) descEl.value = prefillText;
     try {
       await regenFeedbackPreview();
       if (!dlg.open) dlg.showModal();
-      document.getElementById("feedbackDescInput")?.focus();
+      descEl?.focus();
     } catch (err) {
       toast("生成报告失败：" + (err?.message || err));
     }
-  });
+  }
+  window.openToolRequestTicket = function openToolRequestTicket(fromArea = "") {
+    const areaLine = fromArea ? ("来源页面：" + fromArea + "\\n") : "";
+    openFeedbackDialogWithTemplate(
+      "[申请适配新 AI 工具]\\n" +
+      areaLine +
+      "工具名称：\\n" +
+      "类型（CLI / 桌面客户端）：\\n" +
+      "终端启动命令或 App 名：\\n" +
+      "官网 / 文档链接：\\n" +
+      "期望能力（额度监控 / 多智能体派单）：\\n"
+    );
+  };
+  document.getElementById("btnFeedbackReport")?.addEventListener("click", () => openFeedbackDialogWithTemplate(""));
   document.getElementById("feedbackDescInput")?.addEventListener("input", () => {
     if (feedbackPreviewEdited) return;
     if (feedbackRegenTimer) clearTimeout(feedbackRegenTimer);
@@ -1696,6 +1711,25 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     } catch (err) {
       toast("复制失败：" + (err?.message || err));
     }
+  });
+  document.getElementById("btnFeedbackOpenGithub")?.addEventListener("click", async () => {
+    const desc = (document.getElementById("feedbackDescInput")?.value || "").trim();
+    const text = (document.getElementById("feedbackPreviewInput")?.value || desc || "").trim();
+    if (!text) {
+      toast("报告为空，先填写问题描述");
+      return;
+    }
+    try { await copyText(text); } catch {}
+    const firstLine = (desc.split(/\\r?\\n/).find(l => l.trim()) || "用户反馈 / 适配申请").trim().slice(0, 80);
+    const bodyParam = text.length > 3500 ? (text.slice(0, 3500) + "\\n\\n（完整报告已自动复制到剪贴板，可直接粘贴补充）") : text;
+    const url = "https://github.com/rycan-top/gemini-cooperation/issues/new?title=" +
+      encodeURIComponent(firstLine) + "&body=" + encodeURIComponent(bodyParam);
+    if (window.webkit?.messageHandlers?.openExternalUrl) {
+      window.webkit.messageHandlers.openExternalUrl.postMessage({ url });
+    } else {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+    toast("✓ 已打开 GitHub 新建工单页面（完整内容也已复制到剪贴板）");
   });
 
   document.getElementById("btnOnbOpenAx")?.addEventListener("click", () => {

@@ -48,7 +48,7 @@ export async function runGit(cwd, args, timeout = 12_000) {
   return { stdout: String(stdout || ""), stderr: String(stderr || "") };
 }
 
-export function sendMacNotification(title, message, sound = "Glass") {
+export function sendMacNotification(title, message, sound = "Tink") {
   // Cross-platform: macOS notification / Windows toast / Linux notify-send.
   // Best effort only; resolves an unsupported marker instead of throwing.
   return sendNotification(title, message, { sound }).catch(() => ({

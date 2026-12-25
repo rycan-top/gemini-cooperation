@@ -10,6 +10,7 @@ import { promisify } from "node:util";
 import { getAuditLogPath } from "../audit.js";
 import { normalizeMcpCaller } from "../caller_context.js";
 import { homeDir } from "../platform.js";
+import { findCliBinary, pathExists } from "../local_tools_scanner.js";
 
 const execFileAsync = promisify(execFile);
 const KEYCHAIN_SERVICE = "com.gemini.cooperation.providers";
@@ -269,6 +270,8 @@ export const EXTRA_DETECTABLE_PROVIDERS = [
   { id: "openrouter", name: "OpenRouter", adapter: "balance_api", baseUrl: "https://openrouter.ai/api" },
   { id: "siliconflow", name: "SiliconFlow", adapter: "balance_api", baseUrl: "https://api.siliconflow.cn" },
   { id: "opencode", name: "OpenCode Go", adapter: "opencode_go", baseUrl: "https://opencode.ai/zen/go/v1" },
+  { id: "command-code", name: "Command Code", adapter: "manual", baseUrl: "" },
+  { id: "github-copilot", name: "GitHub Copilot", adapter: "manual", baseUrl: "" },
   { id: "cursor", name: "Cursor", adapter: "manual", baseUrl: "" },
   { id: "windsurf", name: "Windsurf", adapter: "manual", baseUrl: "" },
   { id: "trae", name: "Trae", adapter: "manual", baseUrl: "" },
@@ -276,42 +279,10 @@ export const EXTRA_DETECTABLE_PROVIDERS = [
   { id: "workbuddy", name: "WorkBuddy AI", adapter: "manual", baseUrl: "" },
 ];
 
-function pathExists(p) {
-  try { return Boolean(p) && fs.existsSync(p); } catch { return false; }
-}
-
-function findCliBinaryInPath(binName, { platform = process.platform, env = process.env, home = homeDir() } = {}) {
-  const delim = platform === "win32" ? ";" : ":";
-  const pathDirs = String(env?.PATH || env?.Path || "").split(delim).filter(Boolean);
-  const extraDirs = platform === "win32"
-    ? [
-        path.join(home, ".local", "bin"),
-        env?.APPDATA ? path.join(env.APPDATA, "npm") : path.join(home, "AppData", "Roaming", "npm"),
-        env?.LOCALAPPDATA ? path.join(env.LOCALAPPDATA, "Microsoft", "WinGet", "Links") : path.join(home, "AppData", "Local", "Microsoft", "WinGet", "Links"),
-      ]
-    : [
-        path.join(home, ".local", "bin"),
-        "/opt/homebrew/bin",
-        "/usr/local/bin",
-      ];
-  if (platform !== "win32") {
-    try {
-      const nvmRoot = path.join(home, ".nvm", "versions", "node");
-      if (fs.existsSync(nvmRoot)) {
-        for (const ver of fs.readdirSync(nvmRoot)) {
-          extraDirs.push(path.join(nvmRoot, ver, "bin"));
-        }
-      }
-    } catch {}
-  }
-  const names = platform === "win32" ? [`${binName}.cmd`, `${binName}.exe`, binName] : [binName];
-  for (const dir of [...pathDirs, ...extraDirs]) {
-    for (const n of names) {
-      const cand = path.join(dir, n);
-      if (pathExists(cand)) return cand;
-    }
-  }
-  return "";
+function findCliBinaryInPath(binNameOrList, { platform = process.platform, env = process.env, home = homeDir(), systemDirs = null } = {}) {
+  const names = Array.isArray(binNameOrList) ? binNameOrList : [binNameOrList];
+  const hit = findCliBinary(names, { platform, env, home, systemDirs });
+  return hit?.binary || "";
 }
 
 function detectDeepSeekViaClaudeSettings(home) {
@@ -325,7 +296,7 @@ function detectDeepSeekViaClaudeSettings(home) {
   }
 }
 
-export function scanInstalledProviders({ homeOverride = "", appsDirOverride = "", skipEnv = false, platformOverride = "", envOverride = null } = {}) {
+export function scanInstalledProviders({ homeOverride = "", appsDirOverride = "", skipEnv = false, platformOverride = "", envOverride = null, systemDirsOverride = null } = {}) {
   const platform = platformOverride || process.platform;
   const isWin = platform === "win32";
   const isHermetic = !homeOverride && !appsDirOverride && !platformOverride && Boolean(process.env.GC_PROVIDERS_DIR);
@@ -336,7 +307,7 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
   const appsDir = appsDirOverride || (isWin ? path.join(localAppData, "Programs") : "/Applications");
   const appPath = (name) => path.join(appsDir, name);
   const winAppPath = (...segs) => path.join(appsDir, ...segs);
-  const cliHit = (bin) => Boolean(findCliBinaryInPath(bin, { platform, env, home }));
+  const cliHit = (bin) => Boolean(findCliBinaryInPath(bin, { platform, env, home, systemDirs: systemDirsOverride !== null ? systemDirsOverride : (skipEnv ? [] : null) }));
   const cfg = loadProvidersConfig();
   const keyMap = new Map();
   for (const p of cfg.providers) {
@@ -356,6 +327,7 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
     {
       id: "openai",
       name: "GPT / Codex",
+      agentId: "codex",
       adapter: "balance_api",
       baseUrl: "https://api.openai.com",
       quotaMode: "本地自动读 5h/周限额",
@@ -373,6 +345,7 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
     {
       id: "anthropic",
       name: "Claude",
+      agentId: "claude",
       adapter: "manual",
       baseUrl: "https://api.anthropic.com",
       quotaMode: "本地配置/对话检测 + 校准",
@@ -508,6 +481,7 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
       baseUrl: "https://api.x.ai",
       quotaMode: "Key 连通性 + 校准",
       checks: isHermetic ? [] : [
+        ["grok CLI", cliHit("grok")],
         ["~/.xai", pathExists(path.join(home, ".xai")) || pathExists(path.join(home, ".grok"))],
         ["XAI_API_KEY", Boolean(env.XAI_API_KEY)],
         ["已配 Key", Boolean(keyMap.get("xai"))],
@@ -516,11 +490,13 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
     {
       id: "cursor",
       name: "Cursor",
+      agentId: "cursor",
       adapter: "manual",
       baseUrl: "",
       quotaMode: "本机检测 + 订阅校准",
       extra: true,
       checks: isHermetic ? [] : [
+        ["cursor-agent CLI", cliHit(["cursor-agent", "cursor"])],
         ...(isWin
           ? [
               ["Cursor.exe", pathExists(winAppPath("cursor", "Cursor.exe")) || pathExists(winAppPath("Cursor", "Cursor.exe"))],
@@ -599,15 +575,45 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
     {
       id: "opencode",
       name: "OpenCode Go",
+      agentId: "opencode",
       adapter: "opencode_go",
       baseUrl: "https://opencode.ai/zen/go/v1",
       quotaMode: "5h / 7天 / 本月窗口",
       extra: true,
       checks: isHermetic ? [] : [
+        ["opencode CLI", cliHit("opencode")],
+        ["~/.opencode", pathExists(path.join(home, ".opencode"))],
         ["~/.local/share/opencode/auth.json", pathExists(path.join(env.XDG_DATA_HOME || path.join(home, ".local", "share"), "opencode", "auth.json"))],
         ["~/.config/opencode/auth.json", pathExists(path.join(home, ".config", "opencode", "auth.json"))],
         ["~/.opencode/auth.json", pathExists(path.join(home, ".opencode", "auth.json"))],
         ["已配 Key", Boolean(keyMap.get("opencode"))],
+      ],
+    },
+    {
+      id: "command-code",
+      name: "Command Code",
+      agentId: "command-code",
+      adapter: "manual",
+      baseUrl: "",
+      quotaMode: "无官方额度接口 · 支持手动校准",
+      extra: true,
+      checks: isHermetic ? [] : [
+        ["command-code CLI", cliHit(["command-code", "commandCode", ...(isWin ? [] : ["cmd"])])],
+        ["~/.command-code", pathExists(path.join(home, ".command-code")) || pathExists(path.join(home, ".commandcode")) || pathExists(path.join(home, ".config", "command-code"))],
+        ["COMMAND_CODE_API_KEY", Boolean(env.COMMAND_CODE_API_KEY)],
+      ],
+    },
+    {
+      id: "github-copilot",
+      name: "GitHub Copilot",
+      agentId: "copilot",
+      adapter: "manual",
+      baseUrl: "",
+      quotaMode: "本机 CLI 检测 · 支持手动校准",
+      extra: true,
+      checks: isHermetic ? [] : [
+        ["copilot CLI", cliHit("copilot")],
+        ["~/.config/github-copilot", pathExists(path.join(home, ".config", "github-copilot"))],
       ],
     },
   ];
@@ -617,6 +623,7 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
     return {
       id: s.id,
       name: s.name,
+      ...(s.agentId ? { agentId: s.agentId } : {}),
       adapter: s.adapter,
       baseUrl: s.baseUrl,
       quotaMode: s.quotaMode,

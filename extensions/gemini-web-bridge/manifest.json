@@ -1,15 +1,27 @@
 {
   "manifest_version": 3,
-  "name": "Gemini Web Bridge & Auto Quota Sync (Mac MCP Cooperation)",
-  "version": "1.1.0",
-  "description": "Localhost-only bridge for (1) zero-click silent background quota sync from Gemini Web, Google One, Flow, Colab & Jules to Mac MCP Cooperation, and (2) reverse research delegation.",
-  "permissions": ["tabs", "alarms"],
+  "name": "Gemini Cooperation",
+  "short_name": "Gemini Coop",
+  "version": "1.1.15",
+  "description": "Gemini Cooperation 浏览器扩展：仅连接 gemini.google.com 与本机面板，支持网页版直发消息/图片、同步会话、自动查资料与额度同步。",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "Gemini Cooperation",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "permissions": ["tabs", "alarms", "scripting"],
   "host_permissions": [
     "https://gemini.google.com/*",
-    "https://one.google.com/*",
-    "https://labs.google/*",
-    "https://colab.research.google.com/*",
-    "https://jules.google.com/*",
     "http://127.0.0.1:3848/*"
   ],
   "background": {
@@ -25,16 +37,6 @@
     {
       "matches": ["https://gemini.google.com/*"],
       "js": ["content.js"],
-      "run_at": "document_idle"
-    },
-    {
-      "matches": [
-        "https://one.google.com/*",
-        "https://labs.google/*",
-        "https://colab.research.google.com/*",
-        "https://jules.google.com/*"
-      ],
-      "js": ["quota_collector.js"],
       "run_at": "document_idle"
     }
   ]

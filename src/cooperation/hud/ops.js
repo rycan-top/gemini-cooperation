@@ -580,7 +580,31 @@
         '<span class="mcp-layer-dot"></span><span>' + esc(tunnelText) + '</span>' +
       '</button>';
 
-    layersEl.innerHTML = localChip + tunnelChip;
+    const wbTop = researchState?.web_bridge || {};
+    const webExtOnline = Boolean(wbTop.online);
+    const webHasTab = Boolean(wbTop.online && wbTop.tab_url);
+    const webExtCls = webHasTab ? "is-ok" : (webExtOnline ? "is-warn" : "is-off");
+    const webExtLabel = webHasTab
+      ? "Web 浏览器扩展 · 在线"
+      : (webExtOnline ? "Web 浏览器扩展 · 待开网页" : "Web 浏览器扩展 · 未连接");
+    const webExtTitle = webHasTab
+      ? "Gemini 网页版浏览器扩展已连接 gemini.google.com（点击查看说明）"
+      : (webExtOnline ? "浏览器扩展已连接，但尚未打开 gemini.google.com 标签页（点击查看说明）" : "Gemini 网页版浏览器扩展未连接（点击查看安装引导）");
+    const webExtChip =
+      '<button id="btnInlineWebExtChip" type="button" class="mcp-layer-chip ' + webExtCls + '" title="' + esc(webExtTitle) + '">' +
+        '<span class="mcp-layer-dot"></span><span>' + webExtLabel + '</span>' +
+      '</button>';
+
+    layersEl.innerHTML = localChip + tunnelChip + webExtChip;
+
+    if (typeof window.__updateQueueChannelDots === "function") {
+      window.__updateQueueChannelDots({ webOnline: webExtOnline, webHasTab });
+    }
+
+    document.getElementById("btnInlineWebExtChip")?.addEventListener("click", () => {
+      const dlg = document.getElementById("webExtGuideDialog");
+      try { dlg?.showModal(); } catch { dlg?.setAttribute("open", "open"); }
+    });
 
     document.getElementById("btnInlineStartLocalMcp")?.addEventListener("click", async () => {
       if (mcpStartingLocal) return;
@@ -868,7 +892,7 @@
     const slot = document.getElementById("researchJobsQueueSlot");
     if (!slot) return;
     const jobs = Array.isArray(researchState?.jobs) ? researchState.jobs : [];
-    const active = jobs.filter((j) => ["queued_for_app", "queued_for_web", "running", "needs_attention"].includes(j.status));
+    const active = jobs.filter((j) => j.mode !== "chat" && ["queued_for_app", "queued_for_web", "running", "needs_attention"].includes(j.status));
     if (!active.length) {
       slot.innerHTML = "";
       return;
@@ -909,63 +933,40 @@
     }
 
     const wb = researchState.web_bridge || {};
-    const jobs = Array.isArray(researchState.jobs) ? researchState.jobs.slice(0, 5) : [];
-
-    const jobsHtml = jobs.length
-      ? '<div class="rj-jobs-list">' +
-          jobs.map((j) => {
-            const srcClient = String(j.source_client || "").trim();
-            const srcBadge = srcClient
-              ? '<span class="tag-quiet" style="display:inline-flex;align-items:center;gap:4px;">' +
-                  agentBrandIconHtml({ id: srcClient, label: srcClient }) +
-                  '<span>' + esc(srcClient) + '</span>' +
-                '</span>'
-              : "";
-            return (
-              '<div class="rj-job-item">' +
-                statusBadge(j.status) +
-                srcBadge +
-                '<span class="rj-job-title">' + esc(j.title) + '</span>' +
-                '<span class="tag-quiet">→ ' + esc(j.target === "gemini_web" ? "Web" : "App") + '</span>' +
-                (j.status === "completed"
-                  ? '<button class="btn xs" type="button" data-rj-view="' + esc(j.id) + '">看结论</button>'
-                  : '<button class="btn xs" type="button" data-rj-copy="' + esc(j.id) + '" title="复制完整提问粘贴到 Gemini.app">复制给 Gemini</button>' +
-                    '<button class="btn xs primary" type="button" data-rj-complete="' + esc(j.id) + '">粘贴结论回传</button>') +
-              '</div>'
-            );
-          }).join("") +
-        '</div>'
-      : '<div class="rj-empty-bar">还没有任务记录 · 点右上角「试发一条任务」可以立刻体验完整流程</div>';
-
+    const defTarget = researchState.default_target === "gemini_web" || researchState.default_target === "gemini_app"
+      ? researchState.default_target
+      : "auto";
     const localMcpUrl = "http://127.0.0.1:3847/mcp";
-    const claudeAddCmd = "claude mcp add --transport http gemini-cooperation " + localMcpUrl;
     const mcpJsonSnippet = JSON.stringify({ mcpServers: { "gemini-cooperation": { url: localMcpUrl } } }, null, 2);
     const samplePrompt = "调用 start_gemini_research，把当前核心代码打包交给 Gemini 帮我调研架构与改动方案，拿到结论后再由你实现。";
+
+    const step3Desc = defTarget === "gemini_web"
+      ? "当前已指定走网页版：由 Web 扩展在 gemini.google.com 后台自动跑完并直接返回结论。"
+      : defTarget === "gemini_app"
+        ? "当前已指定走本地 Gemini.app：任务入队列交给桌面 App 执行，写入 RESEARCH_NOTE.md 后自动回收结论。"
+        : (wb.online
+            ? "当前为自动模式（Web 扩展在线）：优先由 Web 扩展在 gemini.google.com 后台跑完直返，离线时自动退回本地 Gemini.app。"
+            : "当前为自动模式（Web 扩展未连接）：自动走本地 Gemini.app 执行并监听 RESEARCH_NOTE.md 回收；装好扩展后优先走网页版。");
 
     root.innerHTML =
       '<div class="rj-bridge-card">' +
         '<div class="rj-channel-strip">' +
-          '<div class="rj-channel-pill is-ready">' +
-            '<span class="prov-brand-svg sm"><img src="/cooperation/hud/assets/icons/gemini-color.svg" alt="" /></span>' +
-            '<span>Gemini.app 队列</span>' +
-            '<span class="rj-pill-st is-ok"><span class="ink-dot ok"></span>就绪</span>' +
+          '<div class="rj-target-switch" title="选择其他 AI 委派调研时的默认执行通道（未指定时默认自动）">' +
+            '<span class="rj-target-label">默认通道</span>' +
+            '<div class="rj-target-seg" role="group" aria-label="默认执行通道">' +
+              '<button type="button" class="rj-target-btn' + (defTarget === 'auto' ? ' is-active' : '') + '" data-rj-target="auto">自动</button>' +
+              '<button type="button" class="rj-target-btn' + (defTarget === 'gemini_web' ? ' is-active' : '') + '" data-rj-target="gemini_web">网页版</button>' +
+              '<button type="button" class="rj-target-btn' + (defTarget === 'gemini_app' ? ' is-active' : '') + '" data-rj-target="gemini_app">Gemini.app</button>' +
+            '</div>' +
           '</div>' +
-          '<div class="rj-channel-pill' + (wb.online ? ' is-ready' : '') + '">' +
-            '<span class="rj-web-ico">🌐</span>' +
-            '<span>Web 浏览器扩展</span>' +
-            '<span class="rj-pill-st' + (wb.online ? ' is-ok' : '') + '"><span class="ink-dot' + (wb.online ? ' ok' : '') + '"></span>' + (wb.online ? '在线' : '未连接') + '</span>' +
-            (!wb.online ? '<button type="button" class="btn xs ghost" id="btnOpenWebExtGuide" style="margin-left:2px;padding:1px 6px;">安装引导</button>' : '') +
-          '</div>' +
-          '<span style="flex:1;"></span>' +
-          '<button type="button" class="btn xs" id="btnTestResearchJob">试发一条任务</button>' +
         '</div>' +
         '<div class="rj-flow-grid">' +
           '<div class="rj-flow-card">' +
             '<div class="rj-flow-head"><span class="rj-step-num">1</span><b>把本机 MCP 接入其他 AI</b></div>' +
             '<div class="rj-flow-desc">只需配一次，让 Claude Code / Cursor / Antigravity 认识本机 Gemini 通道：</div>' +
             '<div class="rj-flow-actions">' +
-              '<button type="button" class="btn xs" id="btnCopyRjClaudeCmd">复制 Claude Code 命令</button>' +
-              '<button type="button" class="btn xs ghost" id="btnCopyRjMcpJson">复制 MCP JSON</button>' +
+              '<button type="button" class="btn xs" id="btnCopyRjMcpUrl">复制 MCP 地址</button>' +
+              '<button type="button" class="btn xs ghost" id="btnCopyRjMcpJson">复制通用 MCP JSON</button>' +
             '</div>' +
           '</div>' +
           '<div class="rj-flow-card">' +
@@ -976,16 +977,30 @@
             '</div>' +
           '</div>' +
           '<div class="rj-flow-card">' +
-            '<div class="rj-flow-head"><span class="rj-step-num">3</span><b>Gemini 跑完回传结论</b></div>' +
-            '<div class="rj-flow-desc">' +
-              (wb.online
-                ? 'Web 扩展已在线：任务会自动在 gemini.google.com 跑完并把结果传回原 AI，全程免手动。'
-                : '装好上方 Web 扩展可全自动；不装时任务会出现在下方列表，点「复制给 Gemini」贴进 Gemini.app，再点「粘贴结论回传」。') +
-            '</div>' +
+            '<div class="rj-flow-head"><span class="rj-step-num">3</span><b>Web 或本地 App 自动返回结论</b></div>' +
+            '<div class="rj-flow-desc">' + step3Desc + '</div>' +
           '</div>' +
         '</div>' +
-        jobsHtml +
       '</div>';
+
+    root.querySelectorAll("[data-rj-target]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const next = btn.getAttribute("data-rj-target") || "auto";
+        if (next === defTarget) return;
+        try {
+          await api("/api/cooperation/settings", {
+            method: "POST",
+            body: JSON.stringify({ research_default_target: next }),
+          });
+          researchState.default_target = next;
+          renderResearchSettings();
+          const label = next === "gemini_web" ? "网页版" : next === "gemini_app" ? "本地 Gemini.app" : "自动选择";
+          toast("已切换默认执行通道：" + label);
+        } catch (err) {
+          toast("保存默认通道失败：" + (err?.message || err));
+        }
+      });
+    });
 
     const refBtn = document.getElementById("btnRefreshResearchBridge");
     if (refBtn) refBtn.onclick = () => refreshResearchJobs(true);
@@ -993,52 +1008,22 @@
       const dlg = document.getElementById("webExtGuideDialog");
       try { dlg?.showModal(); } catch { dlg?.setAttribute("open", "open"); }
     });
-    document.getElementById("btnCopyRjClaudeCmd")?.addEventListener("click", () => {
-      navigator.clipboard?.writeText(claudeAddCmd).then(() => toast("✓ 已复制 Claude Code 接入命令，粘贴到终端回车即可")).catch(() => toast(claudeAddCmd));
+    const settingsWebExtBtn = document.getElementById("btnSettingsWebExtGuide");
+    if (settingsWebExtBtn && !settingsWebExtBtn.dataset.bound) {
+      settingsWebExtBtn.dataset.bound = "1";
+      settingsWebExtBtn.addEventListener("click", () => {
+        const dlg = document.getElementById("webExtGuideDialog");
+        try { dlg?.showModal(); } catch { dlg?.setAttribute("open", "open"); }
+      });
+    }
+    document.getElementById("btnCopyRjMcpUrl")?.addEventListener("click", () => {
+      navigator.clipboard?.writeText(localMcpUrl).then(() => toast("✓ 已复制本机 MCP 地址：" + localMcpUrl)).catch(() => toast(localMcpUrl));
     });
     document.getElementById("btnCopyRjMcpJson")?.addEventListener("click", () => {
-      navigator.clipboard?.writeText(mcpJsonSnippet).then(() => toast("✓ 已复制 MCP JSON，粘贴到 Cursor / Antigravity 的 MCP 配置")).catch(() => toast(localMcpUrl));
+      navigator.clipboard?.writeText(mcpJsonSnippet).then(() => toast("✓ 已复制通用 MCP JSON，可粘贴到任意 AI 客户端的 MCP 配置")).catch(() => toast(localMcpUrl));
     });
     document.getElementById("btnCopyRjPrompt")?.addEventListener("click", () => {
       navigator.clipboard?.writeText(samplePrompt).then(() => toast("✓ 已复制触发话术，可直接发给 Claude Code / Cursor / Muse")).catch(() => toast(samplePrompt));
-    });
-    document.getElementById("btnTestResearchJob")?.addEventListener("click", async (ev) => {
-      const btn = ev.currentTarget;
-      btn.disabled = true;
-      try {
-        const res = await api("/api/cooperation/research/jobs", {
-          method: "POST",
-          body: JSON.stringify({
-            title: "示例调研：梳理当前项目结构",
-            prompt: "请用 3 条要点总结当前项目的核心模块和入口文件。",
-            target: "auto",
-          }),
-        });
-        if (res?.ok) {
-          toast(wb.online ? "✓ 已发送测试任务到 Gemini 网页版" : "✓ 已创建测试任务，可在下方点「复制给 Gemini」体验");
-          await refreshResearchJobs(false);
-        } else {
-          toast("创建失败：" + (res?.error || "未知错误"));
-        }
-      } catch (e) {
-        toast("创建失败：" + (e?.message || e));
-      } finally {
-        btn.disabled = false;
-      }
-    });
-    root.querySelectorAll("[data-rj-copy]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const jid = btn.dataset.rjCopy;
-        try {
-          const res = await api("/api/cooperation/research/jobs/" + encodeURIComponent(jid));
-          const text = res?.job?.prompt || res?.job?.title || "";
-          if (!text) { toast("未找到任务内容"); return; }
-          await navigator.clipboard?.writeText(text);
-          toast("✓ 已复制提问内容，请打开 Gemini.app 粘贴运行，拿到结论后点「粘贴结论回传」");
-        } catch (e) {
-          toast("复制失败：" + (e?.message || e));
-        }
-      });
     });
     bindResearchActions(root);
   }
@@ -1047,7 +1032,7 @@
     const badge = document.getElementById("mcpPendingBadge");
     const pinCount = Array.isArray(pinState?.pending) ? pinState.pending.length : 0;
     const jobCount = Array.isArray(researchState?.jobs)
-      ? researchState.jobs.filter((j) => j.status === "queued" || j.status === "running").length
+      ? researchState.jobs.filter((j) => j.mode !== "chat" && (j.status === "queued" || j.status === "running")).length
       : 0;
     if (pinCount > 0) {
       const pinFold = document.getElementById("mcpFoldPin");
@@ -1074,6 +1059,7 @@
       researchState = await api("/api/cooperation/research/jobs?limit=15");
       renderResearchQueueBanner();
       renderResearchSettings();
+      renderMcpStatusPill();
       updateMcpTabBadge();
       if (interactive) {
         const nowStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
@@ -1481,23 +1467,31 @@
     else if (id === "gemini" || id.includes("gemini-cli")) file = "geminicli-color.svg";
     else if (id.includes("gemini")) file = "gemini-color.svg";
     else if (id.includes("claude")) file = "claude-color.svg";
+    else if (id.includes("chatgpt")) file = "openai.svg";
     else if (id.includes("codex") || id.includes("openai")) file = "codex-color.svg";
     else if (id.includes("opencode")) file = "opencode.svg";
+    else if (id.includes("command-code") || id.includes("commandcode")) file = "command-code.svg";
+    else if (id.includes("copilot")) file = "copilot.svg";
+    else if (id.includes("grok") || id.includes("xai")) file = "xai.svg";
     else if (id.includes("cursor")) file = "cursor.svg";
-    else if (id.includes("deepseek")) file = "deepseek-color.svg";
+    else if (id.includes("deepseek") || id === "dsh") file = "deepseek-color.svg";
     else if (id.includes("muse")) file = "muse.png";
     else if (id.includes("cline")) file = "cline.svg";
     else if (id.includes("windsurf")) file = "windsurf.svg";
     else if (id.includes("trae")) file = "trae.svg";
     else if (id.includes("kiro")) file = "kiro-color.svg";
     else if (id.includes("workbuddy")) file = "workbuddy-color.svg";
-    else if (id.includes("qwen")) file = "qwen-color.svg";
+    else if (id.includes("qwen") || id.includes("qoder")) file = "qwen-color.svg";
     else if (id.includes("kimi")) file = "kimi.svg";
     if (file) {
       return '<span class="prov-brand-svg"><img src="/cooperation/hud/assets/icons/' + esc(file) + '" alt="" loading="lazy" /></span>';
     }
-    const ch = String(a?.label || a?.id || "•").slice(0, 1).toUpperCase();
-    return '<span class="prov-brand-svg is-fallback">' + esc(ch) + '</span>';
+    const raw = String(a?.label || a?.id || "•").trim();
+    const ch = (raw.replace(/^[^A-Za-z0-9\u4e00-\u9fff]+/, "").slice(0, 1) || raw.slice(0, 1) || "•").toUpperCase();
+    let h = 0;
+    const seed = String(a?.id || a?.label || "");
+    for (let i = 0; i < seed.length; i++) h = ((h * 31) + seed.charCodeAt(i)) >>> 0;
+    return '<span class="prov-brand-svg is-fallback" data-tone="' + (h % 6) + '" aria-hidden="true">' + esc(ch) + '</span>';
   }
   function localAgentRow(a) {
     const channelLabel = { cli: "命令行", cdp: "桌面直达", queue: "合作队列", none: "仅检测" }[a.channel] || a.channel;
@@ -1510,39 +1504,70 @@
     if (a.id === "gemini") subParts.push("仅 API Key / 企业号");
     if ((a.channel === "none" || a.channel === "queue") && a.channel_note) subParts.push(a.channel_note);
     const tooltipPath = [a.binary || a.bundle || "", a.source === "nvm_fallback" ? "非当前 nvm 环境（已自动注入 PATH）" : ""].filter(Boolean).join(" · ");
-    const probe = localAgentsProbeResults[a.id] || null;
+    const probe = isOn ? (localAgentsProbeResults[a.id] || null) : null;
     const probeSec = probe && typeof probe.elapsed_ms === "number" ? (" " + (probe.elapsed_ms / 1000).toFixed(1) + "s") : "";
-    const statusHtml = probe
-      ? (probe.ok
-          ? '<span class="agent-status-txt is-ok" title="' + esc("探活响应：" + (probe.output || "OK")) + '"><span class="ink-dot ok"></span>OK' + esc(probeSec) + '</span>'
-          : '<span class="agent-status-txt is-bad" title="' + esc("探活失败：" + (probe.error || probe.output || "未知错误")) + '"><span class="ink-dot danger"></span>失败' + esc(probeSec) + '</span>')
-      : (dispatchable
-          ? '<span class="agent-status-txt"><span class="ink-dot' + (isOn ? ' ok' : '') + '"></span>' + (isOn ? "可派活" : "已关闭") + '</span>'
-          : '<span class="agent-status-txt">' + esc(a.channel === "queue" ? "走队列" : "不支持") + '</span>');
+    let probeErrHtml = "";
+    if (probe && !probe.ok) {
+      const reasonText = String(probe.reason || probe.error || probe.output || "未知错误").trim();
+      const rawDetail = String(probe.error || probe.output || "").trim();
+      probeErrHtml = '<div class="agent-probe-err" title="' + esc(rawDetail || reasonText) + '">' +
+        '<strong>失败原因：</strong>' + esc(reasonText) +
+      '</div>';
+    }
+    const statusHtml = !dispatchable
+      ? '<span class="agent-status-txt">' + esc(a.channel === "queue" ? "走队列" : "不支持") + '</span>'
+      : (!isOn
+          ? '<span class="agent-status-txt"><span class="ink-dot"></span>已关闭</span>'
+          : (probe
+              ? (probe.ok
+                  ? '<span class="agent-status-txt is-ok" title="' + esc("探活响应：" + (probe.output || "OK")) + '"><span class="ink-dot ok"></span>OK' + esc(probeSec) + '</span>'
+                  : '<span class="agent-status-txt is-bad" title="' + esc("探活失败：" + (probe.reason || probe.error || probe.output || "未知错误")) + '"><span class="ink-dot danger"></span>失败' + esc(probeSec) + '</span>')
+              : '<span class="agent-status-txt"><span class="ink-dot ok"></span>可派活</span>'));
+    const busyLocked = Boolean(localAgentsScanning || localAgentsProbing);
     const rightCtrl = dispatchable
       ? '<div class="agent-row-right">' +
           statusHtml +
-          (a.source === "custom" ? '<button type="button" class="btn xs ghost" data-agent-remove="' + esc(a.id) + '" title="移除自定义 CLI" style="padding:1px 5px;">×</button>' : '') +
-          '<label class="agent-switch" title="开启后允许向该 AI 派单">' +
-            '<input type="checkbox" data-agent-toggle="' + esc(a.id) + '"' + (a.enabled ? " checked" : "") + ' />' +
+          (a.source === "custom" ? '<button type="button" class="btn xs ghost" data-agent-remove="' + esc(a.id) + '" title="移除自定义 CLI" style="padding:1px 5px;"' + (busyLocked ? ' disabled' : '') + '>×</button>' : '') +
+          '<label class="agent-switch' + (busyLocked ? ' is-locked' : '') + '" title="' + (busyLocked ? '检测 / 探活进行中，暂不可切换开关' : '开启后允许向该 AI 派单') + '">' +
+            '<input type="checkbox" data-agent-toggle="' + esc(a.id) + '"' + (a.enabled ? " checked" : "") + (busyLocked ? " disabled" : "") + ' />' +
             '<span class="agent-switch-track"></span>' +
           '</label>' +
         '</div>'
       : '<div class="agent-row-right">' + statusHtml + '</div>';
     return (
-      '<div class="agent-list-row' + (!dispatchable ? ' is-dim' : '') + '"' + (tooltipPath ? (' title="' + esc(tooltipPath) + '"') : '') + '>' +
-        agentBrandIconHtml(a) +
-        '<div class="agent-row-main">' +
-          '<div class="agent-row-title">' +
-            '<span>' + esc(a.label) + '</span>' +
-            (a.id === "gemini" ? '<span class="tag-quiet" style="background:rgba(217,119,6,0.12);color:#b45309;border-color:rgba(217,119,6,0.28);" title="Gemini CLI 已停用个人账号直接登录，仅支持 API Key 或企业 / Vertex AI 账号；个人使用建议改用 Antigravity CLI">个人号不可用</span>' : '') +
-            (a.source === "custom" ? '<span class="tag-quiet">自定义</span>' : '') +
+      '<div class="agent-list-row' + (!dispatchable ? ' is-dim' : '') + (probeErrHtml ? ' has-probe-err' : '') + '"' + (tooltipPath ? (' title="' + esc(tooltipPath) + '"') : '') + '>' +
+        '<div class="agent-row-top">' +
+          agentBrandIconHtml(a) +
+          '<div class="agent-row-main">' +
+            '<div class="agent-row-title">' +
+              '<span>' + esc(a.label) + '</span>' +
+              (a.id === "gemini" ? '<span class="tag-quiet" style="background:rgba(217,119,6,0.12);color:#b45309;border-color:rgba(217,119,6,0.28);" title="Gemini CLI 已停用个人账号直接登录，仅支持 API Key 或企业 / Vertex AI 账号；个人使用建议改用 Antigravity CLI">个人号不可用</span>' : '') +
+              (a.source === "custom" ? '<span class="tag-quiet">自定义</span>' : '') +
+            '</div>' +
+            '<div class="agent-row-sub">' + esc(subParts.join(" · ")) + '</div>' +
           '</div>' +
-          '<div class="agent-row-sub">' + esc(subParts.join(" · ")) + '</div>' +
+          rightCtrl +
         '</div>' +
-        rightCtrl +
+        probeErrHtml +
       '</div>'
     );
+  }
+  function syncLocalAgentsBusyLock() {
+    const busy = Boolean(localAgentsScanning || localAgentsProbing);
+    const root = document.getElementById("localAgentsRoot");
+    if (!root) return;
+    root.classList.toggle("is-busy", busy);
+    root.querySelectorAll("input[data-agent-toggle]").forEach((el) => {
+      el.disabled = busy;
+      const lbl = el.closest(".agent-switch");
+      if (lbl) {
+        lbl.classList.toggle("is-locked", busy);
+        lbl.title = busy ? "检测 / 探活进行中，暂不可切换开关" : "开启后允许向该 AI 派单";
+      }
+    });
+    root.querySelectorAll("button[data-agent-remove]").forEach((el) => {
+      el.disabled = busy;
+    });
   }
   function renderLocalAgentsView(data) {
     const root = document.getElementById("localAgentsRoot");
@@ -1551,85 +1576,43 @@
     localAgentsLastData = data;
     const agents = Array.isArray(data.agents) ? data.agents : [];
     const installedCount = agents.length;
-    const dispatchableList = agents.filter((a) => a.dispatchable !== undefined ? Boolean(a.dispatchable) : (a.channel === "cli" || a.channel === "cdp"));
-    const nonDispatchableList = agents.filter((a) => !(a.dispatchable !== undefined ? Boolean(a.dispatchable) : (a.channel === "cli" || a.channel === "cdp")));
-    const enabledCount = dispatchableList.filter((a) => a.enabled).length;
+    const isDisp = (a) => (a.dispatchable !== undefined ? Boolean(a.dispatchable) : (a.channel === "cli" || a.channel === "cdp"));
+    const activeDispatchable = agents.filter((a) => isDisp(a) && Boolean(a.enabled));
+    const disabledDispatchable = agents.filter((a) => isDisp(a) && !a.enabled);
+    const nonDispatchableList = agents.filter((a) => !isDisp(a));
+    const foldedList = disabledDispatchable.concat(nonDispatchableList);
+    const enabledCount = activeDispatchable.length;
     if (metaEl) metaEl.textContent = "已装 " + installedCount + " · 可派活 " + enabledCount;
     let html = "";
     if (!installedCount) {
       html = '<div class="agent-list-card"><div class="mcp-flat-empty">本机暂未检测到已安装的 AI 命令行或桌面客户端。</div></div>';
+    } else if (!activeDispatchable.length && !localAgentsExpanded) {
+      html = '<div class="agent-list-card"><div class="mcp-flat-empty">当前没有已开启派活的 AI 工具，可展开下方列表重新开启。</div></div>';
     } else {
-      const visibleRows = dispatchableList.concat(localAgentsExpanded ? nonDispatchableList : []);
+      const visibleRows = activeDispatchable.concat(localAgentsExpanded ? foldedList : []);
       html = '<div class="agent-cards-grid">' + visibleRows.map(localAgentRow).join("") + '</div>';
     }
     html += '<div class="agent-list-foot">' +
-      '<button type="button" class="btn xs ghost" id="btnLocalAgentsCustomToggle">' + (localAgentsCustomOpen ? '收起自定义 CLI' : '＋ 添加自定义 CLI') + '</button>' +
-      (nonDispatchableList.length
-        ? '<span class="card-meta">·</span><button type="button" class="btn xs ghost" id="btnLocalAgentsFold">' +
-            (localAgentsExpanded ? '收起不支持派单的' : ('另有 ' + nonDispatchableList.length + ' 个不支持派单的已折叠 ▾')) +
-          '</button>'
+      (foldedList.length
+        ? '<button type="button" class="btn xs ghost" id="btnLocalAgentsFold">' +
+            (localAgentsExpanded
+              ? '收起已关闭 / 不支持派单的'
+              : ('另有 ' + foldedList.length + ' 个已关闭 / 不支持派单的已折叠 ▾')) +
+          '</button><span class="card-meta">·</span>'
         : '') +
+      '<span class="card-meta" style="font-size:11.5px;">未收录的 AI 工具？前往</span>' +
+      '<button type="button" class="prov-link-btn" id="btnLocalAgentsRequestTool">设置 → 反馈 / 提交工单</button>' +
     '</div>';
-    if (localAgentsCustomOpen) {
-      html += '<div class="agent-custom-form">' +
-        '<div style="display:flex;gap:6px;align-items:center;">' +
-          '<input id="customAgentCmd" type="text" style="flex:1;min-width:0;" placeholder="输入命令名，如 kimi 或 my-cli -p（自动查找路径）" />' +
-          '<button type="button" class="btn xs primary" id="btnLocalAgentsCustomSave" style="flex-shrink:0;">添加</button>' +
-        '</div>' +
-        '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">' +
-          '<button type="button" class="btn xs ghost" id="btnLocalAgentsCustomAdvToggle">' + (localAgentsCustomAdvOpen ? '更多选项 ▾' : '更多选项 ▸') + '</button>' +
-          '<span class="card-meta">自动识别本机路径与名称</span>' +
-        '</div>' +
-        (localAgentsCustomAdvOpen
-          ? '<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">' +
-              '<input id="customAgentLabel" type="text" placeholder="显示名（可选）" />' +
-              '<input id="customAgentId" type="text" placeholder="标识 ID（可选，默认取命令名）" />' +
-              '<input id="customAgentArgs" type="text" style="grid-column:1/-1;" placeholder="参数模板（可选，默认直接追加提示词，如 -p {prompt}）" />' +
-            '</div>'
-          : '') +
-      '</div>';
-    }
     root.innerHTML = html;
     root.querySelector("#btnLocalAgentsFold")?.addEventListener("click", () => {
       localAgentsExpanded = !localAgentsExpanded;
       renderLocalAgentsView(data);
     });
-    root.querySelector("#btnLocalAgentsCustomToggle")?.addEventListener("click", () => {
-      localAgentsCustomOpen = !localAgentsCustomOpen;
-      if (!localAgentsCustomOpen) localAgentsCustomAdvOpen = false;
-      renderLocalAgentsView(data);
-    });
-    root.querySelector("#btnLocalAgentsCustomAdvToggle")?.addEventListener("click", () => {
-      const prevCmd = root.querySelector("#customAgentCmd")?.value || "";
-      localAgentsCustomAdvOpen = !localAgentsCustomAdvOpen;
-      renderLocalAgentsView(data);
-      const nextCmd = root.querySelector("#customAgentCmd");
-      if (nextCmd && prevCmd) nextCmd.value = prevCmd;
-    });
-    const submitCustomAgent = async () => {
-      const command = root.querySelector("#customAgentCmd")?.value?.trim() || "";
-      const id = root.querySelector("#customAgentId")?.value?.trim() || "";
-      const label = root.querySelector("#customAgentLabel")?.value?.trim() || "";
-      const args_template = root.querySelector("#customAgentArgs")?.value?.trim() || "";
-      if (!command) return toast("请先输入命令名，例如 kimi 或 my-cli -p");
-      try {
-        const res = await api("/api/cooperation/agents/custom", {
-          method: "POST",
-          body: JSON.stringify({ command, id, label, args_template }),
-        });
-        localAgentsCustomOpen = false;
-        localAgentsCustomAdvOpen = false;
-        renderLocalAgentsView(res);
-        toast("✓ 已添加自定义 CLI：" + (res?.custom?.label || res?.custom?.id || command));
-      } catch (err) {
-        toast("添加失败：" + (err?.message || err));
-      }
-    };
-    root.querySelector("#btnLocalAgentsCustomSave")?.addEventListener("click", submitCustomAgent);
-    root.querySelector("#customAgentCmd")?.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        submitCustomAgent();
+    root.querySelector("#btnLocalAgentsRequestTool")?.addEventListener("click", () => {
+      if (typeof window.openToolRequestTicket === "function") {
+        window.openToolRequestTicket("MCP · 多智能体协同");
+      } else {
+        toast("请点击右上角「反馈/报告问题」提交新工具适配工单");
       }
     });
     root.querySelectorAll("button[data-agent-remove]").forEach((btn) => {
@@ -1646,24 +1629,37 @@
     });
     root.querySelectorAll("input[data-agent-toggle]").forEach((input) => {
       input.addEventListener("change", async () => {
+        if (localAgentsScanning || localAgentsProbing) {
+          input.checked = !input.checked;
+          return;
+        }
+        const agentId = input.dataset.agentToggle;
+        const nextEnabled = input.checked;
+        if (!nextEnabled) delete localAgentsProbeResults[agentId];
+        // Optimistic 0ms update so closing immediately shows 已关闭 & hides the row
+        const localItem = agents.find((a) => a.id === agentId);
+        if (localItem) localItem.enabled = nextEnabled;
+        renderLocalAgentsView(data);
         try {
           const res = await api("/api/cooperation/agents/toggle", {
             method: "POST",
-            body: JSON.stringify({ id: input.dataset.agentToggle, enabled: input.checked }),
+            body: JSON.stringify({ id: agentId, enabled: nextEnabled }),
           });
           renderLocalAgentsView(res);
-          toast(input.checked ? "✓ 已开启，可被派活" : "已关闭，不再派活给它");
+          toast(nextEnabled ? "✓ 已开启，可被派活" : "已关闭并折叠，不再派活给它");
         } catch (err) {
-          input.checked = !input.checked;
+          if (localItem) localItem.enabled = !nextEnabled;
+          renderLocalAgentsView(data);
           toast("开关切换失败：" + (err?.message || err));
         }
       });
     });
   }
   async function refreshLocalAgents(force, interactive = false) {
-    if (localAgentsScanning) return;
+    if (localAgentsScanning || localAgentsProbing) return;
     localAgentsScanning = true;
     const btn = document.getElementById("btnLocalAgentsRefresh");
+    const probeBtn = document.getElementById("btnLocalAgentsProbe");
     const root = document.getElementById("localAgentsRoot");
     const statusEl = document.getElementById("localAgentsScanStatus");
     const startedAt = Date.now();
@@ -1671,7 +1667,9 @@
       btn.disabled = true;
       btn.innerHTML = '<span class="mcp-spin-icon" aria-hidden="true"></span>检测中…';
     }
+    if (probeBtn) probeBtn.disabled = true;
     if (root) root.classList.add("is-scanning");
+    syncLocalAgentsBusyLock();
     if (statusEl) statusEl.innerHTML = '<span class="mcp-spin-icon" aria-hidden="true"></span>正在扫描本机 AI…';
     try {
       const res = await api("/api/cooperation/agents" + (force ? "?refresh=1" : ""));
@@ -1700,8 +1698,10 @@
       if (root) root.classList.remove("is-scanning");
       if (btn) {
         btn.disabled = false;
-        btn.textContent = "重新检测";
+        btn.textContent = "↻ 重新检测";
       }
+      if (probeBtn) probeBtn.disabled = false;
+      syncLocalAgentsBusyLock();
     }
   }
   async function probeLocalAgents() {
@@ -1715,6 +1715,7 @@
       btn.innerHTML = '<span class="mcp-spin-icon" aria-hidden="true"></span>探活中…';
     }
     if (refreshBtn) refreshBtn.disabled = true;
+    syncLocalAgentsBusyLock();
     if (statusEl) statusEl.innerHTML = '<span class="mcp-spin-icon" aria-hidden="true"></span>正在向已开启的 CLI 发送「只回复 OK」探活…';
     try {
       const res = await api("/api/cooperation/agents/probe", { method: "POST", body: "{}" });
@@ -1754,6 +1755,7 @@
         btn.textContent = "一键探活";
       }
       if (refreshBtn) refreshBtn.disabled = false;
+      syncLocalAgentsBusyLock();
     }
   }
   // Instant 0ms first-paint from localStorage cache, then background live refresh
@@ -1770,12 +1772,19 @@
     const fold = document.getElementById("mcpFoldLocalAgents");
     if (fold?.open) {
       refreshLocalAgents(false, false);
+      refreshResearchJobs(false);
     }
     document.querySelector('.tab-btn[data-tab="mcp"]')?.addEventListener("click", () => {
-      if (document.getElementById("mcpFoldLocalAgents")?.open && !localAgentsLastData) {
-        refreshLocalAgents(false, false);
+      if (document.getElementById("mcpFoldLocalAgents")?.open) {
+        if (!localAgentsLastData) refreshLocalAgents(false, false);
+        refreshResearchJobs(false);
       }
     });
+    setInterval(() => {
+      if (!document.hidden && document.getElementById("view-mcp")?.classList.contains("active")) {
+        refreshResearchJobs(false);
+      }
+    }, 8000);
   })();
 
   document.getElementById("mcpFoldLocalAgents")?.addEventListener("toggle", (e) => {
@@ -2662,4 +2671,13 @@
     refreshResearchJobs();
     refreshToolCatalog();
   }, 800);
+
+  // Periodically refresh Web Extension online/offline state while panel is visible
+  setInterval(() => {
+    if (document.visibilityState === "hidden") return;
+    const mcpPanelActive = document.getElementById("tab-mcp")?.classList.contains("active");
+    if (mcpPanelActive || researchState?.web_bridge?.online) {
+      refreshResearchJobs();
+    }
+  }, 6000);
 })();

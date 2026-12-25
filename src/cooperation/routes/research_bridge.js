@@ -1,11 +1,19 @@
+import { toolEvents } from "../../audit.js";
 import {
   completeResearchJob,
   createResearchJob,
   getResearchJobStatus,
+  getWebBridgeStatus,
+  getWebSessions,
   listResearchJobs,
   pollNextWebBridgeJob,
+  recordWebSessions,
+  registerWebBridgeStream,
+  unregisterWebBridgeStream,
+  waitForWebBridgeClaim,
 } from "../../research_bridge.js";
 import { consumeWebQuotaRefreshFlag } from "../quota.js";
+import { organizeConversation } from "../db.js";
 import { readJsonBody, sendJson } from "./helpers.js";
 
 function sendBridgeJson(req, res, status, payload) {
@@ -32,10 +40,91 @@ function sendBridgeJson(req, res, status, payload) {
  */
 export async function handleResearchBridgeRoutes(req, res, pathname, url, ctx) {
   // ===== CHROME EXTENSION WEB BRIDGE (127.0.0.1 ONLY) =====
-  if (pathname === "/api/cooperation/research/bridge/poll" && req.method === "GET") {
+  if (pathname === "/api/cooperation/research/bridge/stream" && req.method === "GET") {
+    const origin = String(req.headers.origin || "");
+    const allowOrigin =
+      origin.startsWith("chrome-extension://") ||
+      origin === "https://gemini.google.com" ||
+      origin.startsWith("http://127.0.0.1") ||
+      origin.startsWith("http://localhost")
+        ? origin
+        : "http://127.0.0.1:3848";
+    req.setTimeout?.(0);
+    res.setTimeout?.(0);
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-store",
+      Connection: "keep-alive",
+      "Access-Control-Allow-Origin": allowOrigin,
+    });
     const tabUrl = String(url?.searchParams?.get("tab_url") || "");
     const extVer = String(url?.searchParams?.get("ext_ver") || "");
-    const result = pollNextWebBridgeJob({ tab_url: tabUrl, extension_version: extVer });
+    const conn = { res };
+    registerWebBridgeStream(conn, { tab_url: tabUrl, extension_version: extVer });
+    ctx.broadcastSse?.("research_job", { bridge_changed: true, online: true });
+    try {
+      res.write(`event: ready\ndata: ${JSON.stringify({ ok: true })}\n\n`);
+    } catch {}
+
+    const onJob = (job) => {
+      if (job && job.status === "queued_for_web") {
+        try {
+          res.write(`event: job\ndata: ${JSON.stringify({ id: job.id })}\n\n`);
+        } catch {}
+      }
+    };
+    toolEvents.on("research_job_updated", onJob);
+
+    const keepalive = setInterval(() => {
+      try {
+        res.write(`: ping\n\n`);
+      } catch {}
+    }, 15000);
+
+    req.on("close", () => {
+      clearInterval(keepalive);
+      toolEvents.off("research_job_updated", onJob);
+      unregisterWebBridgeStream(conn, (st) => {
+        ctx.broadcastSse?.("research_job", { bridge_changed: true, online: st.online });
+      });
+    });
+    return true;
+  }
+
+  if (pathname === "/api/cooperation/research/bridge/sessions" && req.method === "GET") {
+    sendBridgeJson(req, res, 200, { ok: true, ...getWebSessions(), web_bridge: getWebBridgeStatus() });
+    return true;
+  }
+
+  if (pathname === "/api/cooperation/research/bridge/sessions" && req.method === "POST") {
+    const body = await readJsonBody(req).catch(() => ({}));
+    const saved = recordWebSessions(body || {});
+    for (const c of saved.conversations) {
+      try {
+        organizeConversation({
+          title: c.title,
+          gemini_conv_id: c.id,
+          session_key: `web:${c.id}`,
+        });
+      } catch {
+        // non-fatal if db busy
+      }
+    }
+    sendBridgeJson(req, res, 200, { ok: true, count: saved.conversations.length });
+    return true;
+  }
+
+  if (pathname === "/api/cooperation/research/bridge/poll" && req.method === "GET") {
+    const prevBridge = getWebBridgeStatus();
+    const tabUrl = String(url?.searchParams?.get("tab_url") || "");
+    const extVer = String(url?.searchParams?.get("ext_ver") || "");
+    const busyRaw = url?.searchParams?.get("busy");
+    const busy = busyRaw === "1" ? true : busyRaw === "0" ? false : undefined;
+    const result = pollNextWebBridgeJob({ tab_url: tabUrl, extension_version: extVer, busy });
+    const nextBridge = result?.web_bridge || {};
+    if (prevBridge.online !== nextBridge.online || prevBridge.tab_url !== nextBridge.tab_url || prevBridge.busy !== nextBridge.busy) {
+      ctx.broadcastSse?.("research_job", { bridge_changed: true, online: nextBridge.online, tab_url: nextBridge.tab_url, busy: nextBridge.busy });
+    }
     sendBridgeJson(req, res, 200, {
       ...result,
       refresh_quota: consumeWebQuotaRefreshFlag(),
@@ -83,6 +172,29 @@ export async function handleResearchBridgeRoutes(req, res, pathname, url, ctx) {
     try {
       const created = await createResearchJob(body || {});
       ctx.broadcastSse?.("research_job", created.job);
+      if (body?.wait_for_claim && created?.job?.target === "gemini_web") {
+        const claimRes = await waitForWebBridgeClaim(created.job.id, Number(body?.claim_timeout_ms) || 4500);
+        if (!claimRes.claimed) {
+          ctx.broadcastSse?.("research_job", claimRes.job || created.job);
+          sendJson(res, 200, {
+            ok: false,
+            claimed: false,
+            web_bridge_online: Boolean(getWebBridgeStatus().online),
+            error: claimRes.job?.error || "浏览器扩展未响应（请确认扩展已开启且已打开 gemini.google.com 标签页）",
+          });
+          return true;
+        }
+        if (claimRes.job && (claimRes.job.status === "failed" || claimRes.job.status === "needs_attention")) {
+          sendJson(res, 200, {
+            ok: false,
+            claimed: true,
+            error: claimRes.job.error || "Gemini 网页版未能接收消息",
+          });
+          return true;
+        }
+        sendJson(res, 200, { ...created, claimed: true, job: claimRes.job || created.job });
+        return true;
+      }
       sendJson(res, 200, created);
     } catch (err) {
       sendJson(res, 400, { ok: false, error: err?.message || String(err) });

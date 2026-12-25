@@ -34,17 +34,20 @@ final class DragInterceptWebView: WKWebView {
 
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         super.willOpenMenu(menu, with: event)
-        // Single-page app: hide browser Back / Forward / Reload context menu items
-        let blockedIds: Set<String> = [
-            "WKMenuItemIdentifierGoBack",
-            "WKMenuItemIdentifierGoForward",
-            "WKMenuItemIdentifierReload",
-        ]
-        for item in menu.items.reversed() {
-            if let id = item.identifier?.rawValue, blockedIds.contains(id) {
-                menu.removeItem(item)
-            }
-        }
+        // Right-click context menu: show ONLY Reload (localized zh/en)
+        menu.removeAllItems()
+        let isEn = (UserDefaults.standard.string(forKey: "cooperationUiLanguage") ?? "zh") == "en"
+        let reloadItem = NSMenuItem(
+            title: isEn ? "Reload" : "刷新",
+            action: #selector(handleContextReload),
+            keyEquivalent: ""
+        )
+        reloadItem.target = self
+        menu.addItem(reloadItem)
+    }
+
+    @objc private func handleContextReload() {
+        reload()
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {

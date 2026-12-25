@@ -4,6 +4,7 @@ import {
   setAccountSecret, fetchQuota, parseResetLabelToIso, scanInstalledProviders,
   getQuotaHistory,
 } from "../providers.js";
+import { clearDetectAgentsCache } from "../../tools/local_agents.js";
 
 // Multi-provider quota panel API. Secrets are write-only (never returned).
 export async function handleProvidersRoutes(req, res, pathname, url, ctx = {}) {
@@ -13,6 +14,7 @@ export async function handleProvidersRoutes(req, res, pathname, url, ctx = {}) {
     return true;
   }
   if (pathname === "/api/cooperation/providers/scan" && req.method === "GET") {
+    clearDetectAgentsCache();
     sendJson(res, 200, { ok: true, items: scanInstalledProviders(), config: publicProvidersView(), scannedAt: new Date().toISOString() });
     return true;
   }

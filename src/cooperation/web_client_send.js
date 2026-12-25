@@ -977,6 +977,25 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
 
   let _queueTargetOptions = [];
   let _queueTargetMenuOpen = false;
+  let webSessionsCache = [];
+
+  async function refreshWebSessions(reopenMenu = false) {
+    try {
+      const res = await api("/api/cooperation/research/bridge/sessions");
+      if (res?.ok && Array.isArray(res.conversations)) {
+        const prevSig = webSessionsCache.map((c) => c.id + ":" + c.title + ":" + (c.active ? 1 : 0)).join(";");
+        const nextSig = res.conversations.map((c) => c.id + ":" + c.title + ":" + (c.active ? 1 : 0)).join(";");
+        webSessionsCache = res.conversations;
+        if (prevSig !== nextSig) {
+          renderQueueTargetSelect(reopenMenu);
+          if (_queueTargetMenuOpen) {
+            const sel = document.getElementById("queueTargetSelect");
+            renderQueueTargetMenu(sel?.value || "");
+          }
+        }
+      }
+    } catch {}
+  }
 
   function renderQueueTargetSelect(force = false) {
     const sel = document.getElementById("queueTargetSelect");
@@ -1004,11 +1023,21 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     );
 
     const options = [{ val: "new", label: "✦ 新建独立会话", group: "" }, { val: "auto", label: autoLabel, group: "" }];
+    if (queueSendChannel === "web" && webSessionsCache.length) {
+      for (const wc of webSessionsCache.slice(0, 40)) {
+        options.push({ val: "web:" + wc.id, label: (wc.active ? "● " : "") + wc.title, group: "Gemini 网页版会话" });
+      }
+    }
     for (const s of openArr) {
       options.push({ val: "sess:" + s.session_key, label: s.session_title + (s.busy ? " · 回复中" : " · 空闲"), group: "已打开的 Gemini 窗口" });
     }
     for (const c of syncedConvs.slice(0, 50)) {
       options.push({ val: "conv:" + c.id, label: c.title, group: "已同步会话" });
+    }
+    if (queueSendChannel !== "web" && webSessionsCache.length) {
+      for (const wc of webSessionsCache.slice(0, 40)) {
+        options.push({ val: "web:" + wc.id, label: (wc.active ? "● " : "") + wc.title, group: "Gemini 网页版会话" });
+      }
     }
     _queueTargetOptions = options;
     const html = options.map((o) => o.val + "|" + o.label).join(";;");
@@ -1016,6 +1045,14 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     let nextVal = "auto";
     if (selectedQueueTarget.mode === "new") {
       nextVal = "new";
+    } else if (selectedQueueTarget.mode === "web_session") {
+      const wHit = webSessionsCache.find((wc) => ("web:" + wc.id) === selectedQueueTarget.session_key);
+      if (wHit) {
+        nextVal = "web:" + wHit.id;
+      } else {
+        nextVal = "auto";
+        selectedQueueTarget = { mode: "auto", session_key: "", session_title: "", gemini_conv_id: "" };
+      }
     } else if (selectedQueueTarget.mode === "session") {
       const openVal = "sess:" + selectedQueueTarget.session_key;
       const convMatch = (state.conversations || []).find((c) =>
@@ -1056,6 +1093,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
   function updateSendButtonLabel() {
     const labelEl = document.getElementById("btnAddQueueLabel");
     if (!labelEl) return;
+    if (queueSendChannel === "web") {
+      labelEl.textContent = selectedQueueTarget.mode === "new" ? "新建网页会话并发送 · ↵" : "发到网页版 · ↵";
+      return;
+    }
     if (selectedQueueTarget.mode === "new") {
       labelEl.textContent = "新建会话并发送 · ↵";
       return;
@@ -1126,6 +1167,17 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       const openSess = openGeminiSessions.get(sKey);
       const meta = findConversationMetaForSession(sKey, openSess?.session_title || "");
       selectedQueueTarget = { mode: "session", session_key: sKey, session_title: openSess?.session_title || meta?.title || sKey, gemini_conv_id: meta?.gemini_conv_id || "" };
+    } else if (val.startsWith("web:")) {
+      const wid = val.slice(4);
+      const wc = webSessionsCache.find((x) => x.id === wid);
+      if (wc) {
+        selectedQueueTarget = { mode: "web_session", session_key: "web:" + wc.id, session_title: wc.title, gemini_conv_id: wc.id, web_url: wc.url };
+        if (queueSendChannel !== "web") {
+          queueSendChannel = "web";
+          try { localStorage.setItem(QUEUE_CHANNEL_KEY, "web"); } catch {}
+          applyQueueChannelUi();
+        }
+      }
     } else if (val.startsWith("conv:")) {
       const c = (state.conversations || []).find((x) => x.id === val.slice(5));
       if (c) selectedQueueTarget = { mode: "session", session_key: c.session_key || "", session_title: c.title || "", gemini_conv_id: c.gemini_conv_id || "" };
@@ -1178,7 +1230,12 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       queueTargetSelectEl.value = _queueTargetOptions.find((o) => o.val === _lastQueueTargetVal)?.label || queueTargetSelectEl.value;
       releaseQueueTargetInteracting();
     };
-    queueTargetSelectEl.addEventListener("focus", () => { markQueueTargetInteracting(); queueTargetSelectEl.select(); openMenu(""); });
+    queueTargetSelectEl.addEventListener("focus", () => {
+      markQueueTargetInteracting();
+      queueTargetSelectEl.value = "";
+      openMenu("");
+      refreshWebSessions(true);
+    });
     queueTargetSelectEl.addEventListener("input", () => { markQueueTargetInteracting(); openMenu(queueTargetSelectEl.value); });
     queueTargetSelectEl.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
@@ -1555,6 +1612,102 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     return false;
   }
 
+  let lastWebSentAt = 0;
+  function isWebQueueItem(item) {
+    if (item?.target_channel === "web") return true;
+    if (item?.target_channel === "app") return false;
+    const k = String(item?.session_key || "");
+    return k.startsWith("web:") || k === "sess_gemini_web" || k === "web_new";
+  }
+
+  async function dispatchPendingItemToWeb(item, { interactive = false, ignoreBusy = false } = {}) {
+    if (!item || !item.id) return { ok: false, blocked: true };
+    const bridgeCheck = await api("/api/cooperation/research/jobs?limit=1").catch(() => null);
+    const wb = bridgeCheck?.web_bridge || {};
+    updateQueueChannelDots({ webOnline: Boolean(wb.online), webHasTab: Boolean(wb.online && wb.tab_url) });
+    if (!wb.online || !wb.tab_url) {
+      if (interactive) {
+        toast("⚠ 未检测到已打开的 Gemini 网页版标签页，请先在浏览器打开 gemini.google.com 后再发送");
+      }
+      return { ok: false, blocked: true };
+    }
+    if (!ignoreBusy && wb.busy) {
+      if (interactive) {
+        toast("⏳ Gemini 网页版正在回复上一条，完成后将自动发送");
+      }
+      return { ok: false, busy: true };
+    }
+    const claimToken = "w" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    let prep = null;
+    try {
+      prep = await api("/api/cooperation/queue/send-to-gemini", {
+        method: "POST",
+        body: JSON.stringify({ id: item.id, skip_paste: true, claim_token: claimToken }),
+      });
+    } catch (err) {
+      if (interactive) toast("⚠ 发送到网页版失败：" + (err?.message || err));
+      return { ok: false, error: err?.message || String(err) };
+    }
+    if (!prep || prep.paused_blocked || !prep.claimed) {
+      if (interactive && prep?.paused_blocked) toast(prep.hint || "该消息或前置消息已暂停");
+      return { ok: false, blocked: true };
+    }
+    const sKey = String(item.session_key || "");
+    const convId = String(item.gemini_conv_id || "").trim();
+    const targetUrl = convId
+      ? ("https://gemini.google.com/app/" + convId)
+      : sKey.startsWith("web:")
+        ? ("https://gemini.google.com/app/" + sKey.slice(4))
+        : (sKey === "web_new" || sKey === "sess_new" ? "https://gemini.google.com/app" : "");
+    const rawImgs = Array.isArray(prep.images_base64) && prep.images_base64.length
+      ? prep.images_base64
+      : (prep.image_base64 ? [prep.image_base64] : []);
+    const inlineAtts = rawImgs.slice(0, 4).map((b64, idx) => {
+      const m = String(b64 || "").match(/^data:([^;]+);base64,/i);
+      const mime = m ? m[1] : "image/png";
+      const ext = mime.includes("jpeg") ? "jpg" : (mime.includes("webp") ? "webp" : "png");
+      return {
+        name: "image-" + (idx + 1) + "." + ext,
+        mime,
+        base64: String(b64 || "").replace(/^data:[^;]+;base64,/i, ""),
+      };
+    });
+    let webRes = null;
+    try {
+      webRes = await api("/api/cooperation/research/jobs", {
+        method: "POST",
+        body: JSON.stringify({
+          title: String(prep.text || item.content || "").trim().slice(0, 48) || (inlineAtts.length ? "[图片附件]" : "网页版提问"),
+          prompt: String(prep.text || item.content || ""),
+          inline_attachments: inlineAtts,
+          target: "gemini_web",
+          target_url: targetUrl,
+          mode: "chat",
+          wait_for_claim: true,
+          claim_timeout_ms: 8500,
+        }),
+      });
+    } catch (err) {
+      webRes = { ok: false, error: err?.message || String(err) };
+    }
+    const ok = Boolean(webRes?.ok);
+    try {
+      await api("/api/cooperation/queue/" + encodeURIComponent(item.id) + "/dispatch-result", {
+        method: "POST",
+        body: JSON.stringify({ claim_token: prep.claim_token || claimToken, outcome: ok ? "sent" : "release" }),
+      });
+    } catch {}
+    if (ok) {
+      lastWebSentAt = Date.now();
+      if (interactive) toast("✓ 已推送到「" + (item.session_title || "Gemini 网页版") + "」（不唤起 Gemini.app）");
+      await loadState();
+      return { ok: true };
+    }
+    if (interactive) toast("⚠ " + (webRes?.error || "发送到网页版失败：请检查浏览器扩展是否在线"));
+    await loadQueueOnly();
+    return { ok: false, error: webRes?.error || "web_send_failed" };
+  }
+
   // Portaled custom session switcher for pending/failed queue items (no native <select>).
   let _qItemSessPopoverEl = null;
   let _qItemSessCleanup = null;
@@ -1576,6 +1729,24 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         group: "",
       },
     ];
+    const webIdSet = new Set();
+    const pushWebOpts = () => {
+      if (!Array.isArray(webSessionsCache) || !webSessionsCache.length) return;
+      for (const wc of webSessionsCache.slice(0, 40)) {
+        if (!wc || !wc.id) continue;
+        webIdSet.add(wc.id);
+        opts.push({
+          session_key: "web:" + wc.id,
+          session_title: wc.title,
+          display_title: (wc.active ? "● " : "") + wc.title,
+          gemini_conv_id: wc.id,
+          web_url: wc.url || ("https://gemini.google.com/app/" + wc.id),
+          badge: wc.active ? "当前网页" : "网页版",
+          group: "Gemini 网页版会话",
+        });
+      }
+    };
+    if (queueSendChannel === "web") pushWebOpts();
     const openArr = [...openGeminiSessions.values()].filter(
       (s) => s.session_key && s.session_key !== "sess_default" && !isNonRealSessionTitle(s.session_title),
     );
@@ -1591,7 +1762,11 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       });
     }
     const syncedConvs = (state.conversations || []).filter(
-      (c) => c.title && !openKeySet.has(c.session_key) && (c.gemini_conv_id || !isNonRealSessionTitle(c.title)),
+      (c) =>
+        c.title &&
+        !openKeySet.has(c.session_key) &&
+        !(c.gemini_conv_id && webIdSet.has(c.gemini_conv_id)) &&
+        (c.gemini_conv_id || !isNonRealSessionTitle(c.title)),
     );
     for (const c of syncedConvs.slice(0, 80)) {
       opts.push({
@@ -1602,6 +1777,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         group: "已同步会话",
       });
     }
+    if (queueSendChannel !== "web") pushWebOpts();
     opts.push({
       session_key: "sess_default",
       session_title: "默认会话",
@@ -1630,7 +1806,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     const searchEl = pop.querySelector(".queue-item-sess-search");
     const listEl = pop.querySelector(".queue-item-sess-list");
     const currentKey = (onSelectOverride && editingQueueDraft?.targetSession?.session_key) || item.session_key || "sess_default";
-    const allOpts = buildQueueReassignSessionOptions();
+    let allOpts = buildQueueReassignSessionOptions();
 
     const renderOpts = (query) => {
       const q = String(query || "").trim().toLowerCase();
@@ -1694,6 +1870,12 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
 
     searchEl.value = "";
     renderOpts("");
+    refreshWebSessions().then(() => {
+      if (!pop.hidden) {
+        allOpts = buildQueueReassignSessionOptions();
+        renderOpts(searchEl.value);
+      }
+    }).catch(() => {});
     searchEl.oninput = () => renderOpts(searchEl.value);
     searchEl.onkeydown = (e) => {
       if (e.key === "Escape") { e.preventDefault(); closeQueueItemSessionPicker(); }
@@ -1787,11 +1969,13 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     const renderSig = [
       editingQueueItemId || "",
       currentGeminiSession?.key || "",
+      currentGeminiSession?.hasActiveWindow ? "A1" : "A0",
+      lastWebBridgeDotState.webHasTab ? "W2" : (lastWebBridgeDotState.webOnline ? "W1" : "W0"),
       queueSubTab,
       [...expandedQueueGroups].sort().join(","),
       openSig,
       waitSig,
-      items.map((x) => x.id + "|" + x.status + "|" + (x.is_paused ? "P" : "") + "|" + (x.sort_order ?? "") + "|" + (x.updated_at || "") + "|" + (x.image_count || 0) + "|" + (x.attachment_count || 0) + "|" + (x.session_key || "") + "|" + (x.content || "").length + "|" + (x.verify_cmd || "") + "|" + (x.max_retries ?? "") + "|" + (x.verify_status || "")).join(";"),
+      items.map((x) => x.id + "|" + x.status + "|" + (x.is_paused ? "P" : "") + "|" + (x.target_channel || "") + "|" + (x.sort_order ?? "") + "|" + (x.updated_at || "") + "|" + (x.image_count || 0) + "|" + (x.attachment_count || 0) + "|" + (x.session_key || "") + "|" + (x.content || "").length + "|" + (x.verify_cmd || "") + "|" + (x.max_retries ?? "") + "|" + (x.verify_status || "")).join(";"),
     ].join("#");
     if (!forceRender && renderSig === _lastQueueRenderSig) {
       return;
@@ -1807,12 +1991,27 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       return;
     }
 
-    // Group queue items by unique session_key so Conversation A and B stay isolated
+    // Group queue items: in Done tab merge by normalized session title so App & Web sends to the
+    // same chat stay in one group; in Pending tab keep unique session_key for dispatch isolation.
+    const normalizeDoneGroupTitle = (item) => {
+      const raw = String(item?.session_title || "").trim().replace(/^网页\s*[·•]\s*/, "");
+      if (raw) return raw;
+      const k = String(item?.session_key || "sess_default");
+      return k === "sess_default" ? "默认会话" : k;
+    };
+    const getGroupKeyForTab = (item) => {
+      if (queueSubTab === "done") {
+        return "done:" + normalizeDoneGroupTitle(item).toLowerCase();
+      }
+      return item.session_key || "sess_default";
+    };
     const groups = [];
     const groupMap = new Map();
     for (const item of tabItems) {
-      const sKey = item.session_key || "sess_default";
-      const sTitle = item.session_title || (sKey === "sess_default" ? "默认会话" : sKey);
+      const sKey = getGroupKeyForTab(item);
+      const sTitle = queueSubTab === "done"
+        ? normalizeDoneGroupTitle(item)
+        : (item.session_title || (sKey === "sess_default" ? "默认会话" : sKey));
       let g = groupMap.get(sKey);
       if (!g) {
         g = { key: sKey, title: sTitle, items: [] };
@@ -1822,10 +2021,22 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       g.items.push(item);
     }
 
+    const doneTimeMs = (x) => Date.parse(x?.sent_at || x?.updated_at || x?.created_at || "") || 0;
+    const itemTimeMs = (x) => Date.parse(x?.created_at || x?.updated_at || "") || 0;
+    groups.sort((a, b) => {
+      const fn = queueSubTab === "done" ? doneTimeMs : itemTimeMs;
+      const ta = Math.max(0, ...a.items.map(fn));
+      const tb = Math.max(0, ...b.items.map(fn));
+      return tb - ta;
+    });
+
     const showGroupHeaders = true;
     container.innerHTML = groups.map((g) => {
       const isCurrent = Boolean(currentGeminiSession.key && g.key === currentGeminiSession.key);
-      const activeItems = g.items.filter((x) => x.status !== "done" && x.status !== "sent");
+      const activeItems = g.items
+        .filter((x) => x.status !== "done" && x.status !== "sent")
+        .slice()
+        .sort((a, b) => (itemTimeMs(a) - itemTimeMs(b)) || ((a.sort_order || 0) - (b.sort_order || 0)) || String(a.id || "").localeCompare(String(b.id || "")));
       const doneItems = g.items.filter((x) => x.status === "done" || x.status === "sent");
       const pendingInGroup = activeItems.filter((x) => x.status === "pending").length;
       let pendingIdx = 0;
@@ -1891,6 +2102,15 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         const drainStForGroup = sessionDrainState.get(g.key);
         const waitReasonHint = (isPending && !isPausedSelf && !isBlockedByPause && pendingIdx === 1 && drainStForGroup?.waitReason) ? drainStForGroup.waitReason : "";
         const pauseCls = isPausedSelf ? " is-paused" : (isBlockedByPause ? " is-pause-blocked" : "");
+        const itemIsWeb = isWebQueueItem(item);
+        const appReadyNow = Boolean(currentGeminiSession.hasActiveWindow || openGeminiSessions.size > 0);
+        const itemChReady = itemIsWeb ? Boolean(lastWebBridgeDotState.webHasTab) : appReadyNow;
+        const itemChPill = isEditable
+          ? '<button class="btn xs" type="button" data-q-switch-ch="' + esc(item.id) + '" title="' + (itemIsWeb ? '当前走网页版，点击切换为 Gemini.app' : '当前走 Gemini.app，点击切换为网页版') + '" style="display:inline-flex;align-items:center;gap:4px;">' +
+              '<span class="qch-dot' + (itemChReady ? ' is-ok' : (itemIsWeb && lastWebBridgeDotState.webOnline ? ' is-warn' : '')) + '" aria-hidden="true"></span>' +
+              (itemIsWeb ? '网页版' : 'Gemini.app') +
+            '</button>'
+          : '';
         return \`
           <div class="queue-item \${esc(st)}\${pauseCls}" \${canDrag ? 'draggable="true" data-q-drag-id="' + esc(item.id) + '" data-q-drag-group="' + esc(g.key) + '"' : ''}\${isEditable ? ' data-q-dbl-edit="' + esc(item.id) + '" title="双击直接编辑"' : ''}>
             <span class="queue-num" \${canDrag ? 'title="按住拖动可上下调整顺序"' : ''}>\${isPausedSelf ? "⏸" : badgeNum}</span>
@@ -1908,6 +2128,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
               \${item.result_summary ? '<div class="queue-result">' + esc(item.result_summary) + '</div>' : ''}
             </div>
             <div class="queue-row-actions">
+              \${itemChPill}
               \${isPending ? (isPausedSelf
                 ? '<button class="btn xs primary" type="button" data-q-pause="' + esc(item.id) + '" data-paused="1" title="取消暂停，恢复本条及后续消息发送">取消暂停</button>'
                 : '<button class="btn xs" type="button" data-q-pause="' + esc(item.id) + '" data-paused="0" title="暂停此条及后续消息发送">暂停</button>' + (!isBlockedByPause ? '<button class="btn xs primary" type="button" data-q-send-now="' + esc(item.id) + '" title="立即发送此条消息到目标会话">立即发</button>' : '')
@@ -1918,6 +2139,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
                 <summary class="more-btn" aria-label="更多操作">\${MORE_SVG}</summary>
                 <div class="more-popover" style="right:0;min-width:130px;">
                   \${isEditable ? '<button class="more-item" type="button" data-q-move-sess="' + esc(item.id) + '" title="选择变更此条消息发送到的目标会话">换会话</button>' : ''}
+                  \${isEditable ? '<button class="more-item" type="button" data-q-switch-ch="' + esc(item.id) + '">' + (itemIsWeb ? '切到 Gemini.app' : '切到网页版') + '</button>' : ''}
                   \${isEditable ? '<button class="more-item" type="button" data-q-edit="' + esc(item.id) + '" title="编辑此条未发送消息">编辑</button>' : ''}
                   \${isPending && pendingInGroup > 1 ? '<button class="more-item" type="button" data-q-move="' + esc(item.id) + '" data-dir="up"' + (pendingIdx <= 1 ? ' disabled' : '') + '>上移</button>' : ''}
                   \${isPending && pendingInGroup > 1 ? '<button class="more-item" type="button" data-q-move="' + esc(item.id) + '" data-dir="down"' + (pendingIdx >= pendingInGroup ? ' disabled' : '') + '>下移</button>' : ''}
@@ -1933,10 +2155,15 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
 
       const doneRowsHtml = queueSubTab === "done" && doneItems.length
         ? '<div class="queue-done-list">' +
-          doneItems.slice(-50).reverse().map((item) => {
+          doneItems
+            .slice()
+            .sort((a, b) => (doneTimeMs(b) - doneTimeMs(a)) || String(b.id || "").localeCompare(String(a.id || "")))
+            .slice(0, 50)
+            .map((item) => {
             const parsed = parseQueueItemDisplay(item.content);
             const tStr = item.updated_at ? new Date(item.updated_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
             const stLabel = item.status === "done" ? "已回复" : "已发";
+            const chBadge = '<span class="tag-quiet" style="flex-shrink:0;">' + (isWebQueueItem(item) ? "网页版" : "App") + '</span>';
             const ctxTiny = parsed.badges.slice(0, 2).map((b) => '<span class="tag-quiet">' + esc(b) + '</span>').join("");
             const imgBadge = item.image_count > 0 ? '<span class="tag-quiet">图×' + item.image_count + '</span>' : '';
             const fileBadge = (item.attachments || []).length
@@ -1948,6 +2175,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
                 imgBadge +
                 fileBadge +
                 ctxTiny +
+                chBadge +
                 '<span class="card-meta" style="flex-shrink:0;">' + esc(stLabel) + (tStr ? ' · ' + esc(tStr) : '') + '</span>' +
                 '<button class="btn xs" type="button" data-q-requeue="' + esc(item.id) + '" title="重新放回待发队列" style="flex-shrink:0;padding:2px 7px;font-size:11px;">重回队列</button>' +
                 '<button class="queue-done-del" type="button" data-q-del="' + esc(item.id) + '" aria-label="删除" title="删除此条">×</button>' +
@@ -1982,6 +2210,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
             <span style="display:flex; gap:5px; align-items:center; flex-shrink:0;">
               \${sessStatusBadge}
               <span class="card-meta">\${groupCountLabel}</span>
+              <button class="btn xs ghost" type="button" data-q-del-group="\${esc(g.key)}" title="\${queueSubTab === 'done' ? '删除此会话下的全部已完成记录' : '删除此会话下的全部待发消息'}" style="padding:1px 6px;font-size:12px;line-height:1.2;color:var(--muted);" aria-label="删除此会话">×</button>
             </span>
           </div>\`
         : "";
@@ -2006,6 +2235,28 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         else expandedQueueGroups.add(key);
         persistQueueViewState();
         renderQueue(true);
+      };
+    });
+    container.querySelectorAll("[data-q-del-group]").forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const gKey = btn.dataset.qDelGroup || "sess_default";
+        const targets = items.filter((x) => {
+          const matchTab = queueSubTab === "done" ? isQueueDoneItem(x) : !isQueueDoneItem(x);
+          return matchTab && getGroupKeyForTab(x) === gKey;
+        });
+        if (!targets.length) return;
+        btn.disabled = true;
+        try {
+          await Promise.all(
+            targets.map((x) => api("/api/cooperation/queue/" + encodeURIComponent(x.id), { method: "DELETE" }).catch(() => null)),
+          );
+          toast("✓ 已删除此会话下的 " + targets.length + " 条记录");
+          await loadState();
+        } catch (err) {
+          toast("删除失败：" + (err?.message || err));
+          btn.disabled = false;
+        }
       };
     });
     const renderInlineEditImages = (id) => {
@@ -2511,6 +2762,35 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
         }
       };
     });
+    container.querySelectorAll("[data-q-switch-ch]").forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const item = items.find((x) => x.id === btn.dataset.qSwitchCh);
+        if (!item) return;
+        const toWeb = !isWebQueueItem(item);
+        const sKey = item.session_key || "sess_default";
+        try {
+          await api("/api/cooperation/queue/" + encodeURIComponent(item.id), {
+            method: "PATCH",
+            body: JSON.stringify({
+              target_channel: toWeb ? "web" : "app",
+              updated_by: "User",
+            }),
+          });
+          const newSt = getOrCreateDrainState(sKey);
+          newSt.waitReason = "";
+          newSt.nextCheckAt = 0;
+          toast(toWeb ? "✓ 已切换此条为「Gemini 网页版」发送" : "✓ 已切换此条为「Gemini.app」发送");
+          await loadState();
+          if (!item.is_paused) {
+            if (!autoDrainEnabled) startAutoDrainLoop();
+            else autoDrainStep();
+          }
+        } catch (err) {
+          toast("切换发送端失败：" + (err?.message || err));
+        }
+      };
+    });
     container.querySelectorAll("[data-q-send-now]").forEach((btn) => {
       btn.onclick = async () => {
         const qId = btn.dataset.qSendNow;
@@ -2525,6 +2805,24 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           return;
         }
         btn.disabled = true;
+        // Web-bound pending item: enforce Web green-light and send via Chrome extension (never wake Gemini.app)
+        if (isWebQueueItem(item)) {
+          try {
+            await dispatchPendingItemToWeb(item, { interactive: true });
+          } finally {
+            btn.disabled = false;
+          }
+          return;
+        }
+        // Gemini.app-bound pending item: enforce App green-light (never force-launch closed Gemini.app)
+        if (!currentGeminiSession.hasActiveWindow && openGeminiSessions.size === 0) {
+          const liveCheck = await getDispatchBusyState({ includeSidebar: false }).catch(() => null);
+          if (!liveCheck?.hasActiveWindow) {
+            btn.disabled = false;
+            toast("⚠ 未检测到已打开的 Gemini.app 窗口，请先打开 Gemini.app（或切到「网页版」）后再发送");
+            return;
+          }
+        }
         const isDefaultFallback = sKey === "sess_default";
         const isNewChatTarget = sKey === "sess_new" || sKey.startsWith("sess_new_");
         const meta = isNewChatTarget ? null : findConversationMetaForSession(sKey, item.session_title);
@@ -2739,6 +3037,34 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
 
         const st = getOrCreateDrainState(sKey);
         if (st.nextCheckAt && now < st.nextCheckAt) continue;
+
+        // Web-bound queue group: never wake Gemini.app; only dispatch when Web extension & tab are green AND idle
+        if (matching.length && isWebQueueItem(matching[0])) {
+          if (matching[0].is_paused) {
+            st.waitReason = "";
+            continue;
+          }
+          const webOut = await dispatchPendingItemToWeb(matching[0], { interactive: false });
+          if (webOut.ok) {
+            st.waitReason = "";
+            st.nextCheckAt = Date.now() + 2500;
+          } else if (webOut.busy) {
+            st.waitReason = "Gemini 网页版正在回复，完成后自动发送";
+            st.nextCheckAt = Date.now() + 1500;
+          } else {
+            st.waitReason = "等待打开 Gemini 网页版标签页";
+            st.nextCheckAt = Date.now() + 3000;
+          }
+          continue;
+        }
+
+        // Gemini.app-bound queue group: require an open Gemini.app window (green light) before auto-dispatching
+        if (!busy.hasActiveWindow && !matchingVerify.length) {
+          st.consecutiveIdle = 0;
+          st.crossIdleSince = 0;
+          st.waitReason = "等待打开 Gemini.app 窗口";
+          continue;
+        }
 
         const localRunningForSession = (state.queue || []).some(
           (x) => x.status === "in_progress" && (x.session_key || "sess_default") === sKey,
@@ -3268,6 +3594,20 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
 
     // 0ms Millisecond-Level Instant UI Response: clear composer & unlock next input IMMEDIATELY!
     const targetModeSnap = { ...selectedQueueTarget };
+    const savedImgsSnap = [...pendingImageAttachments];
+    const savedFilesSnap = [...pendingFileAttachments];
+    const restoreComposer = () => {
+      if (inputEl && !inputEl.value && rawVal) inputEl.value = rawVal;
+      if (savedImgsSnap.length && pendingImageAttachments.length === 0) {
+        pendingImageAttachments.push(...savedImgsSnap);
+      }
+      if (savedFilesSnap.length && pendingFileAttachments.length === 0) {
+        pendingFileAttachments.push(...savedFilesSnap);
+      }
+      if (savedImgsSnap.length || savedFilesSnap.length) {
+        renderQueueImagesBar();
+      }
+    };
     inputEl.value = "";
     clearQueueImages();
     inputEl.focus();
@@ -3297,6 +3637,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
           session_key: targetInfo.session_key || "sess_default",
           session_title: targetInfo.session_title || "默认会话",
           gemini_conv_id: targetInfo.gemini_conv_id || "",
+          target_channel: targetInfo.target_channel || (queueSendChannel === "web" ? "web" : "app"),
           images: imgsPayload,
           attachments: filesPayload,
           verify_cmd: verifyCmdVal,
@@ -3319,6 +3660,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
             session_key: targetInfo.session_key || "sess_default",
             session_title: targetInfo.session_title || "默认会话",
             gemini_conv_id: targetInfo.gemini_conv_id || "",
+            target_channel: targetInfo.target_channel || (queueSendChannel === "web" ? "web" : "app"),
             images: imgsPayload,
             attachments: filesPayload,
             verify_cmd: verifyCmd,
@@ -3379,6 +3721,117 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
     };
 
     try {
+      // Channel: Gemini Web (via Chrome Extension — direct chat send, never wakes Gemini.app)
+      if (queueSendChannel === "web") {
+        // Strict pre-send check: require an open gemini.google.com tab with extension online
+        const bridgeCheck = await api("/api/cooperation/research/jobs?limit=1").catch(() => null);
+        const wb = bridgeCheck?.web_bridge || {};
+        if (!wb.online || !wb.tab_url) {
+          clearOptimistic();
+          restoreComposer();
+          toast("⚠ 未检测到已打开的 Gemini 网页版标签页，请先在浏览器打开 gemini.google.com 后再发送");
+          return;
+        }
+        const activeWebChat = webSessionsCache.find((c) => c && c.active) || null;
+        const boundConvId = targetModeSnap.mode === "new"
+          ? ""
+          : (selectedQueueTarget.gemini_conv_id
+              || (selectedQueueTarget.mode === "web_session" && String(selectedQueueTarget.session_key || "").startsWith("web:")
+                    ? String(selectedQueueTarget.session_key).slice(4)
+                    : (selectedQueueTarget.mode === "auto" && activeWebChat?.id ? activeWebChat.id : "")));
+        const webSessKey = targetModeSnap.mode === "new"
+          ? "web_new"
+          : (selectedQueueTarget.session_key
+              ? selectedQueueTarget.session_key
+              : (activeWebChat?.id ? ("web:" + activeWebChat.id) : "sess_gemini_web"));
+        const webTargetUrl = targetModeSnap.mode === "new"
+          ? "https://gemini.google.com/app"
+          : (selectedQueueTarget.web_url
+              ? selectedQueueTarget.web_url
+              : (boundConvId ? ("https://gemini.google.com/app/" + boundConvId) : ""));
+        const webSessTitle = targetModeSnap.mode === "new"
+          ? "Gemini 网页版（新会话）"
+          : (selectedQueueTarget.session_title
+              ? selectedQueueTarget.session_title
+              : (activeWebChat?.title || "Gemini 网页版"));
+        // Same anti-overlap queuing as Gemini.app: if Gemini Web is currently generating OR there's
+        // already a pending Web message ahead in this session, enqueue and auto-send once idle!
+        const inWebSendCooldown = Date.now() - lastWebSentAt < 4500;
+        const hasPendingWebAhead = (state.queue || []).some(
+          (x) => x.status === "pending" && !String(x.id || "").startsWith("opt_") && isWebQueueItem(x) && (x.session_key || "sess_gemini_web") === webSessKey,
+        );
+        if (wb.busy || inWebSendCooldown || hasPendingWebAhead) {
+          clearOptimistic();
+          await enqueueForTarget(
+            {
+              session_key: webSessKey,
+              session_title: webSessTitle,
+              gemini_conv_id: boundConvId,
+              target_channel: "web",
+            },
+            (wb.busy || inWebSendCooldown)
+              ? "⏳ Gemini 网页版正在回复中，已加入队列等待自动发送"
+              : "⏳ 前面还有待发网页消息，已按序排入队列",
+          );
+          return;
+        }
+        try {
+          const inlineAtts = (Array.isArray(imgsB64) ? imgsB64 : []).slice(0, 4).map((b64, idx) => {
+            const m = String(b64 || "").match(/^data:([^;]+);base64,/i);
+            const mime = m ? m[1] : "image/png";
+            const ext = mime.includes("jpeg") ? "jpg" : (mime.includes("webp") ? "webp" : "png");
+            return {
+              name: "image-" + (idx + 1) + "." + ext,
+              mime,
+              base64: String(b64 || "").replace(/^data:[^;]+;base64,/i, ""),
+            };
+          });
+          const webRes = await api("/api/cooperation/research/jobs", {
+            method: "POST",
+            body: JSON.stringify({
+              title: String(rawVal || "").trim().slice(0, 48) || (inlineAtts.length ? "[图片附件]" : "网页版提问"),
+              prompt: directText,
+              inline_attachments: inlineAtts,
+              target: "gemini_web",
+              target_url: webTargetUrl,
+              mode: "chat",
+              wait_for_claim: true,
+              claim_timeout_ms: 8500,
+            }),
+          });
+          clearOptimistic();
+          if (webRes?.ok) {
+            lastWebSentAt = Date.now();
+            recordSentQueueItem({
+              session_key: webSessKey,
+              session_title: webSessTitle,
+              gemini_conv_id: boundConvId,
+              target_channel: "web",
+            }).catch(() => {});
+            toast("✓ 已推送到「" + webSessTitle + "」（不唤起 Gemini.app）");
+          } else {
+            restoreComposer();
+            toast("⚠ " + (webRes?.error || "发送到网页版失败：请检查浏览器扩展是否在线"));
+          }
+        } catch (webErr) {
+          clearOptimistic();
+          restoreComposer();
+          toast("⚠ 发送到网页版失败：" + (webErr?.message || webErr));
+        }
+        return;
+      }
+
+      // Strict pre-send check for Gemini.app channel: require an open Gemini.app window
+      if (!currentGeminiSession.hasActiveWindow && openGeminiSessions.size === 0) {
+        const liveCheck = await getDispatchBusyState({ includeSidebar: false }).catch(() => null);
+        if (!liveCheck?.hasActiveWindow) {
+          clearOptimistic();
+          restoreComposer();
+          toast("⚠ 未检测到已打开的 Gemini.app 窗口，请先打开 Gemini.app（或切到「网页版」）后再发送");
+          return;
+        }
+      }
+
       // Verify-Gate-configured tasks always go through the queue so the
       // gate can run after generation and self-heal via queue-head retry.
       if (verifyCmdVal && targetModeSnap.mode !== "new") {
@@ -3593,6 +4046,89 @@ export const CLIENT_SCRIPT_PART = `  // ===== STREAMLINED GEMINI SEND + IMAGE PA
       isSubmittingQueue = false;
     }
   }
+
+  const QUEUE_CHANNEL_KEY = "gc_queue_channel_v1";
+  let queueSendChannel = (() => {
+    try { return localStorage.getItem(QUEUE_CHANNEL_KEY) === "web" ? "web" : "app"; } catch { return "app"; }
+  })();
+  function applyQueueChannelUi() {
+    document.querySelectorAll("#queueChannelSwitch [data-queue-channel]").forEach((btn) => {
+      const active = btn.dataset.queueChannel === queueSendChannel;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+    const lbl = document.getElementById("btnAddQueueLabel");
+    if (lbl) lbl.textContent = queueSendChannel === "web" ? "发到网页版 · ↵" : "发送到 Gemini · ↵";
+  }
+  document.querySelectorAll("#queueChannelSwitch [data-queue-channel]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const next = btn.dataset.queueChannel === "web" ? "web" : "app";
+      if (next === queueSendChannel) return;
+      queueSendChannel = next;
+      try { localStorage.setItem(QUEUE_CHANNEL_KEY, queueSendChannel); } catch {}
+      applyQueueChannelUi();
+      renderQueueTargetSelect(true);
+      if (queueSendChannel === "web") refreshWebSessions();
+      toast(queueSendChannel === "web" ? "已切换为 Gemini 网页版（经由浏览器扩展发送，不唤起 Gemini.app）" : "已切换为桌面端 Gemini.app");
+    });
+  });
+  let lastWebBridgeDotState = { webOnline: false, webHasTab: false };
+  function updateQueueChannelDots(patch = {}) {
+    if (patch.webOnline !== undefined) lastWebBridgeDotState.webOnline = Boolean(patch.webOnline);
+    if (patch.webHasTab !== undefined) lastWebBridgeDotState.webHasTab = Boolean(patch.webHasTab);
+    const appOpen = patch.appOpen !== undefined
+      ? Boolean(patch.appOpen)
+      : Boolean(currentGeminiSession.hasActiveWindow || openGeminiSessions.size > 0);
+    const appDot = document.getElementById("qchDotApp");
+    if (appDot) {
+      appDot.classList.toggle("is-ok", appOpen);
+      const appBtn = appDot.closest("button");
+      if (appBtn) {
+        appBtn.title = appOpen
+          ? "桌面端 Gemini.app 已打开（可直接发送）"
+          : "未检测到已打开的 Gemini.app 窗口";
+      }
+    }
+    const webDot = document.getElementById("qchDotWeb");
+    if (webDot) {
+      webDot.classList.toggle("is-ok", lastWebBridgeDotState.webHasTab);
+      webDot.classList.toggle("is-warn", lastWebBridgeDotState.webOnline && !lastWebBridgeDotState.webHasTab);
+      const webBtn = webDot.closest("button");
+      if (webBtn) {
+        webBtn.title = lastWebBridgeDotState.webHasTab
+          ? "Gemini 网页版已连接且标签页已打开（可直接发送，不唤起 Gemini.app）"
+          : (lastWebBridgeDotState.webOnline
+              ? "浏览器扩展已在线，但尚未打开 gemini.google.com 标签页"
+              : "未检测到已连接的 Chrome 浏览器扩展");
+      }
+    }
+  }
+  window.__updateQueueChannelDots = updateQueueChannelDots;
+
+  async function refreshQueueChannelDots() {
+    try {
+      const [sessRes, appRes] = await Promise.all([
+        api("/api/cooperation/research/bridge/sessions").catch(() => null),
+        getDispatchBusyState({ includeSidebar: false }).catch(() => null),
+      ]);
+      const wb = sessRes?.web_bridge || {};
+      updateQueueChannelDots({
+        webOnline: Boolean(wb.online),
+        webHasTab: Boolean(wb.online && wb.tab_url),
+        appOpen: Boolean(appRes?.hasActiveWindow || currentGeminiSession.hasActiveWindow || openGeminiSessions.size > 0),
+      });
+    } catch {}
+  }
+
+  applyQueueChannelUi();
+  refreshWebSessions();
+  refreshQueueChannelDots();
+  setInterval(() => {
+    if (!document.hidden && document.getElementById("view-queue")?.classList.contains("active")) {
+      refreshWebSessions();
+      refreshQueueChannelDots();
+    }
+  }, 5000);
 
   document.getElementById("btnAddQueueSingle").onclick = () => submitQueueInput();
 

@@ -200,7 +200,7 @@ setNativeNotificationHandler(({ title, body, sound } = {}) => {
   const payload = `event: desktop_notify\ndata: ${JSON.stringify({
     title: String(title || "Gemini Cooperation"),
     body: String(body || ""),
-    sound: String(sound || "Glass"),
+    sound: String(sound || "Tink"),
   })}\n\n`;
   for (const res of nativeSseClients) {
     try {
@@ -946,6 +946,11 @@ export async function handleCooperationRequest(req, res, pathname, url) {
         }
       }
       if (body.queue_enabled !== undefined) setSetting("queue_enabled", body.queue_enabled ? "1" : "0");
+      if (body.research_default_target !== undefined) {
+        const rawT = String(body.research_default_target || "auto").trim();
+        const safeT = rawT === "gemini_web" || rawT === "gemini_app" ? rawT : "auto";
+        setSetting("research_default_target", safeT);
+      }
       if (body.news_enabled !== undefined) setSetting("news_enabled", body.news_enabled ? "1" : "0");
       if (body.news_extra_sources_enabled !== undefined) {
         setSetting("news_extra_sources_enabled", body.news_extra_sources_enabled ? "1" : "0");
