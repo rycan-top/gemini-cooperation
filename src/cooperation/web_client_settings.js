@@ -1669,6 +1669,22 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     }
   }
   window.openToolRequestTicket = function openToolRequestTicket(fromArea = "") {
+    const isEn = window.__COOPERATION_I18N__?.getLang?.() === "en";
+    if (isEn) {
+      const areaEn = fromArea
+        ? ("Source: " + (window.__COOPERATION_I18N__?.translateText?.(fromArea) || fromArea) + "\\n")
+        : "";
+      openFeedbackDialogWithTemplate(
+        "[Request New AI Tool Support]\\n" +
+        areaEn +
+        "Tool Name: \\n" +
+        "Type (CLI / Desktop App): \\n" +
+        "Terminal Command or App Name: \\n" +
+        "Website / Docs URL: \\n" +
+        "Requested Features (Quota Monitor / Multi-Agent Dispatch): \\n"
+      );
+      return;
+    }
     const areaLine = fromArea ? ("来源页面：" + fromArea + "\\n") : "";
     openFeedbackDialogWithTemplate(
       "[申请适配新 AI 工具]\\n" +

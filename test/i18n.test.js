@@ -256,4 +256,44 @@ function makeText(val) {
   assert.equal(persistedLang, "zh");
 }
 
-console.log(`i18n.test.js passed (${allRes.texts.length} HTML texts + ${allRes.attrs.length} HTML attrs + strict DOM round-trip verified 100%)`);
+// 5. Dynamic JS UI guard: static Chinese text & attr literals rendered by JS UI files must all translate cleanly
+const jsUiFiles = [
+  "src/cooperation/web_client_providers.js",
+  "src/cooperation/hud/ops.js",
+  "src/cooperation/hud/hud.js",
+  "src/cooperation/web_client_core.js",
+  "src/cooperation/web_client_send.js",
+  "src/cooperation/web_client_settings.js",
+];
+const jsUntranslated = [];
+for (const filePath of jsUiFiles) {
+  const code = fs.readFileSync(filePath, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|\s)\/\/.*$/gm, "");
+  for (const m of code.matchAll(/>([^<>`"\x27${}\n]{1,120})</g)) {
+    const t = m[1].replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
+    if (t !== "中文" && hasCJK(t) && hasCJK(api.translateText(t))) {
+      jsUntranslated.push(`${filePath}: ${t}`);
+    }
+  }
+}
+assert.deepEqual(jsUntranslated, [], `Dynamic JS UI untranslated text: ${jsUntranslated.join(" | ")}`);
+
+// 6. Compound & recently added UI strings (drawer, table, MCP probe errors, desktop labels)
+for (const sample of [
+  "管理模型",
+  "本机已检测到 · 7",
+  "本机未检测到 · 13",
+  "完成（已选 2）",
+  "扫描完成 · 本机检出 7 个已安装工具（18:11:22）",
+  "已装 13 · 可派活 4",
+  "另有 9 个已关闭 / 不支持派单的已折叠 ▾",
+  "失败 0.3s",
+  "仅检测 · 免费版 · 周限额 已用 5% · 无公开派单通道，仅检测安装",
+  "登录 Token 已过期（401），请在终端执行 `codex login` 重新登录",
+  "尚未登录或缺少凭证，请先在终端执行 cursor-agent login（或配置 CURSOR_API_KEY）",
+  "Node 运行时版本过低（需 Node 20+），请切换默认 nvm 版本或升级 Node",
+  "Agy 额度 · Gemini App · DeepSeek · Muse（共 4 项）",
+]) {
+  assert.ok(!hasCJK(api.translateText(sample)), `Untranslated dynamic sample: ${sample} => ${api.translateText(sample)}`);
+}
+
+console.log(`i18n.test.js passed (${allRes.texts.length} HTML texts + ${allRes.attrs.length} HTML attrs + ${jsUiFiles.length} dynamic JS UI files + strict DOM round-trip verified 100%)`);

@@ -454,6 +454,90 @@
     "前往 GitHub 提交工单 ↗": "Open GitHub Issue ↗",
     "重新扫描本机已安装的 Top 18 CLI 与 Top 20 桌面端（与额度页共用同一套扫描）": "Rescan locally installed Top 18 CLI & Top 20 desktop tools (shared with Quota page)",
     "新装了 AI 工具？点右上角「↻ 扫描本机」立即刷新识别。": "Installed a new AI tool? Click ↻ Scan Local above to refresh detection.",
+    "管理模型": "Manage Models",
+    "＋ 管理模型": "+ Manage Models",
+    "↻ 扫描本机": "↻ Scan Local",
+    "正在扫描本机已安装的 AI CLI 与桌面工具…": "Scanning locally installed AI CLIs & desktop tools…",
+    "暂未检测到已安装的 AI 工具，可点右上角「↻ 扫描本机」重试。": "No local AI tools detected yet. Click ↻ Scan Local above to retry.",
+    "正在等待后台自动同步官方双周期百分比…": "Waiting for background auto-sync of official dual-window quotas…",
+    "已开始记录余额走势，积累 2 次以上刷新后自动绘制曲线": "Tracking balance history — chart renders automatically after 2+ refreshes",
+    "异常": "Error",
+    "立即同步 Muse.app": "Sync Muse.app Now",
+    "＋ 添加账号": "+ Add Account",
+    "删除当前账号": "Delete Current Account",
+    "从面板隐藏": "Hide from Panel",
+    "暂时无法获取额度": "Unable to fetch quota right now",
+    "周额度已用完，当前窗口受限": "Weekly quota exhausted — current window rate-limited",
+    "API 余额": "API Balance",
+    "＋ 添加外部模型（DeepSeek / OpenCode Go / Claude / Codex / Muse…）": "+ Add External Model (DeepSeek / OpenCode Go / Claude / Codex / Muse…)",
+    "点击展开进度条与走势 · 拖拽可调整顺序": "Click to expand bars & chart · Drag to reorder",
+    "均匀基准剩余": "Even-pace baseline remaining",
+    "折叠为环形图": "Collapse to Ring View",
+    "账号名称（如 个人号）": "Account name (e.g. Personal)",
+    "粘贴": "Paste",
+    "均匀用量基准线": "Even-pace usage baseline",
+    "粘贴 OpenCode Go API Key（或本地 opencode auth login）": "Paste OpenCode Go API Key (or run opencode auth login locally)",
+    "重新扫描本机已安装的 AI CLI 与桌面工具（与 MCP 多智能体协同共用同一套扫描）": "Rescan locally installed AI CLIs & desktop tools (shared with MCP Multi-Agent)",
+    "展开形态": "Card Style",
+    "折叠为 Magpie 环形圈（点击单卡可展开进度条）": "Collapse to Magpie rings (click a card to expand bars)",
+    "全部展开为进度条与走势图": "Expand all to progress bars & trend charts",
+    "走势范围": "Trend Range",
+    "隐藏邮箱与账号名": "Mask emails & account names",
+    "视图切换": "View Mode",
+    "刷新全部模型额度": "Refresh all model quotas",
+    "未添加模型 · 点「管理模型」选择": "No models added · Click Manage Models to select",
+    "Qwen 通义": "Qwen",
+    "Antigravity 额度": "Antigravity Quota",
+    "Antigravity 桌面版": "Antigravity Desktop",
+    "Gemini 桌面版": "Gemini Desktop",
+    "Claude 桌面版": "Claude Desktop",
+    "ChatGPT 桌面版": "ChatGPT Desktop",
+    "Codex 桌面版": "Codex Desktop",
+    "DeepSeek 桌面版": "DeepSeek Desktop",
+    "Kimi 桌面版": "Kimi Desktop",
+    "无公开派单通道，仅检测安装": "No public dispatch channel (detect only)",
+    "走合作队列派单": "Dispatches via Cooperation Queue",
+    "仅 API Key / 企业号": "API Key / Enterprise only",
+    "个人号不可用": "Personal account unsupported",
+    "命令行": "CLI",
+    "桌面直达": "Desktop CDP",
+    "合作队列": "Coop Queue",
+    "仅检测": "Detect Only",
+    "走队列": "Queue",
+    "不支持": "Unsupported",
+    "可派活": "Ready",
+    "已关闭": "Disabled",
+    "失败原因：": "Failure reason: ",
+    "正在向已开启的 CLI 发送「只回复 OK」探活…": "Probing enabled CLIs with a harmless \"Reply OK\" check…",
+    "正在扫描本机 AI…": "Scanning local AI tools…",
+    "当前没有已开启派活的 AI 工具，可展开下方列表重新开启。": "No dispatchable AI agents enabled. Expand the folded list below to enable one.",
+    "暂无外部服务，在下方粘贴链接或 JSON 即可添加（热生效、免重连）。": "No external MCP servers yet. Paste a URL or JSON below to add (hot-applied, no reconnect).",
+    "含鉴权": "Auth",
+    "Gemini CLI 已停用个人账号直接登录，仅支持 API Key 或企业 / Vertex AI 账号；个人使用建议改用 Antigravity CLI": "Gemini CLI no longer supports personal accounts (API Key or Enterprise/Vertex AI only); use Antigravity CLI instead.",
+    "检测 / 探活进行中，暂不可切换开关": "Scan/probe in progress — toggles locked",
+    "开启后允许向该 AI 派单": "Enable to allow dispatching tasks to this AI",
+    "已关闭并折叠，不再派活给它": "Disabled & folded — will not receive tasks",
+    "✓ 已开启，可被派活": "✓ Enabled for dispatch",
+    "✓ 已打开 GitHub 新建工单页面（完整内容也已复制到剪贴板）": "✓ Opened GitHub New Issue page (full report copied to clipboard)",
+    "请点击右上角「反馈/报告问题」提交新工具适配工单": "Click Report an Issue in Settings to submit a new tool request",
+    "✓ 已在 Finder 中打开插件目录并复制路径": "✓ Opened extension folder in Finder & copied path",
+    "请填写 stdio 启动命令（如 npx 或 uvx）": "Please enter a stdio command (e.g. npx or uvx)",
+    "请填写服务地址 URL": "Please enter a server URL",
+    "正在从 Muse.app 同步…": "Syncing from Muse.app…",
+    "5 小时": "5h",
+    "7 天": "7d",
+    "本月": "Month",
+    "公式": "Formula",
+    "未跟踪的新文件 (Untracked)": "Untracked new file",
+    "自动检查通过": "Auto-check passed",
+    "未检测到 <thought> / <details> 或“思考过程 / 研究步骤”段落": "No <thought> / <details> or thinking/research sections found",
+    "Node 运行时版本过低（需 Node 20+），请切换默认 nvm 版本或升级 Node": "Node runtime too old (requires Node 20+) — switch default nvm version or upgrade Node",
+    "目标 CLI 要求在 Git 仓库目录内运行（缺少 --skip-git-repo-check）": "CLI requires a Git repository directory (missing --skip-git-repo-check)",
+    "额度不足或触发接口限流（429），请检查账号余额/配额": "Quota exhausted or rate-limited (429) — check account balance/quota",
+    "网络连接失败或代理不可达，请检查网络/代理设置": "Network connection failed or proxy unreachable — check network/proxy settings",
+    "可执行文件不存在或已被移动，请点击「重新检测」刷新路径": "Executable missing or moved — click Rescan to refresh path",
+    "无执行权限（EACCES），请检查文件权限": "Permission denied (EACCES) — check executable permissions",
+    "✓ 已保存": "✓ Saved",
     "供应商": "Providers",
     "本机未检测到": "Not Detected Locally",
     "模型厂商的 API": "Model vendor APIs",
@@ -2113,7 +2197,7 @@
     [/^(\d+) 天前$/, "$1d ago"],
     [/^(\d+) 条未读资讯$/, "$1 unread items"],
     [/^(\d+) 条要点$/, "$1 highlights"],
-    [/^(.+?)（共\s*(\d+)\s*项）$/, "$1 ($2 total)"],
+    [/^(.+?)（共\s*(\d+)\s*项）$/, (_, body, n) => translateText(body) + " (" + n + " total)"],
     [/^更新于\s*(.+)$/, "Updated $1"],
     [/^5\s*小时窗口\s*·\s*(.+)$/, "5h Window · $1"],
     [/^周限额\s*·\s*(.+)$/, "Weekly Limit · $1"],
@@ -2214,6 +2298,175 @@
     [/^更新暂停状态失败：(.+)$/, "Failed to update pause state: $1"],
     [/^继续发送失败：(.+)$/, "Failed to resume: $1"],
     [/^保存失败：(.+)$/, "Save failed: $1"],
+    [/^本机已检测到\s*·\s*(\d+)$/, "Detected Locally · $1"],
+    [/^本机未检测到\s*·\s*(\d+)$/, "Not Detected Locally · $1"],
+    [/^扫描完成\s*·\s*本机检出\s*(\d+)\s*个已安装工具（(.+)）$/, "Scan complete · $1 local tools found ($2)"],
+    [/^完成（已选\s*(\d+)）$/, "Done ($1 selected)"],
+    [/^(\d+)\s*个模型$/, "$1 models"],
+    [/^已装\s*(\d+)\s*·\s*可派活\s*(\d+)$/, "$1 installed · $2 ready"],
+    [/^另有\s*(\d+)\s*个已关闭\s*\/\s*不支持派单的已折叠\s*([▾▴])?$/, (_, n, c) => n + " disabled / non-dispatchable folded" + (c ? " " + c : "")],
+    [/^失败\s*([\d.]+s)$/, "Failed $1"],
+    [/^探活完成\s*·\s*(\d+)\/(\d+)\s*连通（(.+)）$/, "Probe done · $1/$2 OK ($3)"],
+    [/^探活失败：([\s\S]+)$/, (_, msg) => "Probe failed: " + translateText(msg)],
+    [/^探活响应：([\s\S]+)$/, "Probe output: $1"],
+    [/^登录 Token 已过期（401），请在终端执行\s*`?([^`]+?)`?\s*重新登录$/, "Auth token expired (401) — run `$1` in Terminal to sign in again"],
+    [/^尚未登录或缺少凭证，请先在终端执行\s*(.+)$/, (_, cmd) => "Not signed in — run " + cmd.replace(/（或配置\s*([^）]+)）/, " (or set $1)")],
+    [/^响应超时（>(\d+)s），可能网络较慢或卡在终端交互提示$/, "Timed out (>$1s) — slow network or waiting on interactive terminal prompt"],
+    [/^进程异常退出（退出码\s*(.+)）$/, "Process exited abnormally (code $1)"],
+    [/^包含模型：(.+)$/, "Models: $1"],
+    [/^超前\s*([+\-\d.]+%)$/, "Ahead $1"],
+    [/^滞后\s*([+\-\d.]+%)$/, "Behind $1"],
+    [/^Agy\s+额度$/, "Agy Quota"],
+    [/^(.+?)\s+已用\s*([\d.]+%)$/, (_, lbl, pct) => translateText(lbl) + " " + pct + " used"],
+    [/^今日\s*(\d+)\s*·\s*5h\s*(\d+)\s*·\s*7天\s*(\d+)\s*·\s*30天\s*(\d+)(?:\s*·\s*AI\s*点数\s*(.+))?$/, (_, d1, h5, d7, d30, cr) => "Today " + d1 + " · 5h " + h5 + " · 7d " + d7 + " · 30d " + d30 + (cr ? " · AI Credits " + cr : "")],
+    [/^回滚到编辑前自动快照（共\s*(\d+)\s*个文件）$/, "Rollback to pre-edit snapshot ($1 file(s))"],
+    [/^已绑定真实 Gemini 会话 ID：(.+)$/, "Bound to Gemini chat ID: $1"],
+    [/^本地 MCP 服务 \(([^)]+)\)(.*)$/, (_, host, rest) => "Local MCP (" + host + ")" + (rest ? translateText(rest) : "")],
+    [/^✓ 检测完成：本机已装\s*(\d+)\s*个 AI（可派活\s*(\d+)\s*个）$/, "✓ Scan complete: $1 AI tool(s) installed ($2 ready)"],
+    [/^✓ 扫描完成：本机检测到\s*(\d+)\s*个已安装工具$/, "✓ Scan complete: $1 installed tool(s) found"],
+    [/^✓ 已从 Muse\.app 同步：已用\s*(.+)$/, "✓ Synced from Muse.app: $1 used"],
+    [/^✓ 公网隧道已连通：(.+)$/, "✓ Public tunnel connected: $1"],
+    [/^✓ 隧道已就绪：(.+)$/, "✓ Tunnel ready: $1"],
+    [/^✓ 已移除外部 MCP「(.+)」$/, "✓ Removed external MCP \"$1\""],
+    [/^✓ 已添加外部 MCP：(.+)$/, "✓ Added external MCP: $1"],
+    [/^✓ 已导入外部 MCP：(.+)$/, "✓ Imported external MCP: $1"],
+    [/^✓ 自动修复次数上限已设为\s*(.+)$/, "✓ Auto-fix retry limit set to $1"],
+    [/^已切换默认执行通道：(.+)$/, "Default execution channel: $1"],
+    [/^已移除自定义 CLI：(.+)$/, "Removed custom CLI: $1"],
+    [/^扩展路径：(.+)$/, "Extension path: $1"],
+    [/^DeepSeek 当前余额：(.+)$/, "DeepSeek balance: $1"],
+    [/^已切换查看账号：(.+)$/, "Switched active account: $1"],
+    [/^已删除账号档案：(.+)$/, "Deleted account profile: $1"],
+    [/^已切换方案：(.+)$/, "Switched plan: $1"],
+    [/^已保存账号：(.+)$/, "Saved account: $1"],
+    [/^已同步官方用量到「(.+)」$/, "Synced official usage to \"$1\""],
+    [/^已同步官方用量：(.+)$/, "Synced official usage: $1"],
+    [/^默认导出目录已更新：(.+)$/, "Default export folder updated: $1"],
+    [/^已完成全文索引重建（共\s*(\d+).*）$/, "Full-text index rebuilt ($1 items)"],
+    [/^已附带区域截图（(.+)）$/, (_, detail) => "Area screenshot attached (" + detail.replace(/压缩/g, "compressed ").replace(/共\s*/g, "").replace(/张/g, " img") + ")"],
+    [/^单条最多附带\s*(.+)$/, "Max attachments per message: $1"],
+    [/^已激活项目：(.+)$/, "Activated project: $1"],
+    [/^已写入\s*(.+)$/, "Written: $1"],
+    [/^已从快照回滚：(.+)$/, "Rolled back from snapshot: $1"],
+    [/^已还原：(.+)$/, "Restored: $1"],
+    [/^已打存档点：(.+)$/, "Checkpoint created: $1"],
+    [/^已回滚（恢复\s*(.+)）$/, "Rolled back (restored $1)"],
+    [/^已写入 HANDOFF\.md 并移交（(.+)）$/, "Wrote HANDOFF.md & handed off ($1)"],
+    [/^急停已激活（中断\s*(.+)）$/, "Emergency stop active (aborted $1)"],
+    [/^Patch 应用成功（(.+)）$/, "Patch applied ($1)"],
+    [/^本地已提交，但推送失败：(.+)$/, "Committed locally, but push failed: $1"],
+    [/^验证失败，正在第\s*(\d+)\s*次自动修复.*$/, "Verification failed — running auto-fix attempt #$1…"],
+    [/^验证失败，第\s*(\d+)\s*次.*$/, "Verification failed (attempt #$1)"],
+    [/^已从剪贴板填入变量：(.+)$/, "Filled variables from clipboard: $1"],
+    [/^已拼装并复制：(.+)$/, "Assembled & copied: $1"],
+    [/^已复制原模板：(.+)$/, "Copied template: $1"],
+    [/^已复制：(.+)$/, "Copied: $1"],
+    [/^已复制 Word 可编辑公式（共\s*(\d+).*）$/, "Copied editable Word equations ($1)"],
+    [/^已定位目标会话：「(.+)」$/, "Located target chat: \"$1\""],
+    [/^已切换到「(.+)」$/, "Switched to \"$1\""],
+    [/^已自动提取会话 ID：(.+)$/, "Extracted chat ID: $1"],
+    [/^已挂载「(.+)」$/, "Attached \"$1\""],
+    [/^暂不支持「(.+)」$/, "Unsupported: \"$1\""],
+    [/^文件附件总大小超过\s*(.+)$/, "Total attachment size exceeds $1"],
+    [/^归档包已保存（含\s*(.+)）$/, "Archive saved ($1)"],
+    [/^已推送快照（(.+)）$/, "Snapshot pushed ($1)"],
+    [/^已合并快照（(.+)）$/, "Snapshot merged ($1)"],
+    [/^导入完成：(.+)$/, "Import complete: $1"],
+    [/^Takeout 导入完成：(.+)$/, "Takeout import complete: $1"],
+    [/^同步完成：已扫描\s*(.+)$/, "Sync complete: scanned $1"],
+    [/^(.+?)失败：([\s\S]*)$/, (_, action, detail) => {
+      const a = action
+        .replace(/^扫描本机$/, "Local scan")
+        .replace(/^同步 Muse\.app 用量$/, "Muse.app sync")
+        .replace(/^切换隧道$/, "Switch tunnel")
+        .replace(/^启动本地 MCP$/, "Start local MCP")
+        .replace(/^保存 PIN 配置$/, "Save PIN config")
+        .replace(/^回传$/, "Send back")
+        .replace(/^取消$/, "Cancel")
+        .replace(/^读取结果$/, "Read result")
+        .replace(/^刷新调研状态$/, "Refresh research status")
+        .replace(/^保存通知设置$/, "Save notification settings")
+        .replace(/^确认$/, "Confirm")
+        .replace(/^移除$/, "Remove")
+        .replace(/^开关切换$/, "Toggle switch")
+        .replace(/^检测$/, "Scan")
+        .replace(/^探活$/, "Probe")
+        .replace(/^扫描导入$/, "Scan & import")
+        .replace(/^打开插件目录$/, "Open extension folder")
+        .replace(/^添加$/, "Add")
+        .replace(/^导入$/, "Import")
+        .replace(/^切换传输层诊断开关$/, "Toggle transport diagnostics")
+        .replace(/^切换安全控制状态$/, "Toggle safety control")
+        .replace(/^隧道启动$/, "Start tunnel")
+        .replace(/^切换工作区$/, "Switch workspace")
+        .replace(/^选择文件夹$/, "Pick folder")
+        .replace(/^读取片段$/, "Read snippet")
+        .replace(/^获取上下文$/, "Fetch context")
+        .replace(/^初始化$/, "Initialize")
+        .replace(/^回滚$/, "Rollback")
+        .replace(/^批量回滚$/, "Batch rollback")
+        .replace(/^还原$/, "Restore")
+        .replace(/^自动检查执行$/, "Auto-check")
+        .replace(/^读取 PLAN\.md$/, "Read PLAN.md")
+        .replace(/^写入$/, "Write")
+        .replace(/^Patch 预检\/应用$/, "Patch precheck/apply")
+        .replace(/^发送终端$/, "Send to terminal")
+        .replace(/^保存调研笔记$/, "Save research note")
+        .replace(/^生成交接预览$/, "Generate handoff preview")
+        .replace(/^打存档点$/, "Create checkpoint")
+        .replace(/^提交$/, "Commit")
+        .replace(/^操作$/, "Operation")
+        .replace(/^移交$/, "Handoff")
+        .replace(/^读取剪贴板$/, "Read clipboard")
+        .replace(/^附带剪贴板入队$/, "Queue with clipboard")
+        .replace(/^批量操作$/, "Batch action")
+        .replace(/^导出$/, "Export")
+        .replace(/^打开$/, "Open")
+        .replace(/^Gemini 端删除$/, "Gemini delete")
+        .replace(/^同步入库$/, "Sync to DB")
+        .replace(/^自动总结交接$/, "Auto handoff summary")
+        .replace(/^加载历史会话上下文$/, "Load chat context")
+        .replace(/^调序$/, "Reorder")
+        .replace(/^拖动调序$/, "Drag reorder")
+        .replace(/^立即发送$/, "Send now")
+        .replace(/^后台自动校验$/, "Background verification")
+        .replace(/^读取导出文件$/, "Read export file")
+        .replace(/^导出归档包$/, "Export archive")
+        .replace(/^导出长图$/, "Export long image")
+        .replace(/^保存 MCP 开关$/, "Save MCP toggle")
+        .replace(/^保存自动化总开关$/, "Save automation toggle")
+        .replace(/^保存自修上限$/, "Save auto-fix limit")
+        .replace(/^保存队列开关$/, "Save queue toggle")
+        .replace(/^保存资讯开关$/, "Save news toggle")
+        .replace(/^保存扩展信源开关$/, "Save extra news toggle")
+        .replace(/^保存服务器开关$/, "Save servers toggle")
+        .replace(/^保存更新设置$/, "Save update settings")
+        .replace(/^生成报告$/, "Generate report")
+        .replace(/^复制$/, "Copy")
+        .replace(/^Takeout 导入$/, "Takeout import")
+        .replace(/^切换账号$/, "Switch account")
+        .replace(/^刷新$/, "Refresh")
+        .replace(/^唤醒$/, "Wake")
+        .replace(/^唤醒 Gemini App$/, "Wake Gemini App")
+        .replace(/^查询 DeepSeek 余额$/, "DeepSeek balance check")
+        .replace(/^GCP 同步$/, "GCP sync")
+        .replace(/^AI Studio 探测$/, "AI Studio probe")
+        .replace(/^保存告警配置$/, "Save alert config")
+        .replace(/^切换方案$/, "Switch plan")
+        .replace(/^同步官方用量$/, "Sync official usage")
+        .replace(/^保存账号$/, "Save account")
+        .replace(/^保存 DeepSeek Key$/, "Save DeepSeek Key")
+        .replace(/^保存预算$/, "Save budget")
+        .replace(/^同步$/, "Sync")
+        .replace(/^保存 AI Studio 配置$/, "Save AI Studio config")
+        .replace(/^探测$/, "Probe")
+        .replace(/^保存校准$/, "Save calibration")
+        .replace(/^清除$/, "Clear");
+      const cleanA = /[\u4e00-\u9fff]/.test(a) ? "Action" : a;
+      const d = detail ? translateText(detail) : "";
+      return cleanA + " failed" + (d ? ": " + d : "");
+    }],
+    [/^隧道未连通：(.+)$/, "Tunnel disconnected: $1"],
     [/^✓ 已删除此会话下的 (\d+) 条记录$/, "✓ Deleted $1 item(s) in this chat"],
     [/^删除失败：(.+)$/, "Delete failed: $1"],
   ];
@@ -2243,6 +2496,19 @@
         const inner = translateText(m[2]);
         if (inner !== m[2]) translated = m[1] + inner;
       }
+    }
+    // Generic compound UI string fallback: translate segments split by " — " or " · "
+    if (!translated && /\s+(?:—|·)\s+/.test(trimmed)) {
+      const sepRe = /(\s+(?:—|·)\s+)/;
+      const parts = trimmed.split(sepRe);
+      let changed = false;
+      const nextParts = parts.map((seg, idx) => {
+        if (idx % 2 === 1) return seg;
+        const tr = translateText(seg);
+        if (tr !== seg) changed = true;
+        return tr;
+      });
+      if (changed) translated = nextParts.join("");
     }
     if (!translated) return raw;
     const lead = raw.match(/^\s*/)?.[0] || "";

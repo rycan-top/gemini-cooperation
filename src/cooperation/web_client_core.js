@@ -266,7 +266,11 @@ export const CLIENT_SCRIPT_PART = `(() => {
   function toast(msg) {
     const el = document.getElementById("toast");
     if (!el) return;
-    el.textContent = msg;
+    const i18n = window.__COOPERATION_I18N__;
+    const text = (i18n && typeof i18n.getLang === "function" && i18n.getLang() === "en" && typeof i18n.translateText === "function")
+      ? i18n.translateText(String(msg ?? ""))
+      : String(msg ?? "");
+    el.textContent = text;
     const canPopover = typeof el.showPopover === "function";
     if (canPopover) {
       if (!el.hasAttribute("popover")) el.setAttribute("popover", "manual");
