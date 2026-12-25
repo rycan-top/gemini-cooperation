@@ -184,9 +184,10 @@ function normalizeServerEntry(raw) {
   return entry;
 }
 
-export function listExternalMcpView(overridePath) {
+export function listExternalMcpView(overridePath, { ignoredNames = [] } = {}) {
   const cfgPath = overridePath || getHubConfigPath();
   const cfg = loadExternalMcpConfig(cfgPath);
+  const ignoredSet = new Set((Array.isArray(ignoredNames) ? ignoredNames : []).map((x) => String(x || "").trim()).filter(Boolean));
   const servers = Object.entries(cfg).map(([name, def]) => {
     const det = detectServerTransport(def);
     const sess = externalMcpHub.sessions.get(name);
@@ -200,11 +201,15 @@ export function listExternalMcpView(overridePath) {
       keep_alive: Boolean(def?.keepAlive),
     };
   });
+  const allDiscovered = scanLocalIdeMcpConfigs();
+  // Hide servers already configured in mcp-hub.json and servers explicitly ignored by user
+  const discovered = allDiscovered.filter((item) => item?.name && !cfg[item.name] && !ignoredSet.has(item.name));
   return {
     ok: true,
     config_path: cfgPath,
     servers,
-    discovered: scanLocalIdeMcpConfigs(),
+    discovered,
+    ignored_count: ignoredSet.size,
   };
 }
 
@@ -317,13 +322,16 @@ export async function removeExternalMcpServer(name, overridePath) {
   return { ...listExternalMcpView(cfgPath), removed: cleanName };
 }
 
-export async function importScannedIdeMcpServers(overridePath) {
+export async function importScannedIdeMcpServers(overridePath, { names = null, ignoredNames = [] } = {}) {
   const cfgPath = overridePath || getHubConfigPath();
   const cfg = loadExternalMcpConfig(cfgPath);
+  const ignoredSet = new Set((Array.isArray(ignoredNames) ? ignoredNames : []).map((x) => String(x || "").trim()).filter(Boolean));
+  const wantSet = Array.isArray(names) && names.length ? new Set(names.map((x) => String(x || "").trim()).filter(Boolean)) : null;
   const discovered = scanLocalIdeMcpConfigs();
   const imported = [];
   for (const item of discovered) {
-    if (!item?.name || cfg[item.name]) continue;
+    if (!item?.name || cfg[item.name] || ignoredSet.has(item.name)) continue;
+    if (wantSet && !wantSet.has(item.name)) continue;
     try {
       cfg[item.name] = normalizeServerEntry(item);
       imported.push(item.name);
@@ -334,7 +342,7 @@ export async function importScannedIdeMcpServers(overridePath) {
   if (imported.length > 0) {
     saveExternalMcpConfig(cfg, cfgPath);
   }
-  return { ...listExternalMcpView(cfgPath), imported };
+  return { ...listExternalMcpView(cfgPath, { ignoredNames }), imported };
 }
 
 function parseTomlStringArray(rawArr) {

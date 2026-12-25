@@ -143,7 +143,6 @@ extension AppDelegate {
         let pop = NSPopover()
         pop.behavior = .transient
         pop.animates = true
-        pop.contentSize = NSSize(width: 340, height: 320)
         pop.contentViewController = vc
         statusPopoverVC = vc
         statusPopover = pop

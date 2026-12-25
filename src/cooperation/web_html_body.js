@@ -2,7 +2,7 @@
 import { getCurrentAppVersion, getHotUpdateRuntimeInfo } from "./updater.js";
 
 export function renderCooperationBody() {
-  return `<body>
+  return `<body class="no-mountain">
 <div class="app-sticky-chrome">
 <header>
   <div class="header-left">
@@ -347,14 +347,14 @@ flowchart LR
         <summary class="settings-advanced-summary"><span class="mcp-row-title">多智能体协同</span><span id="localAgentsSummaryMeta" class="card-meta mcp-row-meta">派单 &amp; 省额度查资料</span></summary>
         <div class="settings-advanced-body mcp-fold-inner">
           <div class="agent-list-bar">
-            <span class="agent-list-eyebrow">派单给本机 AI（Gemini → 其他 AI）</span>
+            <span class="agent-list-eyebrow">派单给本机 AI（任意端 Agent → 本机干活 AI）</span>
             <div class="mcp-subcard-actions">
               <button id="btnLocalAgentsProbe" class="btn xs" type="button" title="仅手动点击触发：对已开启的命令行 AI 跑一条无害的「只回复 OK」连通性测试">一键探活</button>
               <button id="btnLocalAgentsRefresh" class="btn xs primary" type="button" title="重新扫描本机已安装的 Top 18 CLI 与 Top 20 桌面端（与额度页共用同一套扫描）">↻ 重新检测</button>
             </div>
           </div>
           <div id="localAgentsScanStatus" class="agent-scan-status"></div>
-          <div class="agent-link-note">与额度页共用同一套本机扫描：此处开关仅控制能否派活，查看额度请在「额度 → 管理模型」勾选。</div>
+          <div class="agent-link-note">手机 / 平板 / 网页 / 桌面端 / CLI 等任意接入本 MCP 的 Agent 均可指挥派单（指挥端本身无需 CLI/CDP）；下方列表是这台电脑上负责干活的本机 AI（需具备 CLI 或桌面 CDP 可控通道），开关仅控制其能否被派活（查看额度请在「额度 → 管理模型」勾选）。</div>
           <div id="localAgentsRoot"><div class="card-meta">展开后自动检测本机已安装的 AI 工具…</div></div>
 
           <div class="agent-list-bar" style="margin-top:10px;">
@@ -556,6 +556,7 @@ flowchart LR
     <h3 style="margin:0;">多账号管理</h3>
     <button type="button" class="btn xs" onclick="document.getElementById('quotaAccountDialog').close()">完成</button>
   </div>
+  <div class="card-meta" style="margin-bottom:8px;">此处可添加或切换 Google 账号档案以查看各自额度快照；切换实时登录账号请在 Antigravity / Gemini.app 内操作。</div>
   <div id="quotaMgrList" class="quota-mgr-list"></div>
   <form id="quotaAccountForm" method="dialog" style="border-top:1px solid var(--border); padding-top:10px;">
     <div style="font-size:12px; font-weight:600; margin-bottom:8px;">添加 / 更新账号档案</div>
@@ -753,7 +754,6 @@ flowchart LR
     <nav class="settings-sidebar" role="tablist" aria-label="设置分类">
       <button type="button" class="settings-nav-item active" data-settings-tab="general" role="tab" aria-selected="true">通用与外观</button>
       <button type="button" class="settings-nav-item" data-settings-tab="notify" role="tab" aria-selected="false">通知与提醒</button>
-      <button type="button" class="settings-nav-item" data-settings-tab="alerts" role="tab" aria-selected="false">用量告警</button>
       <button type="button" class="settings-nav-item" data-settings-tab="features" role="tab" aria-selected="false">功能与自动化</button>
       <button type="button" class="settings-nav-item" data-settings-tab="backup" role="tab" aria-selected="false">备份与数据</button>
       <button type="button" class="settings-nav-item" data-settings-tab="about" role="tab" aria-selected="false">关于与更新</button>
@@ -931,29 +931,28 @@ flowchart LR
           <div class="settings-row">
             <div class="settings-row-info">
               <div class="settings-row-label">通知通路检测</div>
-              <div class="settings-row-desc">默认走原生 App 图标通知，低额度告警请在左侧「用量告警」配置。</div>
+              <div class="settings-row-desc">默认走原生 App 图标通知，低额度告警请在下方「用量告警」统一配置。</div>
             </div>
             <div class="settings-row-actions">
               <button id="btnTestReplyNotify" class="btn xs" type="button">测试通知</button>
             </div>
           </div>
         </div>
-      </section>
 
-      <!-- TAB 3: QUOTA ALERTS -->
-      <section class="settings-pane" data-settings-pane="alerts" role="tabpanel">
-        <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;padding-right:4px;">
-          <span>用量告警</span>
-          <span id="quotaAlertSettingsStatus" class="tag-quiet">读取中…</span>
-        </div>
-        <div class="settings-group">
-          <div id="quotaAlertsSettingsRoot" style="padding:10px 12px;">
-            <div class="card-meta">正在读取用量告警配置…</div>
+        <div id="settingsQuotaAlertsSection" style="margin-top:14px;">
+          <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;padding-right:4px;">
+            <span>用量告警</span>
+            <span id="quotaAlertSettingsStatus" class="tag-quiet">读取中…</span>
+          </div>
+          <div class="settings-group">
+            <div id="quotaAlertsSettingsRoot" style="padding:10px 12px;">
+              <div class="card-meta">正在读取用量告警配置…</div>
+            </div>
           </div>
         </div>
       </section>
 
-      <!-- TAB 4: FEATURES & AUTOMATION -->
+      <!-- TAB 3: FEATURES & AUTOMATION -->
       <section class="settings-pane" data-settings-pane="features" role="tabpanel">
         <div class="settings-group-title" style="display:flex;align-items:center;justify-content:space-between;padding-right:4px;">
           <span>可选功能</span>
@@ -1004,6 +1003,19 @@ flowchart LR
             <div class="settings-row-actions">
               <label class="hig-switch" aria-label="远程服务器">
                 <input id="chkHostsEnabled" type="checkbox" checked />
+                <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+              </label>
+            </div>
+          </div>
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <div class="settings-row-label">自动发现本机已登录账号</div>
+              <div class="settings-row-desc">打开额度页或点击「扫描本机」时，读取 Codex / Claude / Gemini / OpenCode 本地登录文件以发现账号并查额度，绝不展示或上传密钥。</div>
+            </div>
+            <div class="settings-row-actions" style="display:flex;align-items:center;gap:8px;">
+              <button type="button" class="btn xs ghost" id="btnResetIgnoredAccounts" style="display:none;">恢复已忽略</button>
+              <label class="hig-switch" aria-label="自动发现本机已登录账号">
+                <input id="chkAutoDiscoverAccounts" type="checkbox" checked />
                 <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
               </label>
             </div>
@@ -1356,6 +1368,18 @@ flowchart LR
         • <strong>零注入安全</strong>：纯 macOS 无障碍只读读取，不修改二进制/内存，也不抓包或盗用 Cookie。
       </div>
     </div>
+    <div class="onb-card">
+      <div class="onb-card-row">
+        <div>
+          <div class="onb-card-title">自动发现本机已登录账号</div>
+          <div class="onb-card-desc">只读 Codex / Claude / OpenCode / Copilot / Kimi / Qwen / Cursor 等本机登录文件，仅提取账号标识、档位与查额度所需状态，绝不展示或上传密钥；之后可随时在「设置」中关闭。</div>
+        </div>
+        <label class="hig-switch" aria-label="开启自动发现本机已登录账号">
+          <input id="chkOnbAutoDiscoverAccounts" type="checkbox" checked />
+          <span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>
+        </label>
+      </div>
+    </div>
   </div>
 
   <!-- Step 4: System Notifications, Update Preference & Compliance -->
@@ -1485,7 +1509,7 @@ flowchart LR
   <div class="update-result-body">
     <div id="updateResultMsg" class="update-result-msg">正在检查更新…</div>
     <div id="updateResultMeta" class="update-result-meta" style="display:none;"></div>
-    <pre id="updateResultNotes" class="update-result-notes" style="display:none;"></pre>
+    <div id="updateResultNotes" class="update-result-notes" style="display:none;"></div>
   </div>
   <div class="update-result-foot">
     <button type="button" id="btnUpdateResultRetry" class="btn xs" style="display:none;">重试</button>
@@ -1572,29 +1596,18 @@ flowchart LR
       <button type="button" id="btnCloseHostModal" class="btn xs" aria-label="关闭弹窗">✕</button>
     </div>
     <div class="update-result-body host-modal-body">
-      <div class="host-field-row">
-        <label class="host-field" style="flex:1;">
-          <span class="host-field-label">服务器名称（可选）</span>
-          <input id="hostNameInput" type="text" maxlength="60" placeholder="例如：Altare US-LAX" />
-        </label>
-        <label class="host-field" style="width:120px;">
-          <span class="host-field-label">用户名</span>
-          <input id="hostUserInput" type="text" value="root" required />
-        </label>
-      </div>
-      <div class="host-field-row">
-        <label class="host-field" style="flex:1;">
-          <span class="host-field-label">服务器地址（可直接粘贴 ssh 命令）</span>
-          <input id="hostAddrInput" type="text" required placeholder="us-lax01.altare.global 或粘贴 ssh root@host -p 22" />
-        </label>
-        <label class="host-field" style="width:96px;">
-          <span class="host-field-label">端口</span>
-          <input id="hostPortInput" type="number" min="1" max="65535" value="22" required />
-        </label>
-      </div>
       <label class="host-field">
-        <span class="host-field-label">SSH 私钥（可选，留空直接用本机 ssh / ssh-agent）</span>
-        <textarea id="hostKeyInput" rows="5" spellcheck="false" autocomplete="off" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----&#10;...&#10;-----END OPENSSH PRIVATE KEY-----"></textarea>
+        <span class="host-field-label">服务器名称（可选）</span>
+        <input id="hostNameInput" type="text" maxlength="60" placeholder="例如：Altare US-LAX" />
+      </label>
+      <label class="host-field">
+        <span class="host-field-label">SSH 连接命令（直接使用本机密钥，无需粘贴私钥）</span>
+        <input id="hostSshCmdInput" type="text" required spellcheck="false" autocomplete="off" placeholder="ssh -i ~/.ssh/id_ed25519 root@us-lax01.altare.global -p 26560" />
+      </label>
+      <div id="hostParsedPreview" class="host-parsed-preview" style="display:none;"></div>
+      <label class="host-keepalive-opt">
+        <input id="hostKeepaliveChk" type="checkbox" />
+        <span>开启每日自动保活（每天 SSH 登录一次写入 keepalive.log，轻量真实活动，不刷量）</span>
       </label>
       <div id="hostTestResult" class="host-test-result" style="display:none;"></div>
     </div>

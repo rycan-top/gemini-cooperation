@@ -206,16 +206,21 @@ export async function stageTaskImages(
  * Compose a prompt that preserves the user's exact original words verbatim
  * and appends staged image paths when an agent needs path-based image reading.
  */
-export function composeTaskPrompt({ prompt, userVerbatim = "", fallbackImagePaths = [] } = {}) {
+export function composeTaskPrompt({ prompt = "", userVerbatim = "", fallbackImagePaths = [] } = {}) {
   const parts = [];
   const verbatim = String(userVerbatim || "").trim();
   const mainPrompt = String(prompt || "").trim();
 
-  if (verbatim && !mainPrompt.includes(verbatim)) {
-    parts.push(`[用户原话]\n${verbatim}`);
-  }
-  if (mainPrompt) {
-    parts.push(mainPrompt);
+  if (verbatim && !mainPrompt) {
+    // Direct verbatim pass-through (zero extra summary tokens)
+    parts.push(verbatim);
+  } else {
+    if (verbatim && !mainPrompt.includes(verbatim)) {
+      parts.push(`[用户原话]\n${verbatim}`);
+    }
+    if (mainPrompt) {
+      parts.push(mainPrompt);
+    }
   }
   if (Array.isArray(fallbackImagePaths) && fallbackImagePaths.length > 0) {
     const lines = fallbackImagePaths.map((p) => `- ${p}`).join("\n");

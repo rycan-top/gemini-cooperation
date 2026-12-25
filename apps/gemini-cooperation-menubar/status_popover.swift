@@ -335,15 +335,26 @@ private final class SectionHeaderAction: NSButton {
     }
 }
 
+private final class PopoverFlippedView: NSView {
+    override var isFlipped: Bool { true }
+}
+
 final class MenubarStatusPopoverViewController: NSViewController {
     private static let popoverWidth: CGFloat = 368
-    private static let contentInnerWidth: CGFloat = 368 - 28
-    private static let cardInnerWidth: CGFloat = 368 - 28 - 24
+    private static let topPadding: CGFloat = 13
+    private static let bottomPadding: CGFloat = 11
+    private static let horizontalPadding: CGFloat = 14
+    private static let minPopoverHeight: CGFloat = 120
+    private static let maxPopoverHeight: CGFloat = 680
+    private static let contentInnerWidth: CGFloat = popoverWidth - horizontalPadding * 2
+    private static let cardInnerWidth: CGFloat = popoverWidth - horizontalPadding * 2 - 24
 
     private let basePortProvider: () -> Int
     private let onOpenApp: (_ tab: String?) -> Void
     private let onOpenSettings: () -> Void
 
+    private let scrollView = NSScrollView()
+    private let documentView = PopoverFlippedView()
     private let rootStack = NSStackView()
     private let alertStack = NSStackView()
     private var alertCardView: SolidCardView?
@@ -397,22 +408,43 @@ final class MenubarStatusPopoverViewController: NSViewController {
     }
 
     override func loadView() {
-        let container = SolidPopoverView(frame: NSRect(x: 0, y: 0, width: Self.popoverWidth, height: 320))
+        let container = SolidPopoverView(frame: NSRect(x: 0, y: 0, width: Self.popoverWidth, height: 220))
         container.translatesAutoresizingMaskIntoConstraints = false
+
+        scrollView.frame = container.bounds
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.drawsBackground = false
+        scrollView.contentView.drawsBackground = false
+        scrollView.borderType = .noBorder
+        scrollView.hasVerticalScroller = false
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.scrollerStyle = .overlay
+        scrollView.verticalScrollElasticity = .none
+        container.addSubview(scrollView)
+
+        documentView.frame = NSRect(x: 0, y: 0, width: Self.popoverWidth, height: 220)
+        documentView.translatesAutoresizingMaskIntoConstraints = true
+        documentView.autoresizingMask = [.width]
+        scrollView.documentView = documentView
 
         rootStack.orientation = .vertical
         rootStack.alignment = .leading
         rootStack.spacing = 10
         rootStack.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(rootStack)
+        documentView.addSubview(rootStack)
 
         NSLayoutConstraint.activate([
-            rootStack.topAnchor.constraint(equalTo: container.topAnchor, constant: 13),
-            rootStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
-            rootStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
-            rootStack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -11),
-            rootStack.widthAnchor.constraint(equalToConstant: Self.contentInnerWidth),
+            scrollView.topAnchor.constraint(equalTo: container.topAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             container.widthAnchor.constraint(equalToConstant: Self.popoverWidth),
+
+            rootStack.topAnchor.constraint(equalTo: documentView.topAnchor, constant: Self.topPadding),
+            rootStack.leadingAnchor.constraint(equalTo: documentView.leadingAnchor, constant: Self.horizontalPadding),
+            rootStack.trailingAnchor.constraint(equalTo: documentView.trailingAnchor, constant: -Self.horizontalPadding),
+            rootStack.widthAnchor.constraint(equalToConstant: Self.contentInnerWidth),
         ])
 
         // Header row (Magpie style: clean title on left, subtle action icons on right)
@@ -529,8 +561,8 @@ final class MenubarStatusPopoverViewController: NSViewController {
         footerRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
 
         self.view = container
-        preferredContentSize = NSSize(width: Self.popoverWidth, height: 320)
         renderLoadingPlaceholders()
+        updatePreferredSize()
     }
 
     private func configureIconButton(_ btn: NSButton, symbol: String, fallback: String, toolTip: String, action: Selector) {
@@ -1711,10 +1743,35 @@ final class MenubarStatusPopoverViewController: NSViewController {
         }
     }
 
+    private func maxPopoverHeightForCurrentScreen() -> CGFloat {
+        let visibleH = view.window?.screen?.visibleFrame.height ?? NSScreen.main?.visibleFrame.height
+        guard let visibleH, visibleH > 0 else { return Self.maxPopoverHeight }
+        return min(Self.maxPopoverHeight, max(240, floor(visibleH - 80)))
+    }
+
     private func updatePreferredSize() {
-        view.setFrameSize(NSSize(width: Self.popoverWidth, height: view.frame.height))
-        view.layoutSubtreeIfNeeded()
-        let fitting = view.fittingSize
-        preferredContentSize = NSSize(width: Self.popoverWidth, height: max(220, min(680, fitting.height)))
+        // Measure rootStack directly (inside the unpinned flipped documentView) rather than
+        // self.view.fittingSize, because NSPopover attaches a priority-501
+        // NSViewController.preferredContentSize.height constraint to self.view that would
+        // otherwise prevent fittingSize from ever shrinking below its previous height.
+        rootStack.layoutSubtreeIfNeeded()
+        let contentHeight = ceil(Self.topPadding + rootStack.fittingSize.height + Self.bottomPadding)
+        let maxHeight = maxPopoverHeightForCurrentScreen()
+        let targetHeight = max(Self.minPopoverHeight, min(maxHeight, contentHeight))
+        let docHeight = max(targetHeight, contentHeight)
+        let needsScroll = contentHeight > targetHeight + 0.5
+
+        documentView.setFrameSize(NSSize(width: Self.popoverWidth, height: docHeight))
+        scrollView.hasVerticalScroller = needsScroll
+        scrollView.verticalScrollElasticity = needsScroll ? .automatic : .none
+        if !needsScroll {
+            scrollView.contentView.scroll(to: .zero)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
+
+        let targetSize = NSSize(width: Self.popoverWidth, height: targetHeight)
+        if abs(preferredContentSize.width - targetSize.width) > 0.5 || abs(preferredContentSize.height - targetSize.height) > 0.5 {
+            preferredContentSize = targetSize
+        }
     }
 }

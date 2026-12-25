@@ -278,22 +278,64 @@ for (const filePath of jsUiFiles) {
 assert.deepEqual(jsUntranslated, [], `Dynamic JS UI untranslated text: ${jsUntranslated.join(" | ")}`);
 
 // 6. Compound & recently added UI strings (drawer, table, MCP probe errors, desktop labels)
-for (const sample of [
-  "管理模型",
-  "本机已检测到 · 7",
-  "本机未检测到 · 13",
-  "完成（已选 2）",
-  "扫描完成 · 本机检出 7 个已安装工具（18:11:22）",
-  "已装 13 · 可派活 4",
-  "另有 9 个已关闭 / 不支持派单的已折叠 ▾",
-  "失败 0.3s",
-  "仅检测 · 免费版 · 周限额 已用 5% · 无公开派单通道，仅检测安装",
-  "登录 Token 已过期（401），请在终端执行 `codex login` 重新登录",
-  "尚未登录或缺少凭证，请先在终端执行 cursor-agent login（或配置 CURSOR_API_KEY）",
-  "Node 运行时版本过低（需 Node 20+），请切换默认 nvm 版本或升级 Node",
-  "Agy 额度 · Gemini App · DeepSeek · Muse（共 4 项）",
+for (const item of [
+  ["管理模型", "Manage Models"],
+  ["本机已检测到 · 7", "Detected Locally · 7"],
+  ["本机未检测到 · 13", "Not Detected Locally · 13"],
+  ["完成（已选 2）", "Done (2 selected)"],
+  ["扫描完成 · 本机检出 7 个已安装工具（18:11:22）", "Scan complete · 7 local tools found (18:11:22)"],
+  ["已装 13 · 可派活 4", "13 installed · 4 ready"],
+  ["另有 9 个已关闭 / 不支持派单的已折叠 ▾", "9 disabled / non-dispatchable folded ▾"],
+  ["失败 0.3s", "Failed 0.3s"],
+  ["仅检测 · 免费版 · 周限额 已用 5% · 无公开派单通道，仅检测安装", undefined],
+  ["登录 Token 已过期（401），请在终端执行 `codex login` 重新登录", undefined],
+  ["尚未登录或缺少凭证，请先在终端执行 cursor-agent login（或配置 CURSOR_API_KEY）", undefined],
+  ["Node 运行时版本过低（需 Node 20+），请切换默认 nvm 版本或升级 Node", undefined],
+  ["Agy 额度 · Gemini App · DeepSeek · Muse（共 4 项）", undefined],
+  ["今日 14 · 5h 3 · 7天 360 · 30天 751 · AI 点数", "Today 14 · 5h 3 · 7d 360 · 30d 751 · AI Credits"],
+  ["今日 14 · 5h 3 · 7天 360 · 30天 751 · AI 点数 1000", "Today 14 · 5h 3 · 7d 360 · 30d 751 · AI Credits 1000"],
+  ["今日 14 · 5h 3 · 7天 360 · 30天 751", "Today 14 · 5h 3 · 7d 360 · 30d 751"],
+  ["Muse.app 同步 · ", "Muse.app Sync · "],
+  ["手动校准 · ", "Manual Calibration · "],
+  ["官方余额 API · ", "Official Balance API · "],
+  ["Gemini.app 同步", "Gemini.app Sync"],
+  ["macOS 钥匙串", "macOS Keychain"],
+  ["按量余额 · 21:08", "Pay-as-you-go · 21:08"],
+  ["额度页 · 管理模型", "Quota Page · Manage Models"],
+  ["MCP · 多智能体协同", "MCP · Multi-Agent Orchestration"],
+  ["生成报告失败：报告为空", "Generate report failed: Report is empty"],
+  ["＋ 添加 / 管理账号", "+ Add / Manage Accounts"],
+  ["本地已登录", "Local Signed In"],
+  ["未登录", "Not Signed In"],
+  ["已同步", "Synced"],
+  ["每个账号独立保存 API Key，切换账号即自动查询对应余额。", "Each account stores its own API Key independently; switching accounts fetches that account's balance."],
+  ["支持多账号档案与独立校准；本地 Claude Code 实时会话请在终端运行 claude login 切换。", "Supports multiple account profiles & independent calibration; to switch live Claude Code CLI login, run claude login in Terminal."],
+  ["新增功能", "New Features"],
+  ["体验优化", "Improvements"],
+  ["问题修复", "Bug Fixes"],
+  ["本次更新内容", "What's New"],
+  ["本次更新包含功能改进与体验优化，详细变更可前往发布页查看。", "This update includes feature improvements and experience enhancements. See the release page for full details."],
+  ["派单给本机 AI（任意端 Agent → 本机干活 AI）", "Dispatch to Local AI (Any-Device Agent → Local Worker AI)"],
+  [
+    "手机 / 平板 / 网页 / 桌面端 / CLI 等任意接入本 MCP 的 Agent 均可指挥派单（指挥端本身无需 CLI/CDP）；下方列表是这台电脑上负责干活的本机 AI（需具备 CLI 或桌面 CDP 可控通道），开关仅控制其能否被派活（查看额度请在「额度 → 管理模型」勾选）。",
+    "Any agent connected to this MCP (phone, tablet, web, desktop, or CLI) can orchestrate tasks without needing CLI/CDP itself. The list below shows local worker AIs on this computer (requiring a CLI or desktop CDP channel); switches control dispatch eligibility only (manage quota cards in Quota → Manage Models).",
+  ],
+  ["同步全部", "Sync All"],
+  ["1. 选择告警模型（同步自额度页 · 未选则监控全部）", "1. Select Models (Synced from Quota · Empty = All)"],
+  ["3. 剩余额度 / 余额告警阈值（各池独立设置）", "3. Remaining Quota / Balance Thresholds (Per Pool)"],
+  ["未配置 Key / 暂无余额数据", "No API Key / No balance data"],
+  ["未同步或未校准 / 暂无额度数据", "Not synced or calibrated / No quota data"],
+  ["已用完 (0%)", "Depleted (0%)"],
+  ["配置 API Key", "Configure API Key"],
+  ["可填独立 API Key 查余额/套餐窗口，或在下方手动校准订阅额度", "Add an API Key for balance/plan lookup, or calibrate your subscription below."],
+  ["粘贴 DeepSeek API Key 查询余额", "Paste DeepSeek API Key to check balance"],
 ]) {
-  assert.ok(!hasCJK(api.translateText(sample)), `Untranslated dynamic sample: ${sample} => ${api.translateText(sample)}`);
+  const [sample, expected] = item;
+  const actual = api.translateText(sample);
+  assert.ok(!hasCJK(actual), `Untranslated dynamic sample: ${sample} => ${actual}`);
+  if (expected !== undefined) {
+    assert.equal(actual, expected, `translateText(${JSON.stringify(sample)})`);
+  }
 }
 
 console.log(`i18n.test.js passed (${allRes.texts.length} HTML texts + ${allRes.attrs.length} HTML attrs + ${jsUiFiles.length} dynamic JS UI files + strict DOM round-trip verified 100%)`);

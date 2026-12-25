@@ -214,7 +214,7 @@ export const CLIENT_SCRIPT_PART = `(() => {
     } catch {}
     return "light";
   })(), false);
-  applyMountain((() => { try { return localStorage.getItem(MOUNTAIN_KEY) !== "0"; } catch { return true; } })());
+  applyMountain((() => { try { return localStorage.getItem(MOUNTAIN_KEY) === "1"; } catch { return false; } })());
   applyCompact((() => { try { return localStorage.getItem(COMPACT_KEY) === "1"; } catch { return false; } })());
 
   const btnQuickStyle = document.getElementById("btnQuickStyle");

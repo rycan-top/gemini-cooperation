@@ -560,12 +560,12 @@
     }
 
     const localChip = m.local.ok === false
-      ? '<button id="btnInlineStartLocalMcp" type="button" class="mcp-layer-chip is-err" title="本地 MCP 服务 (' + esc(m.local.detail) + ') 未监听，点击一键启动"' + (mcpStartingLocal ? " disabled" : "") + '>' +
+      ? '<button id="btnInlineStartLocalMcp" type="button" class="mcp-layer-chip is-err" title="本地 MCP 服务 (' + esc(m.local.detail) + ') 未监听，点击一键启动并查看接入说明"' + (mcpStartingLocal ? " disabled" : "") + '>' +
           '<span class="mcp-layer-dot"></span><span>本地 MCP 服务</span><span class="mcp-layer-val">' + (mcpStartingLocal ? "启动中…" : "点击启动") + '</span>' +
         '</button>'
-      : '<span class="mcp-layer-chip ' + m.local.stateClass + '" title="本地 MCP 服务 ' + esc(m.local.detail) + ' · ' + esc(m.local.label) + '">' +
+      : '<button id="btnInlineLocalMcpGuide" type="button" class="mcp-layer-chip ' + m.local.stateClass + '" title="本地 MCP 服务 ' + esc(m.local.detail) + ' · ' + esc(m.local.label) + '（点击查看接入说明）">' +
           '<span class="mcp-layer-dot"></span><span>本地 MCP 服务' + (m.local.ok === null ? " · 检测中" : "") + '</span>' +
-        '</span>';
+        '</button>';
 
     const tunnelText = m.tunnel.state === "off"
       ? "公网隧道未开"
@@ -606,8 +606,17 @@
       try { dlg?.showModal(); } catch { dlg?.setAttribute("open", "open"); }
     });
 
+    document.getElementById("btnInlineLocalMcpGuide")?.addEventListener("click", () => {
+      if (typeof window.__gcOpenMcpGuideModal === "function") {
+        window.__gcOpenMcpGuideModal({ confirmMode: false });
+      }
+    });
+
     document.getElementById("btnInlineStartLocalMcp")?.addEventListener("click", async () => {
       if (mcpStartingLocal) return;
+      if (typeof window.__gcOpenMcpGuideModal === "function") {
+        window.__gcOpenMcpGuideModal({ confirmMode: false });
+      }
       mcpStartingLocal = true;
       renderMcpStatusPill();
       try {
@@ -1403,30 +1412,49 @@
     }
     const servers = Array.isArray(data?.servers) ? data.servers : [];
     const discovered = Array.isArray(data?.discovered) ? data.discovered : [];
+    const ignoredCount = Number(data?.ignored_count || 0);
     if (scanBtn) {
-      scanBtn.textContent = discovered.length > 0 ? ("导入本机 (" + discovered.length + ")") : "导入本机 IDE";
+      scanBtn.textContent = discovered.length > 0 ? ("一键导入本机 (" + discovered.length + ")") : "导入本机 IDE";
+      scanBtn.style.display = discovered.length > 0 ? "" : "none";
     }
     if (metaEl) {
       metaEl.textContent = servers.length
-        ? ("已配置 " + servers.length + " 个")
+        ? ("已配置 " + servers.length + " 个" + (discovered.length > 0 ? (" · 可导入 " + discovered.length + " 个") : ""))
         : (discovered.length > 0 ? ("未配置 · 可导入 " + discovered.length + " 个本机服务") : "未配置");
     }
-    if (!servers.length) {
-      listEl.innerHTML = '<div class="mcp-flat-empty">暂无外部服务，在下方粘贴链接或 JSON 即可添加（热生效、免重连）。</div>';
-      return;
-    }
-    listEl.innerHTML = servers
-      .map((s) => (
-        '<div class="mcp-flat-row">' +
-          '<span class="ink-dot' + (s.connected ? ' ok' : '') + '"></span>' +
-          '<strong class="mcp-flat-name">' + esc(s.name) + '</strong>' +
-          '<span class="tag-quiet">' + esc(s.transport || "auto") + '</span>' +
-          (s.has_auth_headers ? '<span class="tag-quiet">含鉴权</span>' : '') +
-          '<span class="mcp-flat-url" title="' + esc(s.url || s.command || "") + '">' + esc(s.url || s.command || "") + '</span>' +
-          '<button type="button" class="btn xs ghost mcp-flat-del" data-hub-delete="' + esc(s.name) + '" title="从 mcp-hub.json 移除">移除</button>' +
+    const configuredHtml = servers.length
+      ? servers.map((s) => (
+          '<div class="mcp-flat-row">' +
+            '<span class="ink-dot' + (s.connected ? ' ok' : '') + '"></span>' +
+            '<strong class="mcp-flat-name">' + esc(s.name) + '</strong>' +
+            '<span class="tag-quiet">' + esc(s.transport || "auto") + '</span>' +
+            (s.has_auth_headers ? '<span class="tag-quiet">含鉴权</span>' : '') +
+            '<span class="mcp-flat-url" title="' + esc(s.url || s.command || "") + '">' + esc(s.url || s.command || "") + '</span>' +
+            '<button type="button" class="btn xs ghost mcp-flat-del" data-hub-delete="' + esc(s.name) + '" title="从 mcp-hub.json 移除">移除</button>' +
+          '</div>'
+        )).join("")
+      : '<div class="mcp-flat-empty">暂无外部服务，在下方粘贴链接或 JSON 即可添加（热生效、免重连）。</div>';
+
+    const discoveredHtml = discovered.length
+      ? '<div class="mcp-hub-disc-box">' +
+          '<div class="mcp-hub-disc-head">发现本机 IDE 未导入的 MCP（' + discovered.length + '）</div>' +
+          discovered.map((d) => (
+            '<div class="mcp-flat-row is-discovered">' +
+              '<strong class="mcp-flat-name">' + esc(d.name) + '</strong>' +
+              (d.source ? '<span class="tag-quiet">' + esc(d.source) + '</span>' : '') +
+              '<span class="mcp-flat-url" title="' + esc(d.url || d.command || "") + '">' + esc(d.url || d.command || "") + '</span>' +
+              '<button type="button" class="btn xs primary" data-hub-import-one="' + esc(d.name) + '">导入</button>' +
+              '<button type="button" class="btn xs ghost" data-hub-ignore-one="' + esc(d.name) + '">忽略</button>' +
+            '</div>'
+          )).join("") +
         '</div>'
-      ))
-      .join("");
+      : "";
+
+    const ignoredFootHtml = ignoredCount > 0
+      ? '<div class="mcp-hub-ignored-foot"><button type="button" class="prov-link-btn" id="btnMcpHubResetIgnored">恢复已忽略的本机 MCP (' + ignoredCount + ')</button></div>'
+      : "";
+
+    listEl.innerHTML = configuredHtml + discoveredHtml + ignoredFootHtml;
     listEl.querySelectorAll("button[data-hub-delete]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const name = String(btn.dataset.hubDelete || "");
@@ -1439,6 +1467,50 @@
           toast("移除失败：" + (err?.message || err));
         }
       });
+    });
+    listEl.querySelectorAll("button[data-hub-import-one]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const name = String(btn.dataset.hubImportOne || "");
+        if (!name) return;
+        try {
+          const res = await api("/api/cooperation/mcp-hub/scan-import", {
+            method: "POST",
+            body: JSON.stringify({ name }),
+          });
+          renderExternalMcpHubView(res);
+          toast("✓ 已导入外部 MCP「" + name + "」");
+        } catch (err) {
+          toast("导入失败：" + (err?.message || err));
+        }
+      });
+    });
+    listEl.querySelectorAll("button[data-hub-ignore-one]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const name = String(btn.dataset.hubIgnoreOne || "");
+        if (!name) return;
+        try {
+          const res = await api("/api/cooperation/mcp-hub/ignore", {
+            method: "POST",
+            body: JSON.stringify({ name }),
+          });
+          renderExternalMcpHubView(res);
+          toast("已忽略「" + name + "」");
+        } catch (err) {
+          toast("忽略失败：" + (err?.message || err));
+        }
+      });
+    });
+    listEl.querySelector("#btnMcpHubResetIgnored")?.addEventListener("click", async () => {
+      try {
+        const res = await api("/api/cooperation/mcp-hub/ignore", {
+          method: "POST",
+          body: JSON.stringify({ reset: true }),
+        });
+        renderExternalMcpHubView(res);
+        toast("✓ 已恢复被忽略的本机 MCP");
+      } catch (err) {
+        toast("恢复失败：" + (err?.message || err));
+      }
     });
   }
 
@@ -1515,7 +1587,9 @@
       '</div>';
     }
     const statusHtml = !dispatchable
-      ? '<span class="agent-status-txt">' + esc(a.channel === "queue" ? "走队列" : "不支持") + '</span>'
+      ? (a.channel === "queue"
+          ? '<button type="button" class="btn xs ghost" data-agent-open-queue="1" style="padding:1px 7px;font-size:11.5px;">走队列 ↗</button>'
+          : '<span class="agent-status-txt">不支持</span>')
       : (!isOn
           ? '<span class="agent-status-txt"><span class="ink-dot"></span>已关闭</span>'
           : (probe
@@ -1534,6 +1608,19 @@
           '</label>' +
         '</div>'
       : '<div class="agent-row-right">' + statusHtml + '</div>';
+    const authSt = a.auth_status || null;
+    const authBadgeHtml = (authSt && authSt.badge && a.id !== "gemini")
+      ? (() => {
+          const cls = authSt.status === "ok"
+            ? "is-ok"
+            : (authSt.status === "expired" ? "is-danger" : (authSt.status === "proxy" || authSt.status === "changed" ? "is-warn" : ""));
+          return '<span class="agent-meta-pill ' + cls + '" title="' + esc(authSt.note || authSt.badge) + '">' + esc(authSt.badge) + '</span>';
+        })()
+      : "";
+    const quotaSum = window.__GC_PROVIDERS_STATE__?.getQuotaSummaryForProvider?.(a.provider_id || a.providerId || "", a.id) || null;
+    const quotaPillHtml = quotaSum
+      ? '<span class="agent-meta-pill is-quota-' + esc(quotaSum.tone || "ok") + '" title="关联额度页实时余量">' + esc(quotaSum.text) + '</span>'
+      : "";
     return (
       '<div class="agent-list-row' + (!dispatchable ? ' is-dim' : '') + (probeErrHtml ? ' has-probe-err' : '') + '"' + (tooltipPath ? (' title="' + esc(tooltipPath) + '"') : '') + '>' +
         '<div class="agent-row-top">' +
@@ -1542,6 +1629,8 @@
             '<div class="agent-row-title">' +
               '<span>' + esc(a.label) + '</span>' +
               (a.id === "gemini" ? '<span class="tag-quiet" style="background:rgba(217,119,6,0.12);color:#b45309;border-color:rgba(217,119,6,0.28);" title="Gemini CLI 已停用个人账号直接登录，仅支持 API Key 或企业 / Vertex AI 账号；个人使用建议改用 Antigravity CLI">个人号不可用</span>' : '') +
+              authBadgeHtml +
+              quotaPillHtml +
               (a.source === "custom" ? '<span class="tag-quiet">自定义</span>' : '') +
             '</div>' +
             '<div class="agent-row-sub">' + esc(subParts.join(" · ")) + '</div>' +
@@ -1614,6 +1703,26 @@
       } else {
         toast("请点击右上角「反馈/报告问题」提交新工具适配工单");
       }
+    });
+    root.querySelectorAll("[data-agent-open-queue]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const qTab = document.querySelector('.tab-btn[data-tab="queue"]');
+        const isQueueVisible = qTab && qTab.style.display !== "none" && !qTab.hidden && getComputedStyle(qTab).display !== "none";
+        if (isQueueVisible) {
+          qTab.click();
+          return;
+        }
+        const dlg = document.getElementById("syncDialog");
+        if (dlg && !dlg.open) {
+          try { dlg.showModal(); } catch { dlg.setAttribute("open", "open"); }
+        }
+        if (typeof window.__gcSelectSettingsTab === "function") {
+          window.__gcSelectSettingsTab("features");
+        }
+        const chk = document.getElementById("chkQueueEnabled") || document.querySelector('[data-settings-pane="features"] input[type="checkbox"]');
+        if (chk) chk.scrollIntoView({ behavior: "smooth", block: "center" });
+        toast("队列功能未开启，请在「功能与自动化」中打开");
+      });
     });
     root.querySelectorAll("button[data-agent-remove]").forEach((btn) => {
       btn.addEventListener("click", async () => {

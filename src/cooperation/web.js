@@ -690,8 +690,17 @@ export async function handleCooperationRequest(req, res, pathname, url) {
     return true;
   }
 
+  const getIgnoredMcpHubImports = () => {
+    try {
+      const parsed = JSON.parse(String(getSetting("mcp_hub_ignored_imports", "[]") || "[]"));
+      return Array.isArray(parsed) ? parsed.map((x) => String(x || "").trim()).filter(Boolean) : [];
+    } catch {
+      return [];
+    }
+  };
+
   if (pathname === "/api/cooperation/mcp-hub" && req.method === "GET") {
-    sendJson(res, 200, listExternalMcpView());
+    sendJson(res, 200, listExternalMcpView(undefined, { ignoredNames: getIgnoredMcpHubImports() }));
     return true;
   }
 
@@ -700,8 +709,9 @@ export async function handleCooperationRequest(req, res, pathname, url) {
     try {
       const body = await readJsonBody(req);
       const out = await parseAndUpsertExternalMcpInput(body || {});
-      broadcastSse("mcp_hub_updated", out);
-      sendJson(res, 200, out);
+      const view = { ...out, ...listExternalMcpView(undefined, { ignoredNames: getIgnoredMcpHubImports() }) };
+      broadcastSse("mcp_hub_updated", view);
+      sendJson(res, 200, view);
     } catch (err) {
       sendJson(res, 400, { ok: false, error: err?.message || String(err) });
     }
@@ -711,9 +721,32 @@ export async function handleCooperationRequest(req, res, pathname, url) {
   if (pathname === "/api/cooperation/mcp-hub/scan-import" && req.method === "POST") {
     if (!verifyMutationAuth(req, res)) return true;
     try {
-      const out = await importScannedIdeMcpServers();
+      const body = await readJsonBody(req).catch(() => ({}));
+      const names = Array.isArray(body?.names) ? body.names : (body?.name ? [body.name] : null);
+      const out = await importScannedIdeMcpServers(undefined, { names, ignoredNames: getIgnoredMcpHubImports() });
       broadcastSse("mcp_hub_updated", out);
       sendJson(res, 200, out);
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: err?.message || String(err) });
+    }
+    return true;
+  }
+
+  if (pathname === "/api/cooperation/mcp-hub/ignore" && req.method === "POST") {
+    if (!verifyMutationAuth(req, res)) return true;
+    try {
+      const body = await readJsonBody(req).catch(() => ({}));
+      let next = getIgnoredMcpHubImports();
+      if (body?.reset) {
+        next = [];
+      } else if (body?.name) {
+        const clean = String(body.name).trim();
+        if (clean && !next.includes(clean)) next.push(clean);
+      }
+      setSetting("mcp_hub_ignored_imports", JSON.stringify(next.slice(0, 100)));
+      const view = listExternalMcpView(undefined, { ignoredNames: next });
+      broadcastSse("mcp_hub_updated", view);
+      sendJson(res, 200, view);
     } catch (err) {
       sendJson(res, 400, { ok: false, error: err?.message || String(err) });
     }
@@ -725,8 +758,9 @@ export async function handleCooperationRequest(req, res, pathname, url) {
     try {
       const name = decodeURIComponent(pathname.slice("/api/cooperation/mcp-hub/".length));
       const out = await removeExternalMcpServer(name);
-      broadcastSse("mcp_hub_updated", out);
-      sendJson(res, 200, out);
+      const view = { ...out, ...listExternalMcpView(undefined, { ignoredNames: getIgnoredMcpHubImports() }) };
+      broadcastSse("mcp_hub_updated", view);
+      sendJson(res, 200, view);
     } catch (err) {
       sendJson(res, 400, { ok: false, error: err?.message || String(err) });
     }
@@ -735,9 +769,11 @@ export async function handleCooperationRequest(req, res, pathname, url) {
 
   if (pathname === "/api/cooperation/feedback/report" && (req.method === "GET" || req.method === "POST")) {
     let description = "";
+    let lang = url.searchParams.get("lang") || "zh";
     if (req.method === "POST") {
       const body = await readJsonBody(req, 64 * 1024).catch(() => ({}));
       description = String(body?.description || "").slice(0, 4000);
+      if (body?.lang) lang = String(body.lang);
     }
     sendJson(res, 200, {
       ok: true,
@@ -748,6 +784,7 @@ export async function handleCooperationRequest(req, res, pathname, url) {
         node: process.version,
         osRelease: os.release(),
         description,
+        lang,
         recentEvents: getRecentToolEvents(20),
       }),
     });

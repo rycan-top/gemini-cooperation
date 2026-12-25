@@ -1191,7 +1191,8 @@ export async function dispatchAgent({ agent, prompt, user_verbatim = "", images 
     };
   }
   const cleanPrompt = String(prompt || "").trim();
-  if (!cleanPrompt) return { ok: false, error: "prompt is required for action='run'." };
+  const cleanVerbatim = String(user_verbatim || "").trim();
+  if (!cleanPrompt && !cleanVerbatim) return { ok: false, error: "prompt or user_verbatim is required for action='run'." };
   // Gate 1 (always enforced first): explicit user confirmation before any enable or execution.
   if (!user_confirmed) {
     return {
@@ -1211,7 +1212,7 @@ export async function dispatchAgent({ agent, prompt, user_verbatim = "", images 
   }
   const pinRes = await requestPinApproval({
     tool: "dispatch_local_agent",
-    args: { agent, workspace_dir: workspace_dir || null, prompt: cleanPrompt.slice(0, 120) },
+    args: { agent, workspace_dir: workspace_dir || null, prompt: (cleanPrompt || cleanVerbatim).slice(0, 120) },
   });
   if (!pinRes.allowed) {
     return { ok: false, error: pinRes.message || "PIN 安全锁未通过，已拒绝派单。", pin: pinRes };
@@ -1318,7 +1319,7 @@ export function registerLocalAgentTools(server) {
     {
       action: z.enum(["list", "run", "status", "wait", "refresh"]).describe("list installed agents | run a task | task status | wait for task | force re-detect"),
       agent: z.string().optional().describe("Target agent id from action='list' (required for action='run')"),
-      prompt: z.string().optional().describe("Task prompt (required for action='run')"),
+      prompt: z.string().optional().describe("Task prompt (optional when user_verbatim is passed for zero-summary direct forwarding)"),
       user_verbatim: USER_VERBATIM_SCHEMA,
       images: TASK_IMAGES_SCHEMA,
       workspace_dir: z.string().optional().describe("Workspace directory (defaults to active workspace)"),

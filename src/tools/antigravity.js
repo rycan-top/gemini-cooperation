@@ -565,7 +565,7 @@ export function registerAntigravityTools(server) {
         .string()
         .optional()
         .describe("Local project directory path (optional if active workspace is set via set_active_workspace)"),
-      prompt: z.string().min(1).describe("Detailed task prompt for Antigravity to execute"),
+      prompt: z.string().optional().default("").describe("Detailed task prompt for Antigravity to execute (optional when user_verbatim is provided)"),
       user_verbatim: USER_VERBATIM_SCHEMA,
       images: TASK_IMAGES_SCHEMA,
       user_confirmed: z
