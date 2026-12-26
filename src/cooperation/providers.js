@@ -6,6 +6,7 @@
 import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import { getAuditLogPath } from "../audit.js";
 import { normalizeMcpCaller } from "../caller_context.js";
@@ -1825,14 +1826,14 @@ export function parseGitHubCopilotQuota(data) {
   return { plan, windows, ...(credits ? { credits } : {}) };
 }
 
-function readGitHubCopilotLocalToken({ homeOverride = "", envOverride = null } = {}) {
-  const isHermetic = !homeOverride && Boolean(process.env.GC_PROVIDERS_DIR);
+export function readGitHubCopilotLocalToken({ homeOverride = "", envOverride = null, ghExec = null } = {}) {
+  const isHermetic = !homeOverride && !ghExec && Boolean(process.env.GC_PROVIDERS_DIR);
   if (isHermetic) return "";
   const env = envOverride || process.env;
   const home = homeOverride || homeDir({ env });
   const paths = [
-    path.join(home, ".config", "github-copilot", "hosts.json"),
     path.join(home, ".config", "github-copilot", "apps.json"),
+    path.join(home, ".config", "github-copilot", "hosts.json"),
   ];
   for (const p of paths) {
     try {
@@ -1841,6 +1842,22 @@ function readGitHubCopilotLocalToken({ homeOverride = "", envOverride = null } =
       if (!raw || typeof raw !== "object") continue;
       for (const v of Object.values(raw)) {
         const tok = String(v?.oauth_token || v?.token || "").trim();
+        if (tok) return tok;
+      }
+    } catch {}
+  }
+  if (typeof ghExec === "function") {
+    try {
+      const tok = String(ghExec() || "").trim();
+      if (tok) return tok;
+    } catch {}
+    return "";
+  }
+  if (!process.env.GC_PROVIDERS_DIR) {
+    try {
+      const ghBin = findCliBinaryInPath("gh", { env, home });
+      if (ghBin) {
+        const tok = execFileSync(ghBin, ["auth", "token"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 1500 }).trim();
         if (tok) return tok;
       }
     } catch {}
@@ -1873,7 +1890,7 @@ async function fetchGitHubCopilotQuota(account, fetchImpl = fetch) {
     const data = await res.json();
     const parsed = parseGitHubCopilotQuota(data);
     if (!parsed) return { ok: false, error: "接口未返回高级请求额度字段", note: "GitHub Copilot 接口未返回额度字段" };
-    return { ok: true, ...parsed, note: "GitHub Copilot 额度接口" };
+    return { ok: true, ...parsed, note: "GitHub Copilot AI Credits 月池（1 credit=$0.01，非官方通道）" };
   } catch (e) {
     return { ok: false, error: String(e?.message || e).slice(0, 80) };
   }
@@ -1882,17 +1899,40 @@ async function fetchGitHubCopilotQuota(account, fetchImpl = fetch) {
 export function parseCursorUsageQuota(data) {
   if (!data || typeof data !== "object") return null;
   const windows = [];
-  const resetAt = normalizeResetEpochToIso(data.billingCycleEnd || data.startOfMonth || "");
+  const resetAt = normalizeResetEpochToIso(data.billingCycleEnd || data.resetAt || data.resetsAt || data.startOfMonth || "");
+  const weekly = data.weeklyUsage || data.weekly || null;
+  if (weekly && typeof weekly === "object") {
+    const pctRaw = Number(weekly.usedPercent ?? weekly.percentUsed ?? weekly.utilization);
+    if (Number.isFinite(pctRaw)) {
+      const pct = pctRaw <= 1 && pctRaw > 0 ? pctRaw * 100 : pctRaw;
+      windows.push(enrichWindowPace({
+        label: "周用量池",
+        spanMs: 7 * 86400 * 1000,
+        usedPercent: clampPct(pct),
+        resetAt: normalizeResetEpochToIso(weekly.resetAt || weekly.resetsAt || resetAt),
+      }));
+    }
+  }
   const indPlan = data.individualUsage?.plan || null;
-  if (indPlan && Number.isFinite(Number(indPlan.limit)) && Number(indPlan.limit) > 0) {
-    const used = Number(indPlan.used || 0);
-    const limit = Number(indPlan.limit);
-    windows.push(enrichWindowPace({
-      label: "本月套餐",
-      spanMs: 30 * 86400 * 1000,
-      usedPercent: clampPct((used / limit) * 100),
-      resetAt,
-    }));
+  if (!windows.length && indPlan && typeof indPlan === "object") {
+    const pctRaw = Number(indPlan.usedPercent ?? indPlan.percentUsed);
+    if (Number.isFinite(pctRaw)) {
+      windows.push(enrichWindowPace({
+        label: "周用量池",
+        spanMs: 7 * 86400 * 1000,
+        usedPercent: clampPct(pctRaw),
+        resetAt,
+      }));
+    } else if (Number.isFinite(Number(indPlan.limit)) && Number(indPlan.limit) > 0) {
+      const used = Number(indPlan.used || 0);
+      const limit = Number(indPlan.limit);
+      windows.push(enrichWindowPace({
+        label: "本月套餐",
+        spanMs: 30 * 86400 * 1000,
+        usedPercent: clampPct((used / limit) * 100),
+        resetAt,
+      }));
+    }
   }
   const gpt4 = data["gpt-4"] || data.gpt4 || null;
   if (!windows.length && gpt4 && Number.isFinite(Number(gpt4.maxRequestUsage)) && Number(gpt4.maxRequestUsage) > 0) {
@@ -1903,16 +1943,35 @@ export function parseCursorUsageQuota(data) {
       spanMs: 30 * 86400 * 1000,
       usedPercent: clampPct((used / max) * 100),
       resetAt,
-      remaining: Math.max(0, max - used),
-      total: max,
     }));
   }
   if (!windows.length) return null;
   return { plan: String(data.membershipType || data.plan || "Cursor").trim(), windows };
 }
 
-function readCursorLocalToken({ homeOverride = "", envOverride = null } = {}) {
-  const isHermetic = !homeOverride && Boolean(process.env.GC_PROVIDERS_DIR);
+function readSqliteItemTableValue(dbPath, keys) {
+  if (!dbPath || !fs.existsSync(dbPath)) return "";
+  let db = null;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    const stmt = db.prepare("SELECT value FROM ItemTable WHERE key = ? LIMIT 1");
+    for (const k of keys) {
+      const row = stmt.get(k);
+      if (row && row.value !== undefined && row.value !== null) {
+        const s = String(row.value).trim();
+        if (s) return s;
+      }
+    }
+  } catch {
+    return "";
+  } finally {
+    try { db?.close(); } catch {}
+  }
+  return "";
+}
+
+export function readCursorLocalToken({ homeOverride = "", envOverride = null, stateDbPath = "" } = {}) {
+  const isHermetic = !homeOverride && !stateDbPath && Boolean(process.env.GC_PROVIDERS_DIR);
   if (isHermetic) return "";
   const env = envOverride || process.env;
   const home = homeOverride || homeDir({ env });
@@ -1928,6 +1987,17 @@ function readCursorLocalToken({ homeOverride = "", envOverride = null } = {}) {
       if (tok) return tok;
     } catch {}
   }
+  const dbCandidates = stateDbPath
+    ? [stateDbPath]
+    : [
+        path.join(home, "Library", "Application Support", "Cursor", "User", "globalStorage", "state.vscdb"),
+        path.join(home, ".config", "Cursor", "User", "globalStorage", "state.vscdb"),
+        path.join(String(env.APPDATA || path.join(home, "AppData", "Roaming")), "Cursor", "User", "globalStorage", "state.vscdb"),
+      ];
+  for (const dbp of dbCandidates) {
+    const rawVal = readSqliteItemTableValue(dbp, ["cursorAuth/accessToken", "cursorAuth/cachedSignUpType"]);
+    if (rawVal && rawVal.length >= 16) return rawVal;
+  }
   return "";
 }
 
@@ -1937,14 +2007,20 @@ async function fetchCursorQuota(account, fetchImpl = fetch) {
     return {
       ok: false,
       status: "not_logged_in",
-      note: "未检测到 Cursor 本机登录凭证；请在 Cursor CLI 登录或在编辑弹窗粘贴 Token 后刷新。",
+      note: "未检测到 Cursor 本机登录凭证；请在 Cursor 登录或在编辑弹窗粘贴 Token 后刷新。",
     };
   }
   try {
-    const res = await fetchImpl("https://api2.cursor.sh/auth/usage", {
+    let res = await fetchImpl("https://www.cursor.com/api/usage-summary", {
       headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
       signal: AbortSignal.timeout(8000),
-    });
+    }).catch(() => null);
+    if (!res || (!res.ok && res.status !== 401 && res.status !== 403)) {
+      res = await fetchImpl("https://api2.cursor.sh/auth/usage", {
+        headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+        signal: AbortSignal.timeout(8000),
+      });
+    }
     if (res.status === 401 || res.status === 403) {
       return { ok: false, error: `HTTP ${res.status}`, note: "Cursor 登录态已过期，请重新登录后刷新。" };
     }
@@ -1956,6 +2032,199 @@ async function fetchCursorQuota(account, fetchImpl = fetch) {
   } catch (e) {
     return { ok: false, error: String(e?.message || e).slice(0, 80) };
   }
+}
+
+export function readCommandCodeLocalToken({ homeOverride = "", envOverride = null } = {}) {
+  const isHermetic = !homeOverride && Boolean(process.env.GC_PROVIDERS_DIR);
+  if (isHermetic) return "";
+  const env = envOverride || process.env;
+  const home = homeOverride || homeDir({ env });
+  const paths = [
+    path.join(home, ".commandcode", "auth.json"),
+    path.join(home, ".commandcode", "config.json"),
+    path.join(home, ".config", "command-code", "auth.json"),
+  ];
+  for (const p of paths) {
+    try {
+      if (!fs.existsSync(p)) continue;
+      const raw = JSON.parse(fs.readFileSync(p, "utf8"));
+      const tok = String(raw?.access_token || raw?.accessToken || raw?.token || raw?.apiKey || "").trim();
+      if (tok) return tok;
+    } catch {}
+  }
+  return "";
+}
+
+export function parseCommandCodeQuota(data) {
+  if (!data || typeof data !== "object") return null;
+  const root = (data.data && typeof data.data === "object") ? data.data : data;
+  const windows = [];
+  let credits = null;
+  const rem = Number(root.credits_remaining ?? root.remaining_credits ?? root.remaining ?? root.credits?.remaining ?? NaN);
+  const tot = Number(root.credits_total ?? root.total_credits ?? root.total ?? root.credits?.total ?? NaN);
+  const resetAt = normalizeResetEpochToIso(root.reset_at ?? root.resetAt ?? root.billing_cycle_end ?? root.credits?.resetAt ?? "");
+  if (Number.isFinite(rem)) {
+    const totalVal = Number.isFinite(tot) && tot > 0 ? tot : null;
+    credits = { remaining: rem, total: totalVal, unit: "积分" };
+    if (totalVal) {
+      windows.push(enrichWindowPace({
+        label: "积分月池",
+        spanMs: 30 * 86400 * 1000,
+        usedPercent: clampPct(((totalVal - rem) / totalVal) * 100),
+        remaining: rem,
+        total: totalVal,
+        resetAt,
+      }));
+    }
+  }
+  const winMap = root.windows && typeof root.windows === "object" ? root.windows : root;
+  for (const [k, label, spanMs] of [
+    ["five_hour", "5 小时", 5 * 3600 * 1000],
+    ["window_5h", "5 小时", 5 * 3600 * 1000],
+    ["weekly", "7 天", 7 * 86400 * 1000],
+    ["seven_day", "7 天", 7 * 86400 * 1000],
+  ]) {
+    const w = winMap[k];
+    if (!w || typeof w !== "object") continue;
+    if (windows.some((x) => x.label === label)) continue;
+    const pct = Number(w.usedPercent ?? w.used_percent ?? w.percent);
+    if (!Number.isFinite(pct)) continue;
+    windows.push(enrichWindowPace({
+      label,
+      spanMs,
+      usedPercent: clampPct(pct <= 1 && pct > 0 ? pct * 100 : pct),
+      resetAt: normalizeResetEpochToIso(w.resetAt ?? w.reset_at ?? ""),
+    }));
+  }
+  if (!windows.length && !credits) return null;
+  return { plan: String(root.plan || root.tier || "Command Code").trim(), windows, ...(credits ? { credits } : {}) };
+}
+
+async function fetchCommandCodeQuota(provider, account, fetchImpl = fetch) {
+  const token = getAccountSecret(account?.authRef) || readCommandCodeLocalToken();
+  if (!token) {
+    return { ok: false, status: "not_logged_in", note: "未检测到 Command Code 本机登录态，请在终端登录后刷新。" };
+  }
+  const base = String(provider?.baseUrl || "https://api.commandcode.ai").replace(/\/+$/, "");
+  try {
+    const res = await fetchImpl(`${base}/v1/billing/credits`, {
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (res.status === 401 || res.status === 403) {
+      return { ok: false, error: `HTTP ${res.status}`, note: "Command Code 登录态已过期，请重新登录后刷新。" };
+    }
+    if (!res.ok) return { ok: false, error: `HTTP ${res.status}`, note: `Command Code 查询失败 HTTP ${res.status}` };
+    const data = await res.json();
+    const parsed = parseCommandCodeQuota(data);
+    if (!parsed) return { ok: false, error: "接口未返回积分或窗口字段" };
+    return { ok: true, ...parsed, note: "Command Code 计费接口" };
+  } catch (e) {
+    return { ok: false, error: String(e?.message || e).slice(0, 80) };
+  }
+}
+
+export function readWindsurfCachedPlanInfo({ homeOverride = "", envOverride = null, stateDbPath = "" } = {}) {
+  const isHermetic = !homeOverride && !stateDbPath && Boolean(process.env.GC_PROVIDERS_DIR);
+  if (isHermetic) return null;
+  const env = envOverride || process.env;
+  const home = homeOverride || homeDir({ env });
+  const parsePlanObj = (raw, updatedAtIso) => {
+    if (!raw || typeof raw !== "object") return null;
+    const info = raw.cachedPlanInfo || raw.planInfo || raw;
+    const windows = [];
+    const pushWin = (obj, label, spanMs) => {
+      if (!obj || typeof obj !== "object") return;
+      let pct = Number(obj.usedPercent ?? obj.used_percent ?? obj.percent ?? NaN);
+      const used = Number(obj.used ?? obj.usedCredits ?? NaN);
+      const total = Number(obj.total ?? obj.limit ?? obj.maxCredits ?? NaN);
+      if (!Number.isFinite(pct) && Number.isFinite(used) && Number.isFinite(total) && total > 0) {
+        pct = (used / total) * 100;
+      }
+      if (!Number.isFinite(pct)) return;
+      windows.push(enrichWindowPace({
+        label,
+        spanMs,
+        usedPercent: clampPct(pct),
+        resetAt: normalizeResetEpochToIso(obj.resetAt ?? obj.reset_at ?? ""),
+      }));
+    };
+    pushWin(info.daily || info.dailyUsage || info.dailyPromptCredits, "日限额", 86400 * 1000);
+    pushWin(info.weekly || info.weeklyUsage || info.weeklyPromptCredits, "7 天", 7 * 86400 * 1000);
+    if (!windows.length) return null;
+    return {
+      plan: String(info.planName || info.tier || "Windsurf").trim(),
+      windows,
+      updatedAt: updatedAtIso || new Date().toISOString(),
+    };
+  };
+  const jsonPaths = [
+    path.join(home, ".codeium", "windsurf", "cached_plan_info.json"),
+    path.join(home, ".codeium", "windsurf", "plan_info.json"),
+  ];
+  for (const p of jsonPaths) {
+    try {
+      if (!fs.existsSync(p)) continue;
+      const stat = fs.statSync(p);
+      const parsed = parsePlanObj(JSON.parse(fs.readFileSync(p, "utf8")), stat.mtime.toISOString());
+      if (parsed) return parsed;
+    } catch {}
+  }
+  const dbCandidates = stateDbPath
+    ? [stateDbPath]
+    : [
+        path.join(home, "Library", "Application Support", "Windsurf", "User", "globalStorage", "state.vscdb"),
+        path.join(home, ".config", "Windsurf", "User", "globalStorage", "state.vscdb"),
+      ];
+  for (const dbp of dbCandidates) {
+    try {
+      const val = readSqliteItemTableValue(dbp, ["windsurf.cachedPlanInfo", "cachedPlanInfo"]);
+      if (!val) continue;
+      const stat = fs.statSync(dbp);
+      const parsed = parsePlanObj(JSON.parse(val), stat.mtime.toISOString());
+      if (parsed) return parsed;
+    } catch {}
+  }
+  return null;
+}
+
+export function parseKiroUsageOutput(stdout) {
+  const txt = String(stdout || "").trim();
+  if (!txt) return null;
+  try {
+    const j = JSON.parse(txt);
+    const root = (j.data && typeof j.data === "object") ? j.data : j;
+    const rem = Number(root.remaining ?? root.creditsRemaining ?? root.credits?.remaining ?? NaN);
+    const tot = Number(root.total ?? root.limit ?? root.creditsTotal ?? root.credits?.total ?? NaN);
+    const resetAt = normalizeResetEpochToIso(root.resetAt ?? root.reset_at ?? root.credits?.resetAt ?? "");
+    if (Number.isFinite(rem)) {
+      const totalVal = Number.isFinite(tot) && tot > 0 ? tot : null;
+      const windows = totalVal
+        ? [enrichWindowPace({ label: "积分月池", spanMs: 30 * 86400 * 1000, usedPercent: clampPct(((totalVal - rem) / totalVal) * 100), remaining: rem, total: totalVal, resetAt })]
+        : [];
+      return {
+        plan: String(root.plan || "Kiro").trim(),
+        credits: { remaining: rem, total: totalVal, unit: "积分" },
+        windows,
+      };
+    }
+  } catch {}
+  // Fallback: parse plain-text `/usage` output such as "Credits: 120 / 500" or "Remaining: 120 of 500 credits"
+  const m = txt.match(/(\d+(?:\.\d+)?)\s*(?:\/|of)\s*(\d+(?:\.\d+)?)\s*(?:credits|积分)?/i);
+  if (m) {
+    const a = Number(m[1]);
+    const b = Number(m[2]);
+    if (Number.isFinite(a) && Number.isFinite(b) && b > 0) {
+      const isUsed = /used|已用/i.test(txt.slice(Math.max(0, m.index - 24), m.index));
+      const rem = isUsed ? Math.max(0, b - a) : Math.min(a, b);
+      return {
+        plan: "Kiro",
+        credits: { remaining: rem, total: b, unit: "积分" },
+        windows: [enrichWindowPace({ label: "积分月池", spanMs: 30 * 86400 * 1000, usedPercent: clampPct(((b - rem) / b) * 100), remaining: rem, total: b })],
+      };
+    }
+  }
+  return null;
 }
 
 // --- Quota Adapters: fetchQuota(provider, account) -> QuotaSnapshot ---
@@ -2432,17 +2701,69 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
       return { ...base, source: "official", status: "not_logged_in", note: "已安装 Muse Code CLI，请先在终端完成登录后刷新。" };
     }
     if (pid === "kiro") {
-      const kiroBin = process.env.GC_PROVIDERS_DIR ? "" : findCliBinaryInPath(["kiro-cli", "kiro"]);
+      const kiroBin = hooks?.kiroBin || (process.env.GC_PROVIDERS_DIR ? "" : findCliBinaryInPath(["kiro-cli", "kiro"]));
       if (!kiroBin) {
         return { ...base, source: "official", status: "not_installed", note: "未检测到 Kiro CLI，安装并执行 kiro-cli login 后自动读取额度。" };
       }
-      return { ...base, source: "official", status: "not_logged_in", note: "已安装 Kiro，请在终端执行 kiro-cli login 后刷新。" };
+      const runKiro = typeof hooks?.execKiro === "function"
+        ? hooks.execKiro
+        : async (args) => execFileAsync(kiroBin, args, { timeout: 6000 });
+      for (const args of [["usage", "--json"], ["/usage"]]) {
+        try {
+          const { stdout } = await runKiro(args);
+          const parsed = parseKiroUsageOutput(stdout);
+          if (parsed) {
+            return finalize({
+              ...base,
+              plan: base.plan || parsed.plan,
+              windows: parsed.windows,
+              ...(parsed.credits ? { credits: parsed.credits } : {}),
+              source: "official",
+              note: "Kiro 官方 CLI",
+            });
+          }
+        } catch (err) {
+          const msg = String(err?.stderr || err?.message || "");
+          if (/not logged in|unauthenticated|login required|401/i.test(msg)) {
+            return { ...base, source: "official", status: "not_logged_in", note: "已安装 Kiro，还没登录。去 Kiro 登录后，额度会自动显示。" };
+          }
+        }
+      }
+      return { ...base, source: "official", status: "not_logged_in", note: "已安装 Kiro，还没登录。去 Kiro 登录后，额度会自动显示。" };
     }
     if (pid === "windsurf") {
+      const ws = hooks?.windsurfCache || readWindsurfCachedPlanInfo();
+      if (ws?.windows?.length) {
+        return finalize({
+          ...base,
+          plan: base.plan || ws.plan,
+          windows: ws.windows,
+          updatedAt: ws.updatedAt || base.updatedAt,
+          source: "local_cache",
+          note: "只读本机 Windsurf 缓存（无网络请求）",
+        });
+      }
       return { ...base, source: "local_cache", status: "not_logged_in", note: "未检测到 Windsurf 本机登录缓存，在 Windsurf 登录后自动同步。" };
     }
     if (pid === "command-code") {
-      return { ...base, source: "unofficial", status: "not_logged_in", note: "未检测到 Command Code 本机登录态，请在终端登录后刷新。" };
+      const ccRes = await fetchCommandCodeQuota(provider, account, fetchImpl);
+      if (ccRes.ok) {
+        return finalize({
+          ...base,
+          plan: base.plan || ccRes.plan,
+          windows: ccRes.windows,
+          ...(ccRes.credits ? { credits: ccRes.credits } : {}),
+          source: "unofficial",
+          note: ccRes.note,
+        });
+      }
+      return {
+        ...base,
+        source: "unofficial",
+        ...(ccRes.status ? { status: ccRes.status } : {}),
+        ...(ccRes.error ? { error: ccRes.error } : {}),
+        note: ccRes.note || ccRes.error || "未检测到 Command Code 本机登录态，请在终端登录后刷新。",
+      };
     }
     return {
       ...base,

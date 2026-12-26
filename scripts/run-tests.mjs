@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 
 const groups = {
-  core: ["platform","quota_health","shared_modules","hot_signing","audit","desktop","terminal","cooperation","cooperation_hud","news","doctor_snapshot","quota_alerts","feedback","queue_features","harness","tool_profile","response_guard","schema_lock","ui_assertions","phase4","phase5_worktree","queue_automation","providers","entitlement_telemetry","local_agents","hosts","windows_compat","i18n","tunnel_watchdog_b1","quota_unified_b2","b3_deletions_migration","b4_existing_auto_providers"],
+  core: ["platform","quota_health","shared_modules","hot_signing","audit","desktop","terminal","cooperation","cooperation_hud","news","doctor_snapshot","quota_alerts","feedback","queue_features","harness","tool_profile","response_guard","schema_lock","ui_assertions","phase4","phase5_worktree","queue_automation","providers","entitlement_telemetry","local_agents","hosts","windows_compat","i18n","tunnel_watchdog_b1","quota_unified_b2","b3_deletions_migration","b4_existing_auto_providers","b5_manual_to_auto"],
   mac: ["smoke","oauth","tunnel_pin_research","coding_tools","control_profile_trace"],
 };
 const group = process.argv[2] || "core";

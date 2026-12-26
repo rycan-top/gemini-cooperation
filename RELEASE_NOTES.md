@@ -3,6 +3,16 @@
 > 面向普通用户的功能与体验更新说明（App 内更新弹窗、热更新清单与 GitHub Release 均自动从此文件读取）。
 > 每次升级 `package.json` 版本号发版前，**必须**在文件顶部新增对应版本条目（`## [vX.Y.Z] - YYYY-MM-DD`），并按「新增功能 / 体验优化 / 问题修复」分组填写自然语言说明，禁止直接粘贴 `feat(...)` / `fix(...)` 等技术 commit 信息。详见 `docs/RELEASE_GUIDE.md`。
 
+## [v1.5.27] - 2026-12-27
+
+### 新增功能
+- 五家主流工具全面由手动转为自动读取额度：
+  - **GitHub Copilot**：只读本机 `apps.json` / `hosts.json` 或 `gh` 登录态，自动读取 AI Credits 月池余量与每月重置时间（非官方通道，可单独开关）
+  - **Cursor**：只读编辑器 `state.vscdb` 或本机凭证，查询 `usage-summary` 展示周用量池百分比与重置时间，不编造绝对总量（非官方通道，可单独开关）
+  - **Command Code**：只读 `~/.commandcode/auth.json`，自动读取积分月池与 5 小时 / 7 天窗口（非官方通道，可单独开关）
+  - **Windsurf**：只读本机 `cachedPlanInfo` 缓存（零网络请求），展示日 / 周窗口与缓存时间
+  - **Kiro**：通过官方 `kiro-cli` 自动读取积分月池，未登录时清晰引导回 Kiro 完成登录
+
 ## [v1.5.26] - 2026-12-27
 
 ### 新增功能
