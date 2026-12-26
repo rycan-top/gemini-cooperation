@@ -141,10 +141,12 @@ function inferProviderFromBaseUrl(baseUrl) {
   if (u.includes("moonshot.cn") || u.includes("moonshot.ai") || u.includes("kimi.com")) {
     return { id: "moonshot", name: "Kimi / Moonshot", adapter: "balance_api", baseUrl: "https://api.moonshot.cn" };
   }
+  if (u.includes("api.z.ai") || u.includes("//z.ai")) return { id: "zai", name: "Z.ai", adapter: "balance_api", baseUrl: "https://api.z.ai" };
   if (u.includes("bigmodel.cn") || u.includes("zhipu")) return { id: "zhipu", name: "智谱 GLM", adapter: "balance_api", baseUrl: "https://open.bigmodel.cn" };
   if (u.includes("minimax") || u.includes("minimaxi")) return { id: "minimax", name: "MiniMax", adapter: "balance_api", baseUrl: "https://api.minimax.chat" };
   if (u.includes("openrouter.ai")) return { id: "openrouter", name: "OpenRouter", adapter: "balance_api", baseUrl: "https://openrouter.ai/api" };
   if (u.includes("siliconflow")) return { id: "siliconflow", name: "硅基流动", adapter: "balance_api", baseUrl: "https://api.siliconflow.cn" };
+  if (u.includes("coding.dashscope")) return { id: "bailian-plan", name: "Bailian Plan", adapter: "balance_api", baseUrl: "https://coding.dashscope.aliyuncs.com" };
   if (u.includes("dashscope")) return { id: "qwen", name: "通义千问", adapter: "balance_api", baseUrl: "https://dashscope.aliyuncs.com" };
   if (u.includes("x.ai")) return { id: "xai", name: "Grok", adapter: "balance_api", baseUrl: "https://api.x.ai" };
   if (u.includes("opencode.ai")) return { id: "opencode", name: "OpenCode Go", adapter: "opencode_go", baseUrl: "https://opencode.ai" };
@@ -947,9 +949,11 @@ function scanImportableKeyConfigsInternal({ homeOverride = "", envOverride = nul
     { envKey: "MOONSHOT_API_KEY", providerId: "moonshot", providerName: "Kimi", baseUrl: "https://api.moonshot.cn" },
     { envKey: "KIMI_API_KEY", providerId: "kimi-code", providerName: "Kimi Code", baseUrl: "https://api.kimi.com/coding/v1" },
     { envKey: "ZHIPU_API_KEY", providerId: "zhipu", providerName: "GLM", baseUrl: "https://open.bigmodel.cn" },
+    { envKey: "ZAI_API_KEY", providerId: "zai", providerName: "Z.ai", baseUrl: "https://api.z.ai" },
     { envKey: "BIGMODEL_API_KEY", providerId: "zhipu", providerName: "GLM", baseUrl: "https://open.bigmodel.cn" },
     { envKey: "MINIMAX_API_KEY", providerId: "minimax", providerName: "MiniMax", baseUrl: "https://api.minimax.cn" },
     { envKey: "DASHSCOPE_API_KEY", providerId: "qwen", providerName: "Qwen 通义", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode" },
+    { envKey: "BAILIAN_PLAN_API_KEY", providerId: "bailian-plan", providerName: "Bailian Plan", baseUrl: "https://coding.dashscope.aliyuncs.com" },
     { envKey: "OPENROUTER_API_KEY", providerId: "openrouter", providerName: "OpenRouter", baseUrl: "https://openrouter.ai/api" },
     { envKey: "SILICONFLOW_API_KEY", providerId: "siliconflow", providerName: "SiliconFlow", baseUrl: "https://api.siliconflow.cn" },
     { envKey: "XAI_API_KEY", providerId: "xai", providerName: "Grok", baseUrl: "https://api.x.ai" },

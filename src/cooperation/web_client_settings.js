@@ -599,13 +599,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     if (payload.appVersion) {
       const verBadge = document.getElementById("appVersionBadge");
       const shellVer = String(payload.appVersion).replace(/^v/, "");
-      const hotVer = String(payload.hotVersion || "").replace(/^v/, "");
-      const effectiveVer = (payload.hotActive && hotVer) ? hotVer : shellVer;
       if (verBadge) {
-        verBadge.textContent = "当前 v" + effectiveVer;
-        verBadge.title = (payload.hotActive && hotVer && hotVer !== shellVer)
-          ? ("当前版本 v" + effectiveVer + "（底层壳 v" + shellVer + "）")
-          : ("当前版本 v" + effectiveVer);
+        verBadge.textContent = "当前 v" + shellVer;
+        verBadge.title = "当前版本 v" + shellVer;
       }
     }
     const axBadge = document.getElementById("onbAxBadge");
@@ -750,6 +746,32 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
   let unifiedUpdateInFlight = false;
   const HOME_UPDATE_DISMISS_KEY = "gc_dismissed_update_sig_v1";
 
+  const HOT_NOTES_SEEN_KEY = "gc_hot_notes_seen_sig_v1";
+
+  function getHotSig(hotRes) {
+    if (!hotRes || typeof hotRes !== "object") return "";
+    return String(hotRes.latest_build || hotRes.hot_build || hotRes.sha256 || "").trim();
+  }
+
+  function hasUnseenHotNotes(hotRes) {
+    if (!hotRes || typeof hotRes !== "object") return false;
+    if (hotRes.has_hot_update && !hotRes.needs_shell_upgrade) return true;
+    const notes = String(hotRes.notes || "").trim();
+    const sig = getHotSig(hotRes);
+    if (!notes || !sig) return false;
+    try {
+      return localStorage.getItem(HOT_NOTES_SEEN_KEY) !== sig;
+    } catch {
+      return false;
+    }
+  }
+
+  function markHotNotesSeen(sig) {
+    const s = String(sig || "").trim();
+    if (!s) return;
+    try { localStorage.setItem(HOT_NOTES_SEEN_KEY, s); } catch {}
+  }
+
   function getUpdateSig(avail) {
     if (!avail) return "";
     return [avail.kind || "", avail.version || "", avail.build || ""].join("@");
@@ -757,9 +779,11 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
 
   function updateAvailableIndicators(avail) {
     availableUpdateState = avail || null;
-    // Only shell (.app) updates light up the 3 blue indicator dots and home banner.
-    // Hot updates apply silently in the background unless explicitly failed.
-    const hasAvail = Boolean(avail && avail.kind === "shell");
+    const hasShell = Boolean(avail && avail.kind === "shell");
+    const hasHot = Boolean(avail && avail.kind === "hot");
+    // Hot updates ONLY show indicator dots in two places:
+    // (1) Home Settings entry (#gearUpdateDot) and (2) Settings -> Check Updates (#settingsUpdateDot).
+    // Full shell (.app) updates also show the home banner and versioned button.
     const gearDot = document.getElementById("gearUpdateDot");
     const settingsDot = document.getElementById("settingsUpdateDot");
     const checkBtn = document.getElementById("btnCheckAppUpdates");
@@ -767,26 +791,26 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     const homeText = document.getElementById("homeUpdateBannerText");
     const homeBtn = document.getElementById("btnHomeApplyUpdate");
 
-    if (gearDot) gearDot.style.display = hasAvail ? "inline-block" : "none";
-    if (settingsDot) settingsDot.style.display = hasAvail ? "inline-block" : "none";
+    if (gearDot) gearDot.style.display = (hasShell || hasHot) ? "inline-block" : "none";
+    if (settingsDot) settingsDot.style.display = (hasShell || hasHot) ? "inline-block" : "none";
 
     if (checkBtn && !checkBtn.disabled) {
       const cleanVer = String(avail?.version || "").replace(/^v/, "");
-      checkBtn.textContent = hasAvail
+      checkBtn.textContent = hasShell
         ? (cleanVer ? ("立即更新 v" + cleanVer) : "立即更新")
         : "检查更新";
-      checkBtn.classList.toggle("primary", hasAvail);
+      checkBtn.classList.toggle("primary", hasShell);
     }
 
     if (homeBanner) {
       let dismissed = false;
-      if (hasAvail) {
+      if (hasShell) {
         try {
           dismissed = sessionStorage.getItem(HOME_UPDATE_DISMISS_KEY) === getUpdateSig(avail);
         } catch {}
       }
       const capsuleActive = Boolean(document.getElementById("updateRestartPill")?.classList.contains("visible"));
-      if (hasAvail && !dismissed && !capsuleActive) {
+      if (hasShell && !dismissed && !capsuleActive) {
         const cleanVer = String(avail.version || "").replace(/^v/, "");
         if (homeText) {
           homeText.textContent = "发现新版本" + (cleanVer ? (" v" + cleanVer) : "") + "，点击即可原地更新";
@@ -1318,7 +1342,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     txt.textContent = String(res?.message || (hasUpdate ? "发现新版本" : "当前已是最新版本"));
     const noteStr = String(res?.notes || "").trim();
     if (notes) {
-      if (noteStr && hasUpdate) {
+      if (noteStr) {
         notes.textContent = noteStr;
         notes.style.display = "block";
       } else {
@@ -1339,8 +1363,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     const hasUpdate = Boolean(res?.has_update);
     const hasPendingHot = Boolean(hotRes?.has_hot_update && !hotRes?.needs_shell_upgrade && window.webkit?.messageHandlers?.applyHotUpdate);
     const isErr = status === "offline" || res?.ok === false;
-    const cleanShell = String(res?.shell_version || res?.current_version || hotRes?.current_version || "").replace(/^v/, "");
-    const cleanLatest = String(res?.latest_version || hotRes?.latest_version || "").replace(/^v/, "");
+    const cleanShell = String(res?.shell_version || hotRes?.shell_version || res?.current_version || "").replace(/^v/, "");
+    const cleanLatest = String(res?.latest_version || "").replace(/^v/, "");
 
     if (isErr && !hasPendingHot) {
       openUpdateResultDialog({
@@ -1384,13 +1408,32 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         preferWebDialog: true,
         badge: "发现热更新",
         badgeTone: "warn",
-        title: cleanLatest ? ("发现热更新 v" + cleanLatest) : "发现热更新",
-        message: "检测到最新热更新包。是否允许立即下载并应用更新？",
+        title: "发现可用热更新",
+        message: "检测到新的功能优化与问题修复，是否允许立即下载并应用？",
         notes: String(hotRes?.notes || "").trim(),
         showFallbackNotes: true,
         actionLabel: "允许并更新",
         primaryFn: () => applyHotUpdateNow(hotRes, { silent: false }),
         closeLabel: "暂不更新",
+      });
+      return;
+    }
+
+    const hotNotesStr = String(hotRes?.notes || "").trim();
+    if (hotNotesStr) {
+      markHotNotesSeen(getHotSig(hotRes));
+      if (availableUpdateState?.kind === "hot") updateAvailableIndicators(null);
+      openUpdateResultDialog({
+        preferWebDialog: true,
+        badge: "已是最新版本",
+        badgeTone: "ok",
+        title: "当前已是最新版本",
+        message: cleanShell
+          ? ("Gemini Cooperation v" + cleanShell + " 已是最新版本。以下为最近一次功能与修复内容：")
+          : "当前已是最新版本。以下为最近一次功能与修复内容：",
+        notes: hotNotesStr,
+        showFallbackNotes: false,
+        closeLabel: "知道了",
       });
       return;
     }
@@ -1463,6 +1506,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
 
       if (applyRes?.ok) {
         relaunching = true;
+        if (!silent) {
+          markHotNotesSeen(getHotSig(info));
+          if (availableUpdateState?.kind === "hot") updateAvailableIndicators(null);
+        }
         showUpdateRestartCountdown({
           seconds: Number(applyRes.countdown_seconds) || 3,
           finalText: "正在刷新…",
@@ -1549,14 +1596,36 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       const appErr = !appRes || appRes.status === "offline" || appRes.ok === false;
       const hotErr = !hotRes || hotRes.status === "offline" || hotRes.status === "invalid_manifest" || hotRes.ok === false;
       if (!appErr || !hotErr) {
-        updateAvailableIndicators(null);
-        const cleanShell = String(appRes?.shell_version || appRes?.current_version || hotRes?.shell_version || "").replace(/^v/, "");
-        const upToDateRes = appRes && !appErr
-          ? appRes
-          : { ok: true, has_update: false, shell_version: cleanShell, current_version: cleanShell, message: "当前已是最新版本（v" + cleanShell + "）" };
+        const cleanShell = String(appRes?.shell_version || hotRes?.shell_version || appRes?.current_version || "").replace(/^v/, "");
+        const hotNotesStr = String(hotRes?.notes || "").trim();
+        const showHotDot = hasUnseenHotNotes(hotRes);
+        if (showHotDot) {
+          updateAvailableIndicators({
+            kind: "hot",
+            build: getHotSig(hotRes),
+            notes: hotNotesStr,
+            pending: Boolean(hotRes?.has_hot_update && !hotRes?.needs_shell_upgrade),
+          });
+        } else {
+          updateAvailableIndicators(null);
+        }
+        const baseMsg = appRes && !appErr && appRes.message
+          ? appRes.message
+          : ("当前已是最新版本（v" + cleanShell + "）");
+        const upToDateRes = {
+          ...(appRes && !appErr ? appRes : {}),
+          ok: true,
+          has_update: false,
+          shell_version: cleanShell,
+          current_version: cleanShell,
+          message: baseMsg,
+          notes: hotNotesStr,
+        };
         if (!silent) {
           renderUpdateCheckResult(upToDateRes);
           showUpdateCheckFeedback(upToDateRes, { hotRes });
+        } else if (showHotDot && hotNotesStr) {
+          renderUpdateCheckResult(upToDateRes);
         }
         return upToDateRes;
       }
@@ -2441,7 +2510,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     }
   }
 
-  const QUOTA_FOLD_KEY = "gemini_cooperation_quota_folds_v2";
+  const QUOTA_FOLD_KEY = "gemini_cooperation_quota_folds_v3";
+  let commonFoldOpenState = false;
   // Signature of the stale-channel set the user manually collapsed;
   // a different stale set re-expands the health strip automatically.
   let healthStaleDismissedSig = "";
@@ -3239,7 +3309,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         '</div>';
     }
 
-    const commonOpenAttr = getQuotaFoldOpen("common", false) ? " open" : "";
+    const commonOpenAttr = commonFoldOpenState ? " open" : "";
     const commonSummaryMeta = balanceCards.length + ' 项可查余额' + (realBackedCount > 0 ? ('（已接 ' + realBackedCount + ' 项）') : '') + ' · ' + otherBenefits.length + ' 项其他福利';
     const tierSuffixTitle = acct.tier ? ('（当前：' + esc(acct.tier) + '）') : '';
     const commonSectionHtml =
@@ -3298,6 +3368,15 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
 
     root.querySelectorAll("details[data-quota-fold]").forEach((det) => {
       if (det.dataset.quotaFold === "providers") return;
+      if (det.dataset.quotaFold === "common") {
+        const sum = det.querySelector(":scope > summary");
+        if (sum) {
+          sum.addEventListener("click", () => {
+            commonFoldOpenState = !det.open;
+          });
+        }
+        return;
+      }
       det.addEventListener("toggle", () => {
         if (det.dataset.quotaFold) setQuotaFoldOpen(det.dataset.quotaFold, det.open);
       });

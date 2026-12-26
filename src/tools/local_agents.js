@@ -1315,11 +1315,11 @@ export async function dispatchAgent({ agent, prompt, user_verbatim = "", images 
 export function registerLocalAgentTools(server) {
   server.tool(
     "dispatch_local_agent",
-    "Internal multi-agent dispatcher (fact-based Top-20+ mainstream CLI & Desktop agents). action='list' returns only agents actually detected on this machine with enabled/channel/source/model/quota and magpie-style display groups. action='run' dispatches a scoped task to one installed agent with universal support for original images (`images`) and verbatim user quotes (`user_verbatim`, preserved verbatim so no phrasing is lost); requires user_confirmed=true after explicit user approval. action='status' / 'wait' poll or block on a task_id (supports both CLI and Antigravity Desktop CDP tasks). action='refresh' forces re-detection.",
+    "Internal multi-agent dispatcher (fact-based Top-20+ mainstream CLI & Desktop agents). action='list' returns only agents actually detected on this machine with enabled/channel/source/model/quota and magpie-style display groups. action='run' dispatches a scoped task to one installed agent with universal support for original images (`images`) and verbatim user quotes (`user_verbatim`, forwarded directly with NO `[用户原话]` wrapper when `prompt` is omitted); requires user_confirmed=true after explicit user approval. action='status' / 'wait' poll or block on a task_id (supports both CLI and Antigravity Desktop CDP tasks). action='refresh' forces re-detection.",
     {
       action: z.enum(["list", "run", "status", "wait", "refresh"]).describe("list installed agents | run a task | task status | wait for task | force re-detect"),
       agent: z.string().optional().describe("Target agent id from action='list' (required for action='run')"),
-      prompt: z.string().optional().describe("Task prompt (optional when user_verbatim is passed for zero-summary direct forwarding)"),
+      prompt: z.string().optional().describe("Optional supplementary notes ONLY (placed under `[补充说明]`). Omit when forwarding `user_verbatim` directly."),
       user_verbatim: USER_VERBATIM_SCHEMA,
       images: TASK_IMAGES_SCHEMA,
       workspace_dir: z.string().optional().describe("Workspace directory (defaults to active workspace)"),

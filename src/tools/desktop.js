@@ -602,15 +602,20 @@ export async function runStartDesktopTask(
       throw new Error("Failed to focus Antigravity Desktop composer input.");
     }
 
-    const composedPrompt = composeTaskPrompt({
+    if (!String(prompt || "").trim() && !String(user_verbatim || "").trim()) {
+      throw new Error("prompt or user_verbatim is required.");
+    }
+    const wsForConstraints =
+      effectiveWorkspace && !conversation_id && !String(target.title || "").toLowerCase().includes(path.basename(effectiveWorkspace).toLowerCase())
+        ? effectiveWorkspace
+        : "";
+    const fullPrompt = composeTaskPrompt({
       prompt,
       userVerbatim: user_verbatim,
       fallbackImagePaths,
+      workspaceDir: wsForConstraints,
+      includeFixedConstraints: true,
     });
-    const fullPrompt =
-      effectiveWorkspace && !conversation_id && !String(target.title || "").toLowerCase().includes(path.basename(effectiveWorkspace).toLowerCase())
-        ? `[Workspace: ${effectiveWorkspace}]\n\n${composedPrompt}`
-        : composedPrompt;
 
     await session.send("Input.insertText", { text: fullPrompt });
     await sleep(150);
@@ -837,9 +842,9 @@ function desktopCdpDisabledResult() {
 export function registerDesktopTools(server) {
   server.tool(
     "start_desktop_task",
-    "CONFIRMATION REQUIRED — PRIMARY / PREFERRED tool for delegating Antigravity coding tasks: submits a coding prompt (plus optional original images via native CDP file-input upload and optional verbatim user_verbatim quote) directly into the running Antigravity Desktop GUI via local CDP (DevToolsActivePort). Enabled by default (can be disabled with MAC_MCP_ENABLE_DESKTOP_CDP=0). You MUST ALWAYS ask the user for explicit approval (stating the workspace, target=Antigravity Desktop, and task summary) BEFORE calling this tool, and only pass user_confirmed=true after the user agrees. When the user provided original screenshots or exact instructions, pass them faithfully via `images` and `user_verbatim` rather than paraphrasing them away. Fall back to start_antigravity_task (CLI, also requiring user approval) when Desktop is unavailable.",
+    "CONFIRMATION REQUIRED — PRIMARY / PREFERRED tool for delegating Antigravity coding tasks: submits the user's exact request (`user_verbatim` + optional `images`, with zero summary or `[用户原话]` wrapper) directly into the running Antigravity Desktop GUI via local CDP (DevToolsActivePort). Fixed coding constraints (workspace, uncommitted edits, no commit/push/tag/release/version bump, no MCP App restart) are injected automatically by the server, so do NOT rewrite them or summarize the user's words in `prompt` — omit `prompt` unless you need to attach genuinely extra technical clues under `[补充说明]`. Enabled by default (disable with MAC_MCP_ENABLE_DESKTOP_CDP=0). You MUST ALWAYS ask the user for explicit approval (stating the workspace, target=Antigravity Desktop, and task summary) BEFORE calling this tool, and only pass user_confirmed=true after the user agrees. Fall back to start_antigravity_task (CLI, also requiring user approval) when Desktop is unavailable.",
     {
-      prompt: z.string().optional().default("").describe("Task prompt to submit into Antigravity Desktop (optional when user_verbatim is provided)"),
+      prompt: z.string().optional().default("").describe("Optional supplementary technical notes ONLY (placed under `[补充说明]`). Omit when forwarding `user_verbatim` directly so you do not paraphrase or repeat the user's words or rewrite fixed constraints."),
       user_verbatim: USER_VERBATIM_SCHEMA,
       images: TASK_IMAGES_SCHEMA,
       user_confirmed: z

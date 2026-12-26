@@ -76,16 +76,29 @@ export function parseResetLabelToIso(label, nowMs = Date.now()) {
   return "";
 }
 
+function sanitizeCredits(cred) {
+  if (!cred || typeof cred !== "object") return undefined;
+  const rem = Number(cred.remaining);
+  if (!Number.isFinite(rem) || rem < 0) return undefined;
+  const totRaw = cred.total !== undefined && cred.total !== "" && cred.total !== null ? Number(cred.total) : null;
+  const total = totRaw !== null && Number.isFinite(totRaw) && totRaw > 0 ? totRaw : null;
+  const unit = String(cred.unit || "积分").trim().slice(0, 12) || "积分";
+  return { remaining: rem, total, unit };
+}
+
 function sanitizeCalibration(cal) {
   if (!cal || typeof cal !== "object") return undefined;
   const resetLabel = String(cal.resetLabel || "").trim().slice(0, 60);
   const resetAt = String(cal.resetAt || "") || parseResetLabelToIso(resetLabel);
+  const credits = sanitizeCredits(cal.credits);
+  const hasPct = cal.usedPercent !== undefined && cal.usedPercent !== "" && cal.usedPercent !== null && Number.isFinite(Number(cal.usedPercent));
   const out = {
     label: String(cal.label || "周限额").trim().slice(0, 24) || "周限额",
-    usedPercent: clampPct(cal.usedPercent),
+    usedPercent: hasPct ? clampPct(cal.usedPercent) : (credits?.total ? clampPct(((credits.total - credits.remaining) / credits.total) * 100) : 0),
     resetAt,
     ...(resetLabel ? { resetLabel } : {}),
     ...(cal.source ? { source: String(cal.source).slice(0, 32) } : {}),
+    ...(credits ? { credits } : {}),
     syncedAt: String(cal.syncedAt || ""),
   };
   if (cal.secondaryWindow && typeof cal.secondaryWindow === "object" && cal.secondaryWindow.usedPercent !== undefined && cal.secondaryWindow.usedPercent !== "") {
@@ -293,6 +306,8 @@ function getAccountSecret(authRef) {
 
 export const EXTRA_DETECTABLE_PROVIDERS = [
   { id: "kimi-code", name: "Kimi Code", adapter: "balance_api", baseUrl: "https://api.kimi.com/coding/v1" },
+  { id: "zai", name: "Z.ai", adapter: "balance_api", baseUrl: "https://api.z.ai" },
+  { id: "bailian-plan", name: "Bailian Plan", adapter: "balance_api", baseUrl: "https://coding.dashscope.aliyuncs.com" },
   { id: "minimax", name: "MiniMax", adapter: "balance_api", baseUrl: "https://api.minimax.cn" },
   { id: "qwen", name: "Qwen 通义", adapter: "balance_api", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode" },
   { id: "openrouter", name: "OpenRouter", adapter: "balance_api", baseUrl: "https://openrouter.ai/api" },
@@ -1557,6 +1572,7 @@ export async function fetchQuota(provider, account, fetchImpl = fetch, hooks = u
     return { ...base, source: "gemini_existing", note: "Gemini 账号与双周期额度见上方主面板" };
   }
   const calWins = calibrationWindows(account);
+  const calCredits = sanitizeCredits(account.calibration?.credits) || null;
   const calNote = account.calibration?.syncedAt
     ? `手动校准于 ${account.calibration.syncedAt.slice(0, 16).replace("T", " ")}`
     : "手动校准";
@@ -1689,18 +1705,18 @@ export async function fetchQuota(provider, account, fetchImpl = fetch, hooks = u
         };
       }
     }
-    if (!calWins.length) {
+    if (!calWins.length && !calCredits) {
       const scanned = scanInstalledProviders().find((x) => x.id === provider.id);
       if (scanned?.detected) {
         return {
           ...base,
           source: "local_detected",
-          note: `已检测到本机配置（${scanned.sources.slice(0, 2).join(" / ")}）；该工具未开放本地明文余量，可在下方校准一次订阅额度`,
+          note: `已检测到本机配置（${scanned.sources.slice(0, 2).join(" / ")}）；该工具无公开额度接口，可在「编辑」中手动校准百分比或积分`,
         };
       }
-      return { ...base, source: "manual", note: "无官方额度接口：在卡片底部校准一次（支持主窗口 + 可选第二周期双池）" };
+      return { ...base, source: "manual", note: "无公开额度接口：点 ⋯ → 编辑，可手动校准百分比或积分" };
     }
-    return finalize({ ...base, source: "manual_sync", windows: calWins, note: calNote });
+    return finalize({ ...base, source: "manual_sync", windows: calWins, ...(calCredits ? { credits: calCredits } : {}), note: calNote });
   }
   // balance_api (supports official API balance, plan quota APIs, local Codex CLI/wham quota, AND subscription calibration windows)
   const codexLive = (provider.id === "openai" || provider.id === "codex") ? await fetchCodexWhamQuota(fetchImpl) : null;
@@ -1718,9 +1734,9 @@ export async function fetchQuota(provider, account, fetchImpl = fetch, hooks = u
     if (preferCodexWindows) {
       return finalize({ ...base, plan: effPlan, source: "codex_local", windows: effWindows, note: codexLocal.note });
     }
-    if (calWins.length) {
-      const note = codexLocal?.note ? `${calNote} · ${codexLocal.note}` : `${calNote}（如需同步 API 余额，也可在下方填独立 Key）`;
-      return finalize({ ...base, plan: effPlan, source: "manual_sync", windows: calWins, note });
+    if (calWins.length || calCredits) {
+      const note = codexLocal?.note ? `${calNote} · ${codexLocal.note}` : `${calNote}（如需同步 API 余额，也可在「编辑」中填独立 Key）`;
+      return finalize({ ...base, plan: effPlan, source: "manual_sync", windows: calWins, ...(calCredits ? { credits: calCredits } : {}), note });
     }
     if (codexLocal) {
       return { ...base, plan: effPlan, source: "codex_local", windows: [], note: codexLocal.note };
@@ -1732,10 +1748,10 @@ export async function fetchQuota(provider, account, fetchImpl = fetch, hooks = u
     const res = await fetchImpl(url, { headers: { Authorization: `Bearer ${key}`, Accept: "application/json" }, signal: AbortSignal.timeout(10000) });
     if (!res.ok) return { ...base, plan: effPlan, windows: effWindows.map((w) => enrichWindowPace(w)), source: preferCodexWindows ? "codex_local" : "balance_api", error: `HTTP ${res.status}`, note: `查询失败 HTTP ${res.status}` };
     const data = await res.json();
-    // Plan-window providers (GLM Coding Plan / Kimi Code / MiniMax Token Plan)
-    if (provider.id === "zhipu") {
+    // Plan-window providers (GLM Coding Plan / Z.ai / Kimi Code / MiniMax Token Plan)
+    if (provider.id === "zhipu" || provider.id === "zai") {
       const zPlan = parseZhipuPlanQuota(data);
-      if (zPlan) return finalize({ ...base, plan: effPlan || zPlan.plan, windows: zPlan.windows, source: "balance_api", note: "智谱 GLM 官方套餐接口" });
+      if (zPlan) return finalize({ ...base, plan: effPlan || zPlan.plan, windows: zPlan.windows, source: "balance_api", note: provider.id === "zai" ? "Z.ai 官方套餐接口" : "智谱 GLM 官方套餐接口" });
     }
     if (provider.id === "kimi-code") {
       const kPlan = parseKimiCodeQuota(data);
@@ -1747,9 +1763,9 @@ export async function fetchQuota(provider, account, fetchImpl = fetch, hooks = u
     }
     const bal = parseBalance(provider.id, data);
     const note = bal.raw
-      ? (preferCodexWindows ? `${codexLocal?.note || ""} · Key 有效` : (calWins.length ? `${calNote} · Key 有效` : "Key 可用；该厂商无公开余额接口，可在下方校准订阅额度"))
+      ? (preferCodexWindows ? `${codexLocal?.note || ""} · Key 有效` : ((calWins.length || calCredits) ? `${calNote} · Key 有效` : "Key 可用；该厂商无公开余额接口，可在「编辑」中手动校准百分比或积分"))
       : (calWins.length ? `官方余额接口 · ${calNote}` : "官方余额接口");
-    return finalize({ ...base, plan: effPlan, windows: effWindows, source: preferCodexWindows ? "codex_local" : "balance_api", balance: bal, note });
+    return finalize({ ...base, plan: effPlan, windows: effWindows, source: preferCodexWindows ? "codex_local" : "balance_api", balance: bal, ...(calCredits ? { credits: calCredits } : {}), note });
   } catch (e) {
     return { ...base, plan: effPlan, windows: effWindows.map((w) => enrichWindowPace(w)), source: preferCodexWindows ? "codex_local" : "balance_api", error: String(e?.message || e).slice(0, 80), note: `查询失败：${String(e?.message || e).slice(0, 80)}` };
   }
@@ -1759,7 +1775,7 @@ function balanceUrl(p, key = "") {
   if (p.id === "deepseek") return `${b}/user/balance`;
   if (p.id === "moonshot") return `${b}/v1/users/me/balance`;
   if (p.id === "kimi-code") return `${b}/usages`;
-  if (p.id === "zhipu") return `${b}/api/monitor/usage/quota/limit`;
+  if (p.id === "zhipu" || p.id === "zai") return `${b}/api/monitor/usage/quota/limit`;
   if (p.id === "minimax") return key.startsWith("sk-cp-") ? `${b}/v1/token_plan/remains` : `${b}/account/query_balance`;
   if (p.id === "openrouter") return `${b}/v1/credits`;
   if (p.id === "siliconflow") return `${b}/v1/user/info`;

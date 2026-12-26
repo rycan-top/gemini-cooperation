@@ -248,11 +248,21 @@ export async function handleProvidersRoutes(req, res, pathname, url, ctx = {}) {
       delete a.calibration;
     } else {
       const hasSecondary = body.secondaryUsedPercent !== undefined && body.secondaryUsedPercent !== "" && body.secondaryUsedPercent !== null;
+      const hasCredits = body.creditsRemaining !== undefined && body.creditsRemaining !== "" && body.creditsRemaining !== null && Number.isFinite(Number(body.creditsRemaining));
+      const cRem = hasCredits ? Math.max(0, Number(body.creditsRemaining)) : null;
+      const cTotRaw = body.creditsTotal !== undefined && body.creditsTotal !== "" && body.creditsTotal !== null ? Number(body.creditsTotal) : null;
+      const cTot = cTotRaw !== null && Number.isFinite(cTotRaw) && cTotRaw > 0 ? cTotRaw : null;
+      const cUnit = String(body.creditsUnit || "积分").trim().slice(0, 12) || "积分";
+      const hasExplicitPct = body.usedPercent !== undefined && body.usedPercent !== "" && body.usedPercent !== null && Number.isFinite(Number(body.usedPercent));
+      const effUsedPct = hasExplicitPct
+        ? Number(body.usedPercent)
+        : (hasCredits && cTot ? Math.min(100, Math.max(0, Math.round(((cTot - cRem) / cTot) * 1000) / 10)) : 0);
       a.calibration = {
         label: String(body.label || a.calibration?.label || "周限额").trim().slice(0, 24) || "周限额",
-        usedPercent: Number(body.usedPercent) || 0,
+        usedPercent: effUsedPct,
         resetAt: String(body.resetAt || ""),
         syncedAt: new Date().toISOString(),
+        ...(hasCredits ? { credits: { remaining: cRem, total: cTot, unit: cUnit } } : {}),
         ...(hasSecondary ? {
           secondaryWindow: {
             label: String(body.secondaryLabel || "5h 窗口").trim().slice(0, 24) || "5h 窗口",

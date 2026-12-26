@@ -300,10 +300,15 @@ export async function runStartAntigravityTask({
 
   const staged = await stageTaskImages(images, { taskDir, taskId });
   const stagedPaths = staged.files.map((f) => f.path);
+  if (!String(prompt || "").trim() && !String(user_verbatim || "").trim()) {
+    throw new Error("prompt or user_verbatim is required.");
+  }
   const composedPrompt = composeTaskPrompt({
     prompt,
     userVerbatim: user_verbatim,
     fallbackImagePaths: stagedPaths,
+    workspaceDir: executionDir,
+    includeFixedConstraints: true,
   });
 
   const effectivePrompt = wt
@@ -558,14 +563,14 @@ export async function runManageAntigravityWorktree({ task_id, worktree_path, act
 export function registerAntigravityTools(server) {
   server.tool(
     "start_antigravity_task",
-    "CONFIRMATION REQUIRED — FALLBACK headless Antigravity CLI (`agy -p`) runner. Prefer start_desktop_task first whenever Antigravity Desktop is running; use this CLI tool only when Desktop is unavailable or headless CLI is explicitly requested. You MUST ALWAYS ask the user for explicit approval (stating workspace, target=agy CLI, model/mode, and task summary) BEFORE calling this tool, and only pass user_confirmed=true after the user agrees. " +
+    "CONFIRMATION REQUIRED — FALLBACK headless Antigravity CLI (`agy -p`) runner. Prefer start_desktop_task first whenever Antigravity Desktop is running; use this CLI tool only when Desktop is unavailable or headless CLI is explicitly requested. For zero-summary forwarding, pass ONLY `user_verbatim` (+ optional `images`) and omit `prompt` — NO `[用户原话]` wrapper is added, and fixed coding constraints (workspace, uncommitted edits, no commit/push/tag/release/version bump, no MCP App restart) are injected automatically by the server. Only pass `prompt` for genuinely extra supplementary notes (placed under `[补充说明]`). You MUST ALWAYS ask the user for explicit approval (stating workspace, target=agy CLI, model/mode, and task summary) BEFORE calling this tool, and only pass user_confirmed=true after the user agrees. " +
       "Worktree isolation: by default (use_worktree omitted) edit-mode tasks run in an isolated git worktree on branch agy/task-<taskId> outside the repo (~/.gemini/mac-mcp-run/worktrees/), cut from HEAD, so the main directory and its uncommitted changes are untouched — use this for multi-round/parallel tasks. Pass use_worktree=false for a small single task that should edit the main directory directly or must see uncommitted main-dir changes. Plan mode defaults to no worktree. After a worktree task finishes, review via get_git_review_summary(worktree_path=...) and merge only via manage_antigravity_worktree after explicit user confirmation.",
     {
       workspace_dir: z
         .string()
         .optional()
         .describe("Local project directory path (optional if active workspace is set via set_active_workspace)"),
-      prompt: z.string().optional().default("").describe("Detailed task prompt for Antigravity to execute (optional when user_verbatim is provided)"),
+      prompt: z.string().optional().default("").describe("Optional supplementary technical notes ONLY (placed under `[补充说明]`). Omit when forwarding `user_verbatim` directly so you do not paraphrase or repeat the user's words or rewrite fixed constraints."),
       user_verbatim: USER_VERBATIM_SCHEMA,
       images: TASK_IMAGES_SCHEMA,
       user_confirmed: z

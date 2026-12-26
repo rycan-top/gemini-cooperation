@@ -1146,11 +1146,8 @@ flowchart LR
           <span>应用更新与引导</span>
           <span id="appVersionBadge" class="tag-quiet"${(() => {
             const rt = getHotUpdateRuntimeInfo();
-            const ver = rt.current_version || getCurrentAppVersion();
-            const tip = rt.hot_active && rt.shell_version && rt.shell_version !== ver
-              ? ` title="当前版本 v${ver}（底层壳 v${rt.shell_version}）"`
-              : "";
-            return `${tip}>当前 v${ver}`;
+            const shellVer = rt.shell_version || getCurrentAppVersion();
+            return ` title="当前版本 v${shellVer}">当前 v${shellVer}`;
           })()}</span>
         </div>
         <div class="settings-group">

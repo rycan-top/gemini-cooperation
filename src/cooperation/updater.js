@@ -304,7 +304,7 @@ export async function checkForUpdates({
   const hotActive = runtime.hot_active;
   // Shell update detection strictly compares remote release version against native .app shell_version.
   // Even if a hot bundle already updated the JS/UI layer, a newer shell version MUST trigger has_update
-  // so the 3 blue indicator dots and in-app replacement prompt stay strictly consistent with the shell version.
+  // so the indicator dots and in-app replacement prompt stay strictly consistent with the shell version.
   const shellBehind = compareSemver(latest.version, shellVersion) > 0;
   const hasUpdate = shellBehind;
   const cleanedNotes = cleanReleaseNotes(latest.notes);
@@ -314,7 +314,7 @@ export async function checkForUpdates({
   return {
     ok: true,
     platform: process.platform,
-    current_version: currentVersion,
+    current_version: shellVersion,
     shell_version: shellVersion,
     hot_active: hotActive,
     hot_build: runtime.hot_build,
@@ -505,8 +505,8 @@ export async function checkForHotUpdate({ manifestUrl, repo, hotMetaPath } = {})
       message: needsShellUpgrade
         ? `新版本需要原生壳 v${minShell} 以上（当前壳 v${runtime.shell_version}），请下载新版 .dmg`
         : hasHotUpdate
-          ? `发现热更新 v${latestVersion}（约 ${Math.max(1, Math.round(sizeBytes / 1024))} KB）`
-          : `已是最新热更新（v${runtime.current_version}）`,
+          ? `发现可用热更新（约 ${Math.max(1, Math.round(sizeBytes / 1024))} KB）`
+          : "已是最新热更新",
       releases_url: `https://github.com/${effectiveRepo}/releases/latest`,
       checked_at: checkedAt,
     };

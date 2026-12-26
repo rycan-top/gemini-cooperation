@@ -59,7 +59,7 @@ export const USER_VERBATIM_SCHEMA = z
   .string()
   .optional()
   .describe(
-    "Optional verbatim original user message/quote. When provided (and not already present in prompt), it is preserved verbatim at the top of the prompt so the receiving agent sees the user's exact words without paraphrase loss.",
+    "Verbatim original user message/quote. Prefer passing ONLY `user_verbatim` (+ optional `images`) with `prompt` omitted for zero-summary direct forwarding — NO `[用户原话]` header and NO host paraphrase are added. Fixed safety constraints (workspace, uncommitted edits, no commit/push/tag/release/version bump, no MCP App restart) are injected automatically by the server for start_desktop_task / start_antigravity_task.",
   );
 
 function sanitizeFilename(name, fallbackExt = ".png", idx = 1) {
@@ -202,29 +202,56 @@ export async function stageTaskImages(
   return { files: staged, dir: outDir };
 }
 
+export function buildFixedConstraintsBlock({ workspaceDir = "", includeConstraints = true } = {}) {
+  if (!includeConstraints) return "";
+  const ws = String(workspaceDir || "").trim();
+  const lines = ["[固定约束]"];
+  if (ws) lines.push(`- 工作区：${ws}`);
+  lines.push(
+    "- 不要回退或覆盖既有未提交改动，只改与本单直接相关的文件；开始和结束看 git status。",
+    "- 不要提交、推送、打标、发布或改版本号；改动保留未提交状态供用户复核。",
+    "- 不要重启或杀掉正在承载 MCP 的已安装 App；必须重启验证时先停下说明。",
+  );
+  return lines.join("\n");
+}
+
 /**
  * Compose a prompt that preserves the user's exact original words verbatim
- * and appends staged image paths when an agent needs path-based image reading.
+ * (with zero `[用户原话]` wrapper), clearly separates optional supplementary
+ * host notes under `[补充说明]`, attaches staged image paths when needed, and
+ * optionally appends the short fixed server-side constraints block.
  */
-export function composeTaskPrompt({ prompt = "", userVerbatim = "", fallbackImagePaths = [] } = {}) {
+export function composeTaskPrompt({
+  prompt = "",
+  userVerbatim = "",
+  fallbackImagePaths = [],
+  workspaceDir = "",
+  includeFixedConstraints = false,
+} = {}) {
   const parts = [];
   const verbatim = String(userVerbatim || "").trim();
   const mainPrompt = String(prompt || "").trim();
 
   if (verbatim && !mainPrompt) {
-    // Direct verbatim pass-through (zero extra summary tokens)
+    // Direct verbatim pass-through (no `[用户原话]` header, zero summary tokens)
     parts.push(verbatim);
-  } else {
-    if (verbatim && !mainPrompt.includes(verbatim)) {
-      parts.push(`[用户原话]\n${verbatim}`);
-    }
-    if (mainPrompt) {
+  } else if (verbatim && mainPrompt) {
+    if (mainPrompt.includes(verbatim)) {
       parts.push(mainPrompt);
+    } else {
+      parts.push(verbatim);
+      parts.push(`[补充说明]\n${mainPrompt}`);
     }
+  } else if (mainPrompt) {
+    parts.push(mainPrompt);
   }
   if (Array.isArray(fallbackImagePaths) && fallbackImagePaths.length > 0) {
     const lines = fallbackImagePaths.map((p) => `- ${p}`).join("\n");
     parts.push(`[附件原图（本机绝对路径，请直接读取查看）]\n${lines}`);
+  }
+  if (includeFixedConstraints) {
+    const block = buildFixedConstraintsBlock({ workspaceDir, includeConstraints: true });
+    if (block) parts.push(block);
   }
   return parts.join("\n\n");
 }

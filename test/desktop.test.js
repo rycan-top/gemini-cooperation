@@ -132,7 +132,8 @@ async function testTranscriptAndLifecycle() {
     assert.equal(startRes.status, "running");
     assert.equal(startRes.conversation_id, cid);
     assert.equal(insertedTexts.length, 1);
-    assert.equal(insertedTexts[0], "Run tests and summarize");
+    assert.ok(insertedTexts[0].startsWith("Run tests and summarize"), "prompt sent verbatim first");
+    assert.ok(insertedTexts[0].includes("[固定约束]"), "fixed constraints injected");
 
     // Write running transcript (pending tool call)
     const logDir = path.join(brainRoot, cid, ".system_generated", "logs");
