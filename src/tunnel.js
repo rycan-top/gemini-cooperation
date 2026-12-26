@@ -30,7 +30,7 @@ function getNgrokUsagePath() {
 }
 
 export const DEFAULT_WATCHDOG_INTERVAL_MS = 30_000;
-export const DEFAULT_PUBLIC_PROBE_INTERVAL_MS = 60 * 60 * 1000;
+export const DEFAULT_PUBLIC_PROBE_INTERVAL_MS = 12 * 60 * 60 * 1000;
 export const NGROK_FREE_MONTHLY_REQUEST_LIMIT = 20_000;
 export const NGROK_FREE_MONTHLY_OUTBOUND_BYTES = 1024 * 1024 * 1024;
 export const NGROK_QUOTA_EXHAUSTED_MSG = "ngrok 本月额度已用完，下月 1 日恢复";
@@ -854,7 +854,7 @@ export function buildHealthLayers(localMcp, processInfo, tunnelLayer) {
       label: "对外地址",
       detail: tunnelLayer.probe_note || (tunnelLayer.probed
         ? `已连通${typeof tunnelLayer.probe_latency_ms === "number" ? ` · ${tunnelLayer.probe_latency_ms}ms` : ""}`
-        : "已就绪（按小时低频巡检）"),
+        : "已就绪（每 12 小时低频巡检）"),
     };
   } else if (tunnelLayer?.state === "connecting") {
     publicLayer = { ok: null, state: "checking", label: "对外地址", detail: "等待分配地址…" };
@@ -1156,7 +1156,10 @@ async function stopTailscaleOnly(expectedPort = Number(process.env.MAC_MCP_PORT 
     const raw = String(stdout || "").trim();
     if (raw) {
       const portRe = new RegExp(`:(?:${expectedPort})\\b`);
-      if (/127\.0\.0\.1:\d+|localhost:\d+/.test(raw) && !portRe.test(raw)) {
+      if (raw === "{}" || raw === "null" || !/(?:127\.0\.0\.1|localhost):\d+/.test(raw)) {
+        return;
+      }
+      if (!portRe.test(raw)) {
         return;
       }
     }
@@ -1429,11 +1432,15 @@ export async function switchTunnel({
 
   const mySeq = ++switchSeq;
 
+  const shouldStopTailscale =
+    normalized !== "tailscale" &&
+    (prev.active_provider === "tailscale" || String(prev.public_url || "").includes(".ts.net"));
+
   // Stop all other providers in parallel (zero-fork when idle -> <2ms)
   await Promise.all([
     normalized !== "ngrok" ? stopNgrokOnly() : Promise.resolve(),
     normalized !== "cloudflare" ? stopCloudflareOnly() : Promise.resolve(),
-    normalized !== "tailscale" ? stopTailscaleOnly() : Promise.resolve(),
+    shouldStopTailscale ? stopTailscaleOnly() : Promise.resolve(),
   ]);
 
   const nowTs = new Date().toISOString();
@@ -1780,7 +1787,7 @@ export async function restoreSavedTunnelIfNeeded({
  * - Every tick (default 30s): check local :3847/health + local tunnel process state
  *   (ngrok 127.0.0.1:4040 loopback API / cloudflared PID / tailscale status) — ZERO public requests.
  * - Also samples ngrok's local 4040 request stats for the estimated monthly usage meter.
- * - Public /health probe runs at most once per `publicProbeIntervalMs` (default 1 hour),
+ * - Public /health probe runs at most once per `publicProbeIntervalMs` (default 12 hours),
  *   plus immediately after a local/process anomaly or self-heal/reconnect verification.
  * - When ERR_NGROK_727 / ERR_NGROK_725 is detected, classifies as `quota_exhausted` and
  *   stops futile restart loops with an actionable message.
@@ -1974,7 +1981,7 @@ export async function runTunnelWatchdogTick({
     return { action: "healthy_local", provider, localOk, processOk, publicProbeSkipped: true, state: wd };
   }
 
-  // 5. Run public /health probe (hourly or exception/post-heal verification)
+  // 5. Run public /health probe (every 12h by default, or exception/post-heal verification)
   const checkPublic = probePublicHealthFn || (async (url) => {
     const r = await probePublicTunnelHealth(url, { force: true, timeoutMs: 5000 });
     return {

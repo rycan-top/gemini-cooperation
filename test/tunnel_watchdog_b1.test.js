@@ -14,7 +14,7 @@ import {
   runTunnelWatchdogTick,
 } from "../src/tunnel.js";
 
-// 1. 24-hour simulation: 2,880 ticks at 30s intervals must only hit public URL ~24 times (<= 24-25), NOT 2,880!
+// 1. 24-hour simulation: 2,880 ticks at 30s intervals must only hit public URL 2 times (every 12h), NOT 2,880!
 {
   const wdState = {
     consecutiveFailures: 0,
@@ -48,7 +48,7 @@ import {
   }
   assert.equal(localCalls, ticks, "local health should be checked on every 30s tick");
   assert.equal(procCalls, ticks, "local tunnel process should be checked on every 30s tick");
-  assert.equal(publicCalls, 24, `expected exactly 24 hourly public probes in 24h, got ${publicCalls}`);
+  assert.equal(publicCalls, 2, `expected exactly 2 public probes in 24h (12h interval), got ${publicCalls}`);
 }
 
 // 2. Kill tunnel process -> immediate self-heal without burning public requests, then verifies once
@@ -242,7 +242,7 @@ import {
     probePublicHealthFn: async () => { tsPublicCalls += 1; return { ok: true, status: 200 }; },
   });
   assert.equal(tsLocalOk.action, "healthy_local");
-  assert.equal(tsPublicCalls, 0, "tailscale should also skip public probes between hourly ticks");
+  assert.equal(tsPublicCalls, 0, "tailscale should also skip public probes between 12h ticks");
 }
 
 // 8. exhaustedSnap preserves local_mcp ok state
