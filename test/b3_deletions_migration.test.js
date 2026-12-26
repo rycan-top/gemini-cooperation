@@ -73,13 +73,13 @@ try {
   assert.equal(sfSnap.source, "unavailable");
   assert.deepEqual(sfSnap.windows, []);
 
-  // Bailian Plan key-balance path deleted
+  // Bailian Plan key-balance path deleted (B7 uses official `bl` CLI; zero HTTP calls with pasted Key)
   const blSnap = await fetchQuota(
     { id: "bailian-plan", name: "Bailian Plan", adapter: "local_auto", baseUrl: "https://coding.dashscope.aliyuncs.com" },
     { id: "bl-1", label: "主账号", authRef: "keychain:quota:bl-1" },
     async () => { throw new Error("bailian-plan must not query key balance"); },
   );
-  assert.equal(blSnap.source, "unavailable");
+  assert.ok(blSnap.source === "unavailable" || blSnap.status === "not_installed", "bailian-plan must never query HTTP key balance");
 
   // Qoder must NOT map to qwen; no-quota/unavailable tools keep dispatch entries with providerId null
   const qoderEntry = AGENT_DICTIONARY.find((a) => a.id === "qoder");

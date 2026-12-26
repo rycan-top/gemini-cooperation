@@ -402,6 +402,7 @@ export const CLIENT_SCRIPT_PART = `
     "bailian-plan": "bailian-plan.svg",
     openrouter: "openrouter.svg",
     xai: "xai.svg",
+    supergrok: "xai.svg",
     cursor: "cursor.svg",
     muse: "muse.png",
     "muse-code": "muse.png",
@@ -1714,10 +1715,11 @@ export const CLIENT_SCRIPT_PART = `
     // Both Subscription Account & API Key (API-first — key required to query quota)
     zhipu: { modes: ["api_key"], def: "api_key", modeLabel: "智谱开放平台 API Key（Coding Plan 5h/7天窗口）", cliHint: "粘贴智谱开放平台 API Key，自动查询 GLM Coding Plan 窗口额度", apiKeyUrl: "https://bigmodel.cn/usercenter/apikeys", homeUrl: "https://bigmodel.cn/", homeLabel: "bigmodel.cn" },
     zai: { modes: ["api_key"], def: "api_key", modeLabel: "Z.ai API Key（Coding Plan 5h/7天窗口）", cliHint: "粘贴 Z.ai API Key，自动查询 Coding Plan 套餐窗口", apiKeyUrl: "https://z.ai/manage-apikey/apikey-list", homeUrl: "https://z.ai/", homeLabel: "z.ai" },
-    "bailian-plan": { modes: ["api_key"], def: "api_key", modeLabel: "百炼 Coding Plan（仅配 Key 调模型）", cliHint: "套餐 API Key 无法查询额度，请前往百炼控制台查看；配 Key 仅用于模型调用", apiKeyUrl: "https://bailian.console.aliyun.com/", keyHint: "请在控制台内选择对应地域创建 Key", homeUrl: "https://bailian.console.aliyun.com/", homeLabel: "bailian.console.aliyun.com" },
+    "bailian-plan": { modes: ["account", "api_key"], def: "account", modeLabel: "百炼官方 CLI（bl usage） / 套餐 Key", cliHint: "安装 bailian-cli 并运行 bl auth login --console 自动读取额度；套餐 Key 仅用于调用模型", apiKeyUrl: "https://bailian.console.aliyun.com/", keyHint: "请在控制台内选择对应地域创建 Key（Key 查不了额度）", homeUrl: "https://bailian.console.aliyun.com/", homeLabel: "bailian.console.aliyun.com" },
     minimax: { modes: ["api_key"], def: "api_key", modeLabel: "MiniMax API Key（余额 / Token Plan 窗口）", cliHint: "粘贴 MiniMax 开放平台 API Key，自动查询余额或套餐窗口", apiKeyUrl: "https://platform.minimaxi.com/", homeUrl: "https://platform.minimaxi.com/", homeLabel: "platform.minimaxi.com" },
     qwen: { modes: ["account"], def: "account", unavailable: true, modeLabel: "查不到（仅官网查看）", cliHint: "这家查不到额度，cooperation 不显示猜测数字。", apiKeyUrl: "https://bailian.console.aliyun.com/", homeUrl: "https://bailian.console.aliyun.com/", homeLabel: "bailian.console.aliyun.com" },
-    xai: { modes: ["api_key", "account"], def: "api_key", modeLabel: "xAI API Key / SuperGrok", cliHint: "支持 xAI Management Key 查团队余额或 SuperGrok 本机登录态", apiKeyUrl: "https://console.x.ai/", homeUrl: "https://console.x.ai/", homeLabel: "console.x.ai" },
+    xai: { modes: ["api_key"], def: "api_key", tokenLabel: "Team ID:Management Key", modeLabel: "xAI API（Management Key 团队余额）", cliHint: "填 teamId:managementKey 查询官方团队余额；普通 API Key 钱包余额官方未提供查询", apiKeyUrl: "https://console.x.ai/", homeUrl: "https://console.x.ai/", homeLabel: "console.x.ai" },
+    supergrok: { modes: ["account"], def: "account", modeLabel: "SuperGrok 本机登录态（非官方通道）", cliHint: "读取本机 ~/.grok/auth.json 查询 SuperGrok 周池额度（非官方通道，可单独开关）", homeUrl: "https://grok.com/", homeLabel: "grok.com" },
     // Both Subscription Account & API Key (Subscription-first)
     "kimi-code": { modes: ["api_key", "account"], def: "api_key", modeLabel: "Kimi Code API Key / 本机 kimi login", cliHint: "粘贴 Kimi Code API Key 或在终端执行 kimi login，自动查询 5h / 7天窗口", apiKeyUrl: "https://www.kimi.com/code/console", homeUrl: "https://www.kimi.com/code", homeLabel: "kimi.com" },
     opencode: { modes: ["account", "api_key"], def: "account", modeLabel: "OpenCode 订阅账号 / Go API Key", cliHint: "支持在终端执行 opencode auth login 自动读取 5h / 7天 / 本月窗口，也可切到 API Key 登录", apiKeyUrl: "https://opencode.ai/auth", homeUrl: "https://opencode.ai/", homeLabel: "opencode.ai" },

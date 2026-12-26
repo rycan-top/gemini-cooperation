@@ -59,7 +59,7 @@ function resolveAdapterForId(id, rawAdapter) {
     id === "bailian-plan" || id === "anthropic" || id === "claude" || id === "muse-code" ||
     id === "workbuddy" || id === "cursor" || id === "github-copilot" || id === "windsurf" ||
     id === "kiro" || id === "command-code" || id === "qoder" || id === "amp" ||
-    id === "factory-droid" || id === "ollama-cloud"
+    id === "factory-droid" || id === "ollama-cloud" || id === "supergrok"
   ) {
     return "local_auto";
   }
@@ -435,6 +435,7 @@ export const EXTRA_DETECTABLE_PROVIDERS = [
   { id: "amp", name: "Amp", adapter: "local_auto", baseUrl: "" },
   { id: "factory-droid", name: "Factory Droid", adapter: "local_auto", baseUrl: "https://api.factory.ai" },
   { id: "ollama-cloud", name: "Ollama Cloud", adapter: "local_auto", baseUrl: "https://ollama.com" },
+  { id: "supergrok", name: "SuperGrok", adapter: "local_auto", baseUrl: "" },
   // Unavailable-quota providers: 1-line explanation + official deep link only (no numeric card)
   { id: "muse", name: "Muse（个人版）", adapter: "unavailable", baseUrl: "" },
   { id: "trae", name: "Trae", adapter: "unavailable", baseUrl: "" },
@@ -2420,6 +2421,121 @@ async function runAllowlistedCliQuota({ bin, argsList, parser, execOverride = nu
   return { ok: false, status: "not_logged_in", errorCode: "not_logged_in", note: notLoggedInNote };
 }
 
+export function parseBailianUsageOutput(stdout, planHint = "") {
+  const txt = String(stdout || "").trim();
+  if (!txt) return { empty: true, windows: [] };
+  let parsed = null;
+  try {
+    parsed = JSON.parse(txt);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object") return null;
+  if (!Array.isArray(parsed) && Object.keys(parsed).length === 0) {
+    return { empty: true, windows: [] };
+  }
+  const root = (parsed.data && typeof parsed.data === "object") ? parsed.data : parsed;
+  if (!Array.isArray(root) && Object.keys(root).length === 0) {
+    return { empty: true, windows: [] };
+  }
+  const windows = [];
+  const pushWin = (obj, fallbackLabel = "周期限额", fallbackSpan = 0) => {
+    if (!obj || typeof obj !== "object") return;
+    let pct = Number(obj.usedPercent ?? obj.used_percent ?? obj.percent ?? obj.utilization ?? NaN);
+    const used = Number(obj.used ?? obj.consumed ?? NaN);
+    const total = Number(obj.total ?? obj.limit ?? obj.quota ?? NaN);
+    const rem = Number(obj.remaining ?? obj.remain ?? NaN);
+    if (!Number.isFinite(pct)) {
+      if (Number.isFinite(used) && Number.isFinite(total) && total > 0) pct = (used / total) * 100;
+      else if (Number.isFinite(rem) && Number.isFinite(total) && total > 0) pct = ((total - rem) / total) * 100;
+    }
+    if (!Number.isFinite(pct)) return;
+    const label = String(obj.label || obj.window || obj.period || fallbackLabel).trim();
+    const spanMs = Number(obj.spanMs || 0) || fallbackSpan;
+    windows.push(enrichWindowPace({
+      label,
+      spanMs,
+      usedPercent: clampPct(pct <= 1 && pct > 0 && !Number.isFinite(total) ? pct * 100 : pct),
+      resetAt: normalizeResetEpochToIso(obj.resetAt ?? obj.reset_at ?? obj.nextResetTime ?? ""),
+      ...(Number.isFinite(rem) ? { remaining: rem } : {}),
+      ...(Number.isFinite(total) && total > 0 ? { total } : {}),
+    }));
+  };
+  // Dynamically render whatever windows JSON actually returns (supports window drift: 5h+week OR monthly OR windows[])
+  const list = Array.isArray(root.windows) ? root.windows : (Array.isArray(root.quotas) ? root.quotas : (Array.isArray(root) ? root : []));
+  for (const item of list) pushWin(item);
+  if (!windows.length) {
+    for (const [k, lbl, span] of [
+      ["five_hour", "5 小时", 5 * 3600 * 1000],
+      ["window_5h", "5 小时", 5 * 3600 * 1000],
+      ["weekly", "7 天", 7 * 86400 * 1000],
+      ["seven_day", "7 天", 7 * 86400 * 1000],
+      ["monthly", "本月", 30 * 86400 * 1000],
+      ["month", "本月", 30 * 86400 * 1000],
+    ]) {
+      if (root[k] && typeof root[k] === "object") pushWin(root[k], lbl, span);
+    }
+  }
+  const plan = String(root.plan || root.planName || root.tier || planHint || "百炼套餐").trim();
+  return { empty: false, plan, windows };
+}
+
+export function readSuperGrokLocalToken({ homeOverride = "", envOverride = null } = {}) {
+  const isHermetic = !homeOverride && Boolean(process.env.GC_PROVIDERS_DIR);
+  if (isHermetic) return "";
+  const env = envOverride || process.env;
+  const home = homeOverride || homeDir({ env });
+  const paths = [
+    path.join(home, ".grok", "auth.json"),
+    path.join(home, ".config", "grok", "auth.json"),
+  ];
+  for (const p of paths) {
+    try {
+      if (!fs.existsSync(p)) continue;
+      const raw = JSON.parse(fs.readFileSync(p, "utf8"));
+      const tok = String(raw?.access_token || raw?.accessToken || raw?.token || raw?.sessionToken || "").trim();
+      if (tok) return tok;
+    } catch {}
+  }
+  return "";
+}
+
+export function parseSuperGrokQuota(data) {
+  if (!data || typeof data !== "object") return null;
+  const root = (data.data && typeof data.data === "object") ? data.data : data;
+  const wk = root.weekly || root.rateLimits?.weekly || root;
+  let pct = Number(wk.usedPercent ?? wk.used_percent ?? wk.percent ?? NaN);
+  const rem = Number(wk.remainingQueries ?? wk.remaining ?? NaN);
+  const tot = Number(wk.totalQueries ?? wk.total ?? wk.limit ?? NaN);
+  if (!Number.isFinite(pct) && Number.isFinite(rem) && Number.isFinite(tot) && tot > 0) {
+    pct = ((tot - rem) / tot) * 100;
+  }
+  if (!Number.isFinite(pct)) return null;
+  return {
+    plan: String(root.plan || root.tier || "SuperGrok").trim(),
+    windows: [enrichWindowPace({
+      label: "周限额",
+      spanMs: 7 * 86400 * 1000,
+      usedPercent: clampPct(pct),
+      resetAt: normalizeResetEpochToIso(wk.resetAt ?? wk.reset_at ?? root.resetAt ?? ""),
+      ...(Number.isFinite(rem) ? { remaining: rem } : {}),
+      ...(Number.isFinite(tot) && tot > 0 ? { total: tot } : {}),
+    })],
+  };
+}
+
+export function parseXaiManagementBalance(data) {
+  if (!data || typeof data !== "object") return null;
+  const root = (data.data && typeof data.data === "object") ? data.data : data;
+  const valRaw = root.total?.val ?? root.balance?.val ?? root.remainingBalance ?? root.balance ?? NaN;
+  const val = Number(valRaw);
+  if (!Number.isFinite(val)) return null;
+  // xAI Management API prepaid balance is often returned in cents or negative-cents or USD
+  const isCents = root.total?.val !== undefined || root.balance?.val !== undefined;
+  const usd = isCents ? Math.abs(val) / 100 : Math.max(0, val);
+  return { amount: usd.toFixed(2), currency: "USD" };
+}
+
 export function parseKiroUsageOutput(stdout) {
   const txt = String(stdout || "").trim();
   if (!txt) return null;
@@ -2741,14 +2857,135 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
       note: "这家查不到额度，cooperation 不显示猜测数字。",
     };
   }
-  // B3: Bailian Plan API Key cannot query quota (will use official bl CLI in B7)
+  // B7: Bailian Plan uses official `bl` CLI (never reads ~/.bailian/config.json; pasted Key cannot query quota)
   if (pid === "bailian-plan") {
+    const blBin = hooks?.blBin || (process.env.GC_PROVIDERS_DIR ? "" : findCliBinaryInPath("bl"));
+    if (!blBin) {
+      return {
+        ...base,
+        source: "official",
+        status: "not_installed",
+        note: "未安装阿里云百炼 CLI：请执行 npm i -g bailian-cli 并运行 bl auth login --console 后自动读取额度（套餐 API Key 无法查询额度）。",
+      };
+    }
+    const runBl = typeof hooks?.execBl === "function"
+      ? hooks.execBl
+      : async (args) => execFileAsync(blBin, args, { timeout: 8000, maxBuffer: 512 * 1024 });
+    const allWindows = [];
+    let detectedPlan = "";
+    let sawEmpty = false;
+    let sawAuthExpired = false;
+    let sawBroken = false;
+    for (const [subcmd, labelHint] of [["coding-plan", "Coding Plan"], ["token-plan", "Token Plan"]]) {
+      try {
+        const { stdout } = await runBl(["usage", subcmd, "--output", "json"]);
+        const parsed = parseBailianUsageOutput(stdout, labelHint);
+        if (!parsed) {
+          sawBroken = true;
+        } else if (parsed.empty) {
+          sawEmpty = true;
+        } else {
+          if (!detectedPlan && parsed.plan) detectedPlan = parsed.plan;
+          for (const w of parsed.windows) {
+            if (!allWindows.some((x) => x.label === w.label)) allWindows.push(w);
+          }
+        }
+      } catch (err) {
+        const msg = String(err?.stderr || err?.message || "");
+        if (/expired|unauthorized|not logged in|login|auth|401|403/i.test(msg)) {
+          sawAuthExpired = true;
+        } else {
+          sawBroken = true;
+        }
+      }
+    }
+    if (allWindows.length) {
+      return finalize({
+        ...base,
+        plan: base.plan || detectedPlan || "百炼套餐",
+        windows: allWindows,
+        source: "official",
+        note: "阿里云百炼官方 CLI（bl usage）",
+      });
+    }
+    if (sawAuthExpired) {
+      return {
+        ...base,
+        source: "official",
+        error: "HTTP 401",
+        note: "百炼 CLI 会话已过期，请在终端重新运行 bl auth login --console 后自动恢复。",
+      };
+    }
+    if (sawEmpty) {
+      return {
+        ...base,
+        source: "official",
+        status: "not_logged_in",
+        note: "当前百炼账号未订阅 Coding Plan / Token Plan（官方未返回该窗口）。",
+      };
+    }
     return {
       ...base,
-      source: "unavailable",
-      status: "unavailable",
-      note: "百炼套餐 API Key 无法查询额度，请使用百炼控制台查看。",
+      source: "official",
+      status: sawBroken ? "channel_invalid" : "not_logged_in",
+      ...(sawBroken ? { error: "输出格式变化" } : {}),
+      note: sawBroken ? "百炼 CLI 输出格式变化，官方未返回该窗口。" : "请运行 bl auth login --console 登录后自动读取额度。",
     };
+  }
+  if (pid === "supergrok") {
+    const token = getAccountSecret(account?.authRef) || readSuperGrokLocalToken();
+    if (!token) {
+      return { ...base, source: "unofficial", status: "not_logged_in", note: "未检测到 ~/.grok/auth.json 本机登录态，请先登录后刷新。" };
+    }
+    const baseUrl = String(provider.baseUrl || "https://grok.com").replace(/\/+$/, "");
+    try {
+      const res = await fetchImpl(`${baseUrl}/rest/rate-limits`, {
+        headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (res.status === 401 || res.status === 403) {
+        return { ...base, source: "unofficial", error: `HTTP ${res.status}`, note: "SuperGrok 登录已过期，请重新登录后自动恢复。" };
+      }
+      if (!res.ok) return { ...base, source: "unofficial", error: `HTTP ${res.status}`, note: `SuperGrok 查询失败 HTTP ${res.status}` };
+      const parsed = parseSuperGrokQuota(await res.json());
+      if (!parsed) return { ...base, source: "unofficial", error: "输出格式变化", note: "SuperGrok 接口未返回周限额字段" };
+      return finalize({ ...base, plan: base.plan || parsed.plan, windows: parsed.windows, source: "unofficial", note: "SuperGrok 周池（非官方通道）" });
+    } catch (e) {
+      return { ...base, source: "unofficial", error: String(e?.message || e).slice(0, 80) };
+    }
+  }
+  if (pid === "xai") {
+    const rawKey = getAccountSecret(account?.authRef);
+    const explicitTeamId = String(account?.teamId || provider?.teamId || "").trim();
+    let teamId = explicitTeamId;
+    let mgmtKey = rawKey;
+    if (!teamId && rawKey && rawKey.includes(":")) {
+      const idx = rawKey.indexOf(":");
+      teamId = rawKey.slice(0, idx).trim();
+      mgmtKey = rawKey.slice(idx + 1).trim();
+    }
+    if (!rawKey) {
+      return { ...base, source: "official", status: "not_logged_in", note: "配置 xAI Management Key 与 Team ID 可查询团队余额（普通 API Key 钱包余额官方未提供查询）。" };
+    }
+    if (!teamId) {
+      return { ...base, source: "unavailable", status: "unavailable", note: "普通 API Key 钱包余额官方未提供查询；如需查询团队余额，请提供 Team ID 与 Management Key（格式 teamId:managementKey）。" };
+    }
+    const mgmtBase = String(hooks?.xaiMgmtBase || "https://management-api.x.ai").replace(/\/+$/, "");
+    try {
+      const res = await fetchImpl(`${mgmtBase}/v1/billing/teams/${encodeURIComponent(teamId)}/prepaid/balance`, {
+        headers: { Authorization: `Bearer ${mgmtKey}`, Accept: "application/json" },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (res.status === 401 || res.status === 403) {
+        return { ...base, source: "official", error: `HTTP ${res.status}`, note: "xAI Management Key 无效或无团队账单权限。" };
+      }
+      if (!res.ok) return { ...base, source: "official", error: `HTTP ${res.status}`, note: `xAI 团队余额查询失败 HTTP ${res.status}` };
+      const bal = parseXaiManagementBalance(await res.json());
+      if (!bal) return { ...base, source: "official", error: "输出格式变化", note: "xAI Management API 未返回余额字段" };
+      return finalize({ ...base, plan: base.plan || "xAI Team", balance: bal, source: "official", note: "xAI 官方 Management API 团队余额" });
+    } catch (e) {
+      return { ...base, source: "official", error: String(e?.message || e).slice(0, 80) };
+    }
   }
 
   if (provider.adapter === "opencode_go" || pid === "opencode") {

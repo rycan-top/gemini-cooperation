@@ -3,6 +3,14 @@
 > 面向普通用户的功能与体验更新说明（App 内更新弹窗、热更新清单与 GitHub Release 均自动从此文件读取）。
 > 每次升级 `package.json` 版本号发版前，**必须**在文件顶部新增对应版本条目（`## [vX.Y.Z] - YYYY-MM-DD`），并按「新增功能 / 体验优化 / 问题修复」分组填写自然语言说明，禁止直接粘贴 `feat(...)` / `fix(...)` 等技术 commit 信息。详见 `docs/RELEASE_GUIDE.md`。
 
+## [v1.5.29] - 2026-12-27
+
+### 新增功能
+- **阿里云百炼套餐**接入官方 `bl usage coding-plan` 与 `bl usage token-plan` 命令：按接口实际返回的窗口动态展示（兼容 5 小时/周或按月窗口漂移，无订阅时不显示假 0，会话过期引导重新执行 `bl auth login --console`，不读取 `~/.bailian/config.json` 凭据）
+- **Grok 拆分为两张独立卡片**：
+  - **SuperGrok**：只读本机 `~/.grok/auth.json` 查询周限额（非官方通道，可单独开关）
+  - **xAI API**：支持 Management Key + Team ID 查询官方团队余额；普通 API Key 钱包余额明说官方未提供查询
+
 ## [v1.5.28] - 2026-12-27
 
 ### 新增功能
