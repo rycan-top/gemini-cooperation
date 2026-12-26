@@ -120,8 +120,10 @@ try {
 
   // Case 4: Client dot visibility & dismiss logic
   assert.ok(html1.includes('const HOT_NOTES_SEEN_KEY = "gc_hot_notes_seen_sig_v1";'));
-  assert.ok(html1.includes('if (gearDot) gearDot.style.display = (hasShell || hasHot) ? "inline-block" : "none";'));
-  assert.ok(html1.includes('if (settingsDot) settingsDot.style.display = (hasShell || hasHot) ? "inline-block" : "none";'));
+  assert.ok(html1.includes('if (gearDot) gearDot.style.display = (!suppressDots && (hasShell || hasHot)) ? "inline-block" : "none";'));
+  assert.ok(html1.includes('if (settingsDot) settingsDot.style.display = (!suppressDots && (hasShell || hasHot)) ? "inline-block" : "none";'));
+  assert.ok(html1.includes('suppressDots: bothUpdating'), "Simultaneous hot + shell update must suppress redundant dots");
+  assert.ok(html1.includes('if (target === "about" && availableUpdateState?.kind === "hot")'), "Clicking About & Updates tab once must clear hot-update dot");
   assert.ok(html1.includes('if (hasShell && !dismissed && !capsuleActive)'), "Home banner must ONLY appear for shell updates, never hot updates");
   assert.ok(html1.includes("markHotNotesSeen(getHotSig(hotRes))"), "Viewing hot notes must mark them seen and clear indicator dots");
   assert.ok(html1.includes('title: "发现可用热更新"'), "Hot update dialog title must not include a version number");

@@ -3064,8 +3064,15 @@ button.mcp-layer-chip:focus-visible {
 .prov-key-input-wrap {
   position: relative; display: flex; align-items: center; flex: 1; min-width: 220px; width: 100%;
 }
-.prov-key-input-wrap input {
-  width: 100%; padding-right: 32px; min-width: 0;
+.prov-key-input-wrap input,
+.prov-key-input-wrap input[type="password"],
+.prov-key-input-wrap input[type="text"] {
+  box-sizing: border-box;
+  width: 100%;
+  height: 34px;
+  line-height: 34px;
+  padding: 0 34px 0 10px;
+  min-width: 0;
   font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 12.5px;
 }
@@ -3225,14 +3232,54 @@ button.mcp-layer-chip:focus-visible {
 .prov-edit-key-foot {
   display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
 }
+.prov-edit-key-foot.is-end,
+.prov-edit-inline-act.is-end {
+  justify-content: flex-end;
+}
 .prov-edit-inline-act {
   display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
 }
+.prov-edit-cal-fold {
+  gap: 0;
+}
+.prov-edit-cal-summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  cursor: pointer; user-select: none; list-style: none;
+  font-size: 12.5px; color: var(--text);
+}
+.prov-edit-cal-summary::-webkit-details-marker { display: none; }
+.prov-edit-cal-caret {
+  font-size: 11px; color: var(--muted); transition: transform 140ms ease; display: inline-block;
+}
+.prov-edit-cal-fold[open] .prov-edit-cal-caret {
+  transform: rotate(90deg);
+}
+.prov-edit-cal-body {
+  display: flex; flex-direction: column; gap: 6px; margin-top: 9px;
+}
 .prov-edit-cal-grid {
-  display: grid; grid-template-columns: 110px 92px minmax(160px, 1fr) auto; gap: 6px; align-items: center;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  align-items: center;
+  width: 100%;
+}
+.prov-edit-cal-grid input,
+.prov-edit-cal-plan-row input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+}
+.prov-edit-cal-plan-row {
+  width: 100%;
 }
 @media (max-width: 560px) {
   .prov-edit-cal-grid { grid-template-columns: 1fr 1fr; }
+}
+.prov-disc-sep {
+  height: 1px;
+  background: var(--border);
+  margin: 9px 0;
 }
 .prov-edit-danger-row {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;

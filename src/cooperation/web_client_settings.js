@@ -166,6 +166,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       pane.classList.toggle("active", pane.dataset.settingsPane === target);
     });
     const scroller = dlg.querySelector(".settings-pane-scroll");
+    if (target === "about" && availableUpdateState?.kind === "hot") {
+      markHotNotesSeen(availableUpdateState.build);
+      updateAvailableIndicators(null);
+    }
     if (isLegacyAlerts) {
       const sec = document.getElementById("settingsQuotaAlertsSection");
       if (sec) sec.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -781,9 +785,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     availableUpdateState = avail || null;
     const hasShell = Boolean(avail && avail.kind === "shell");
     const hasHot = Boolean(avail && avail.kind === "hot");
+    const suppressDots = Boolean(hasShell && avail?.suppressDots);
     // Hot updates ONLY show indicator dots in two places:
     // (1) Home Settings entry (#gearUpdateDot) and (2) Settings -> Check Updates (#settingsUpdateDot).
-    // Full shell (.app) updates also show the home banner and versioned button.
+    // When both hot update and shell update trigger simultaneously, suppress the redundant dots.
     const gearDot = document.getElementById("gearUpdateDot");
     const settingsDot = document.getElementById("settingsUpdateDot");
     const checkBtn = document.getElementById("btnCheckAppUpdates");
@@ -791,8 +796,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     const homeText = document.getElementById("homeUpdateBannerText");
     const homeBtn = document.getElementById("btnHomeApplyUpdate");
 
-    if (gearDot) gearDot.style.display = (hasShell || hasHot) ? "inline-block" : "none";
-    if (settingsDot) settingsDot.style.display = (hasShell || hasHot) ? "inline-block" : "none";
+    if (gearDot) gearDot.style.display = (!suppressDots && (hasShell || hasHot)) ? "inline-block" : "none";
+    if (settingsDot) settingsDot.style.display = (!suppressDots && (hasShell || hasHot)) ? "inline-block" : "none";
 
     if (checkBtn && !checkBtn.disabled) {
       const cleanVer = String(avail?.version || "").replace(/^v/, "");
@@ -1576,11 +1581,14 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
           message: hotRes?.needs_shell_upgrade ? (hotRes.message || appRes?.message) : (appRes?.message || ("发现新版本 v" + cleanVer)),
           notes: appRes?.notes || hotRes?.notes || "",
         };
+        const bothUpdating = Boolean(hotRes?.has_hot_update || hotRes?.needs_shell_upgrade);
+        if (bothUpdating) markHotNotesSeen(getHotSig(hotRes));
         renderUpdateCheckResult(merged);
         updateAvailableIndicators({
           kind: "shell",
           version: cleanVer,
           build: "",
+          suppressDots: bothUpdating,
           message: merged.message,
           notes: merged.notes,
           downloadUrl: dlUrl,
