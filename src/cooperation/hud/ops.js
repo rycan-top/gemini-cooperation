@@ -303,11 +303,65 @@
       ? '<div class="card-meta" style="margin-top:6px;">' + esc(oauthMetaParts.join(" · ")) + '</div>'
       : "";
 
+    const layerErrCode = tunnelState.tunnel_layer?.error_code || "";
+    const isNgrokQuotaExhausted =
+      layerErrCode === "ngrok_quota_exhausted" ||
+      tunnelState.connectivity?.status === "quota_exhausted" ||
+      (panelMode === "ngrok" && tunnelState.ngrok_usage?.quota_exhausted);
+
+    let quotaAlertHtml = "";
+    if (isNgrokQuotaExhausted) {
+      quotaAlertHtml =
+        '<div class="ops-tunnel-alert is-err">' +
+          '<div class="ops-tunnel-alert-title">ngrok 本月额度已用完，下月 1 日恢复</div>' +
+          '<div class="ops-tunnel-alert-actions">' +
+            '<button type="button" class="btn xs primary" data-tunnel-quick-switch="cloudflare">切到 Cloudflare</button>' +
+            (providers.tailscale?.installed ? '<button type="button" class="btn xs" data-tunnel-quick-switch="tailscale">切到 Tailscale</button>' : "") +
+          '</div>' +
+        '</div>';
+    } else if (panelMode === "ngrok" && tunnelState.ngrok_usage) {
+      const u = tunnelState.ngrok_usage;
+      const mbUsed = (Number(u.outbound_bytes || 0) / (1024 * 1024)).toFixed(1);
+      const sevCls = u.level === "critical" ? "is-err" : (u.level === "warn" ? "is-warn" : "");
+      const sevHint = u.level === "critical"
+        ? " · 接近免费上限，建议提前切换"
+        : (u.level === "warn" ? " · 已超过 70% 免费额度" : "");
+      quotaAlertHtml =
+        '<div class="ops-ngrok-usage ' + sevCls + '">' +
+          '本月估算用量（估算）：' + Number(u.requests || 0).toLocaleString() + ' / ' + Number(u.request_limit || 20000).toLocaleString() +
+          ' 次（' + u.request_pct + '%） · 出站 ' + mbUsed + ' MB / 1 GB（' + u.outbound_pct + '%）' + sevHint +
+        '</div>';
+    }
+
+    let cfProtoNoteHtml = "";
+    if (panelMode === "cloudflare" && providers.cloudflare) {
+      const cfNote = providers.cloudflare.quic_fallback_note ||
+        ((providers.cloudflare.protocol || "http2") === "http2" ? "默认使用 HTTP/2 连接，避开 QUIC 超时。" : "");
+      if (cfNote) {
+        cfProtoNoteHtml = '<div class="card-meta" style="margin-top:4px;">' + esc(cfNote) + '</div>';
+      }
+    }
+
     root.innerHTML =
       '<div class="ops-seg-bar">' + btnsHtml + '</div>' +
+      quotaAlertHtml +
       domainEditorHtml +
+      cfProtoNoteHtml +
       urlLine +
       oauthLine;
+
+    root.querySelectorAll("[data-tunnel-quick-switch]").forEach((btn) => {
+      btn.onclick = async () => {
+        const target = btn.dataset.tunnelQuickSwitch;
+        if (!target || tunnelSwitching) return;
+        tunnelConfigFocus = target;
+        tunnelUrlEditing = false;
+        await submitTunnelSwitch(
+          { provider: target },
+          target === "cloudflare" ? "已切换到 Cloudflare Tunnel" : "已切换到 Tailscale",
+        );
+      };
+    });
 
     root.querySelectorAll("[data-tunnel-switch]").forEach((btn) => {
       btn.onclick = async () => {
@@ -567,16 +621,31 @@
           '<span class="mcp-layer-dot"></span><span>本地 MCP 服务' + (m.local.ok === null ? " · 检测中" : "") + '</span>' +
         '</button>';
 
-    const tunnelText = m.tunnel.state === "off"
-      ? "公网隧道未开"
-      : (m.tunnel.state === "connected"
-          ? ("公网隧道 · " + m.tunnel.providerLabel)
-          : ("公网隧道 · " + m.tunnel.providerLabel + " " + (m.tunnel.state === "connecting" ? "连接中" : (m.tunnel.state === "unknown" || m.tunnel.state === "checking" ? "检测中" : "未连通"))));
-    const tunnelTitle = m.tunnel.state === "connected" && m.mcpUrl
-      ? ("公网隧道（" + m.tunnel.providerLabel + " · " + m.tunnel.label + "）\n" + m.mcpUrl + "\n点击查看或配置隧道")
-      : ("公网隧道：" + m.tunnel.label + " · 点击立即应用并重连公网隧道");
+    const tunnelLayerState = m.tunnel.state;
+    const healthLayers = tunnelState?.health_layers || null;
+    const procLayer = healthLayers?.tunnel_process || null;
+    const pubLayer = healthLayers?.public_endpoint || null;
+
+    const procChip = (procLayer && procLayer.state !== "off")
+      ? '<span class="mcp-layer-chip ' + (procLayer.ok === true ? "is-ok" : (procLayer.ok === false ? "is-err" : (procLayer.state === "checking" ? "is-warn" : "is-off"))) + '" title="' + esc("隧道进程：" + (procLayer.detail || "")) + '">' +
+          '<span class="mcp-layer-dot"></span><span>隧道进程' + (procLayer.ok === true ? " · 在线" : (procLayer.ok === false ? " · 未运行" : (procLayer.state === "external" ? " · 外部托管" : " · 启动中"))) + '</span>' +
+        '</span>'
+      : "";
+
+    const tunnelText = tunnelLayerState === "off"
+      ? "对外地址 · 未开"
+      : (pubLayer?.state === "quota_exhausted"
+          ? "对外地址 · 额度已用完"
+          : (tunnelLayerState === "connected"
+              ? ("对外地址 · " + m.tunnel.providerLabel)
+              : ("对外地址 · " + m.tunnel.providerLabel + " " + (tunnelLayerState === "connecting" ? "连接中" : (tunnelLayerState === "unknown" || tunnelLayerState === "checking" ? "检测中" : "未连通")))));
+    const tunnelTitle = pubLayer?.state === "quota_exhausted"
+      ? "ngrok 本月额度已用完，下月 1 日恢复 · 点击切换其他连接方式"
+      : (tunnelLayerState === "connected" && m.mcpUrl
+          ? ("对外地址（" + m.tunnel.providerLabel + " · " + m.tunnel.label + "）\n" + m.mcpUrl + "\n" + (pubLayer?.detail || "") + "\n点击查看或配置隧道")
+          : ("对外地址：" + (pubLayer?.detail || m.tunnel.label) + " · 点击立即应用并重连公网隧道"));
     const tunnelChip =
-      '<button id="btnInlineTunnelChip" type="button" class="mcp-layer-chip ' + m.tunnel.stateClass + '" title="' + esc(tunnelTitle) + '"' + (m.tunnel.state === "connecting" ? " disabled" : "") + '>' +
+      '<button id="btnInlineTunnelChip" type="button" class="mcp-layer-chip ' + m.tunnel.stateClass + '" title="' + esc(tunnelTitle) + '"' + (tunnelLayerState === "connecting" ? " disabled" : "") + '>' +
         '<span class="mcp-layer-dot"></span><span>' + esc(tunnelText) + '</span>' +
       '</button>';
 
@@ -595,7 +664,7 @@
         '<span class="mcp-layer-dot"></span><span>' + webExtLabel + '</span>' +
       '</button>';
 
-    layersEl.innerHTML = localChip + tunnelChip + webExtChip;
+    layersEl.innerHTML = localChip + procChip + tunnelChip + webExtChip;
 
     if (typeof window.__updateQueueChannelDots === "function") {
       window.__updateQueueChannelDots({ webOnline: webExtOnline, webHasTab });

@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { homeDir, resolveBash, unsupportedError } from "./platform.js";
+import { homeDir, notify, resolveBash, unsupportedError } from "./platform.js";
 import { getOAuthPersistenceStatus } from "./oauth.js";
 
 const execFileAsync = promisify(execFile);
@@ -23,6 +23,241 @@ function getTunnelStatePath() {
 
 function getPublicUrlPath() {
   return path.join(getRunDir(), "public-url.txt");
+}
+
+function getNgrokUsagePath() {
+  return path.join(getRunDir(), "ngrok-usage.json");
+}
+
+export const DEFAULT_WATCHDOG_INTERVAL_MS = 30_000;
+export const DEFAULT_PUBLIC_PROBE_INTERVAL_MS = 60 * 60 * 1000;
+export const NGROK_FREE_MONTHLY_REQUEST_LIMIT = 20_000;
+export const NGROK_FREE_MONTHLY_OUTBOUND_BYTES = 1024 * 1024 * 1024;
+export const NGROK_QUOTA_EXHAUSTED_MSG = "ngrok 本月额度已用完，下月 1 日恢复";
+
+function currentMonthKey(nowMs = Date.now()) {
+  const d = new Date(nowMs);
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
+/**
+ * Classify ngrok HTTP/log errors into structured, user-facing categories.
+ * Recognizes monthly quota exhaustion (ERR_NGROK_727 / ERR_NGROK_725) and proxy block (ERR_NGROK_9009).
+ */
+export function classifyNgrokError(httpStatus, text = "") {
+  const raw = String(text || "");
+  const mQuota = raw.match(/ERR_NGROK_(727|725)\b/i);
+  if (mQuota) {
+    return {
+      code: "ngrok_quota_exhausted",
+      ngrok_code: `ERR_NGROK_${mQuota[1]}`,
+      exhausted: true,
+      message: NGROK_QUOTA_EXHAUSTED_MSG,
+    };
+  }
+  if (/ERR_NGROK_9009|http_proxy/i.test(raw)) {
+    return {
+      code: "ngrok_proxy_blocked",
+      ngrok_code: "ERR_NGROK_9009",
+      exhausted: false,
+      message: "ngrok 免费版不支持通过 http_proxy 代理连接（ERR_NGROK_9009）。请关闭系统 HTTP 代理或开启 TUN 模式，也可改用 Cloudflare Tunnel / Tailscale。",
+    };
+  }
+  if (Number(httpStatus) === 403 && /ngrok.*(?:bandwidth|requests?|usage|limit|quota)/i.test(raw)) {
+    return {
+      code: "ngrok_quota_exhausted",
+      ngrok_code: null,
+      exhausted: true,
+      message: NGROK_QUOTA_EXHAUSTED_MSG,
+    };
+  }
+  return null;
+}
+
+function loadNgrokUsageStore(nowMs = Date.now()) {
+  const month = currentMonthKey(nowMs);
+  const empty = {
+    month,
+    requests: 0,
+    outbound_bytes: 0,
+    seen_ids: [],
+    notified_90: false,
+    notified_100: false,
+    quota_exhausted: false,
+    quota_error_code: null,
+    updated_at: null,
+  };
+  try {
+    const raw = JSON.parse(fs.readFileSync(getNgrokUsagePath(), "utf8"));
+    if (!raw || typeof raw !== "object" || raw.month !== month) return empty;
+    return {
+      month,
+      requests: Math.max(0, Number(raw.requests) || 0),
+      outbound_bytes: Math.max(0, Number(raw.outbound_bytes) || 0),
+      seen_ids: Array.isArray(raw.seen_ids) ? raw.seen_ids.slice(-200).map(String) : [],
+      notified_90: Boolean(raw.notified_90),
+      notified_100: Boolean(raw.notified_100),
+      quota_exhausted: Boolean(raw.quota_exhausted),
+      quota_error_code: raw.quota_error_code || null,
+      updated_at: raw.updated_at || null,
+    };
+  } catch {
+    return empty;
+  }
+}
+
+function saveNgrokUsageStore(store) {
+  const runDir = getRunDir();
+  fs.mkdirSync(runDir, { recursive: true });
+  const target = getNgrokUsagePath();
+  const tmp = `${target}.tmp.${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify(store, null, 2), { encoding: "utf8", mode: 0o600 });
+  fs.renameSync(tmp, target);
+}
+
+/**
+ * Pure summary calculator for ngrok free-tier monthly estimated usage.
+ */
+export function buildNgrokUsageSummary(store = {}, nowMs = Date.now()) {
+  const month = store?.month || currentMonthKey(nowMs);
+  const requests = Math.max(0, Number(store?.requests) || 0);
+  const outboundBytes = Math.max(0, Number(store?.outbound_bytes) || 0);
+  const requestPct = Math.round((requests / NGROK_FREE_MONTHLY_REQUEST_LIMIT) * 1000) / 10;
+  const outboundPct = Math.round((outboundBytes / NGROK_FREE_MONTHLY_OUTBOUND_BYTES) * 1000) / 10;
+  const maxPct = Math.max(requestPct, outboundPct);
+  const exhausted = Boolean(store?.quota_exhausted) || maxPct >= 100;
+  const level = exhausted
+    ? "exhausted"
+    : (maxPct >= 90 ? "critical" : (maxPct >= 70 ? "warn" : "ok"));
+  return {
+    month,
+    estimated: true,
+    requests,
+    request_limit: NGROK_FREE_MONTHLY_REQUEST_LIMIT,
+    request_pct: requestPct,
+    outbound_bytes: outboundBytes,
+    outbound_limit_bytes: NGROK_FREE_MONTHLY_OUTBOUND_BYTES,
+    outbound_pct: outboundPct,
+    max_pct: maxPct,
+    level,
+    quota_exhausted: exhausted,
+    quota_error_code: store?.quota_error_code || null,
+    updated_at: store?.updated_at || null,
+  };
+}
+
+/**
+ * Merge opaque request samples from ngrok's loopback API (127.0.0.1:4040/api/requests/http).
+ * NEVER stores headers, bodies, auth tokens, or query strings — only request id & byte length.
+ */
+export function mergeNgrokUsageSamples(store, entries = [], nowMs = Date.now()) {
+  const month = currentMonthKey(nowMs);
+  const next = store && store.month === month
+    ? {
+        ...store,
+        seen_ids: Array.isArray(store.seen_ids) ? [...store.seen_ids] : [],
+      }
+    : loadNgrokUsageStore(nowMs);
+  const seenSet = new Set(next.seen_ids);
+  let addedRequests = 0;
+  let addedBytes = 0;
+  for (const item of Array.isArray(entries) ? entries : []) {
+    const id = String(item?.id || "").trim();
+    if (!id || seenSet.has(id)) continue;
+    seenSet.add(id);
+    next.seen_ids.push(id);
+    addedRequests += 1;
+    const rawRespLen = Number(item?.response?.raw_length ?? item?.response_bytes ?? 0);
+    if (Number.isFinite(rawRespLen) && rawRespLen > 0) {
+      addedBytes += Math.round(rawRespLen);
+    } else if (typeof item?.response?.raw === "string" && item.response.raw.length > 0) {
+      // Estimate decoded raw bytes from base64 length without storing payload
+      addedBytes += Math.floor((item.response.raw.length * 3) / 4);
+    }
+  }
+  if (next.seen_ids.length > 200) {
+    next.seen_ids = next.seen_ids.slice(-200);
+  }
+  if (addedRequests > 0 || addedBytes > 0) {
+    next.requests = (Number(next.requests) || 0) + addedRequests;
+    next.outbound_bytes = (Number(next.outbound_bytes) || 0) + addedBytes;
+    next.updated_at = new Date(nowMs).toISOString();
+  }
+  return { store: next, addedRequests, addedBytes, summary: buildNgrokUsageSummary(next, nowMs) };
+}
+
+async function maybeNotifyNgrokUsage(store, summary, { notifyFn = notify } = {}) {
+  if (process.env.MAC_MCP_DISABLE_NOTIFY === "1") return false;
+  let changed = false;
+  if (summary.level === "exhausted" && !store.notified_100) {
+    store.notified_100 = true;
+    store.notified_90 = true;
+    changed = true;
+    await notifyFn("ngrok 本月额度已用完", `${NGROK_QUOTA_EXHAUSTED_MSG}，请在远程连接页切换到 Cloudflare 或 Tailscale。`).catch(() => {});
+  } else if (summary.level === "critical" && !store.notified_90) {
+    store.notified_90 = true;
+    changed = true;
+    await notifyFn(
+      "ngrok 免费额度接近上限（估算）",
+      `本月估算已用 ${summary.max_pct}%（${summary.requests}/${summary.request_limit} 次请求），建议提前切换其他连接方式。`,
+    ).catch(() => {});
+  }
+  return changed;
+}
+
+async function sampleNgrokLocalUsage({ nowMs = Date.now() } = {}) {
+  let store = loadNgrokUsageStore(nowMs);
+  let mutated = false;
+  try {
+    const res = await fetch("http://127.0.0.1:4040/api/requests/http?limit=50", {
+      signal: AbortSignal.timeout(400),
+    });
+    if (res.ok) {
+      const json = await res.json().catch(() => null);
+      const list = Array.isArray(json?.requests) ? json.requests : [];
+      const merged = mergeNgrokUsageSamples(store, list, nowMs);
+      store = merged.store;
+      if (merged.addedRequests > 0 || merged.addedBytes > 0) {
+        mutated = true;
+      }
+    }
+  } catch {
+    // ngrok 4040 API not listening; return last persisted estimate
+  }
+  const summary = buildNgrokUsageSummary(store, nowMs);
+  if (await maybeNotifyNgrokUsage(store, summary)) {
+    mutated = true;
+  }
+  if (mutated) {
+    try { saveNgrokUsageStore(store); } catch {}
+  }
+  return summary;
+}
+
+function markNgrokQuotaExhausted(ngrokCode = null, nowMs = Date.now()) {
+  const store = loadNgrokUsageStore(nowMs);
+  store.quota_exhausted = true;
+  store.quota_error_code = ngrokCode || store.quota_error_code || "ERR_NGROK_727";
+  store.updated_at = new Date(nowMs).toISOString();
+  try { saveNgrokUsageStore(store); } catch {}
+  const summary = buildNgrokUsageSummary(store, nowMs);
+  maybeNotifyNgrokUsage(store, summary).then((changed) => {
+    if (changed) {
+      try { saveNgrokUsageStore(store); } catch {}
+    }
+  }).catch(() => {});
+  return summary;
+}
+
+function getEffectiveCloudflareProtocol() {
+  const raw = String(process.env.MAC_MCP_CF_PROTOCOL || "http2").trim().toLowerCase();
+  return raw || "http2";
+}
+
+function getEffectivePublicProbeIntervalMs(overrideMs) {
+  const raw = overrideMs !== undefined ? Number(overrideMs) : Number(process.env.MAC_MCP_PUBLIC_PROBE_INTERVAL_MS || DEFAULT_PUBLIC_PROBE_INTERVAL_MS);
+  if (!Number.isFinite(raw) || raw <= 0) return DEFAULT_PUBLIC_PROBE_INTERVAL_MS;
+  return Math.max(30_000, Math.min(24 * 60 * 60 * 1000, Math.round(raw)));
 }
 
 function getNgrokLaunchdLabel() {
@@ -216,12 +451,21 @@ async function probeCloudflare() {
   const runDir = getRunDir();
   const pid = readPidFile(path.join(runDir, "cloudflared.pid"));
   const running = Boolean(pid && isPidAlive(pid));
+  const protocol = getEffectiveCloudflareProtocol();
   let publicUrl = "";
+  let quicFallbackNote = "";
+  let quicTimeoutDetected = false;
   if (running) {
     try {
       const log = fs.readFileSync(path.join(runDir, "cloudflared.log"), "utf8");
       const m = log.match(/https:\/\/[a-zA-Z0-9-]+\.trycloudflare\.com/);
       if (m) publicUrl = m[0];
+      if (/failed to dial to edge with quic|QUIC connection failed/i.test(log)) {
+        quicTimeoutDetected = true;
+        quicFallbackNote = protocol === "http2"
+          ? "已默认使用 HTTP/2 连接，避开 QUIC 超时"
+          : "检测到 QUIC 连接超时，已自动回退到 HTTP/2";
+      }
     } catch {
       // ignore
     }
@@ -233,6 +477,9 @@ async function probeCloudflare() {
     bin: bin || null,
     running,
     pid: running ? pid : null,
+    protocol,
+    quic_timeout_detected: quicTimeoutDetected,
+    ...(quicFallbackNote ? { quic_fallback_note: quicFallbackNote } : {}),
     public_url: publicUrl,
     mcp_url: publicUrl ? `${publicUrl}/mcp` : "",
   };
@@ -356,23 +603,28 @@ async function probePublicViaCurl(healthUrl, timeoutSec = 4) {
       curlBin,
       [
         "-sS",
-        "-o", "/dev/null",
-        "-w", "%{http_code}",
+        "-i",
+        "-w", "\n__GC_HTTP_CODE__:%{http_code}",
         "--max-time", String(timeoutSec),
         "-H", "ngrok-skip-browser-warning: 1",
         healthUrl,
       ],
-      { timeout: (timeoutSec + 1) * 1000 },
+      { timeout: (timeoutSec + 1) * 1000, maxBuffer: 64 * 1024 },
     );
-    const code = Number(String(stdout || "").trim());
+    const text = String(stdout || "");
+    const markerIdx = text.lastIndexOf("\n__GC_HTTP_CODE__:");
+    const code = markerIdx >= 0 ? Number(text.slice(markerIdx + "\n__GC_HTTP_CODE__:".length).trim()) : 0;
+    const rawResp = markerIdx >= 0 ? text.slice(0, Math.min(markerIdx, 2048)) : "";
     if (Number.isInteger(code) && code >= 100 && code < 600) {
       const ok = code >= 200 && code < 300;
+      const classified = ok ? null : classifyNgrokError(code, rawResp);
       return {
         probed: true,
         ok,
         http_status: code,
         latency_ms: Date.now() - t0,
-        error: ok ? null : `HTTP ${code}`,
+        error: ok ? null : (classified?.message || `HTTP ${code}`),
+        ...(classified ? { error_code: classified.code, ngrok_error_code: classified.ngrok_code } : {}),
         checked_at: new Date().toISOString(),
       };
     }
@@ -410,16 +662,25 @@ async function probePublicTunnelHealth(publicUrl, { force = false, timeoutMs = 4
     });
     const latencyMs = Date.now() - t0;
     let bodyOk = res.ok;
+    let classified = null;
     if (res.ok) {
       const json = await res.json().catch(() => null);
       bodyOk = json?.ok === true;
+    } else {
+      const headerErr = res.headers?.get?.("ngrok-error-code") || "";
+      const bodySnippet = await res.text().then((t) => String(t || "").slice(0, 2048)).catch(() => "");
+      classified = classifyNgrokError(res.status, `${headerErr}\n${bodySnippet}`);
+      if (classified?.exhausted) {
+        markNgrokQuotaExhausted(classified.ngrok_code);
+      }
     }
     result = {
       probed: true,
       ok: bodyOk,
       http_status: res.status,
       latency_ms: latencyMs,
-      error: bodyOk ? null : (res.ok ? "公网返回非 MCP 健康页（可能为网关拦截页）" : `HTTP ${res.status}`),
+      error: bodyOk ? null : (classified?.message || (res.ok ? "公网返回非 MCP 健康页（可能为网关拦截页）" : `HTTP ${res.status}`)),
+      ...(classified ? { error_code: classified.code, ngrok_error_code: classified.ngrok_code } : {}),
       checked_at: new Date().toISOString(),
     };
   } catch (err) {
@@ -455,6 +716,7 @@ function buildTunnelLayer({
   mcpUrl = "",
   starting = false,
   lastError = "",
+  lastErrorCode = null,
   publicProbe = null,
   sessionConfirmed = false,
 }) {
@@ -463,12 +725,17 @@ function buildTunnelLayer({
   let state = "off";
   let effectiveProbeOk = publicProbe ? Boolean(publicProbe.ok) : null;
   let effectiveProbeError = publicProbe?.error || lastError || null;
+  let effectiveErrorCode = publicProbe?.error_code || lastErrorCode || null;
   let probeNote = null;
 
   if (provider === "off") {
     state = "off";
   } else if (starting) {
     state = "connecting";
+  } else if (effectiveErrorCode === "ngrok_quota_exhausted") {
+    state = "disconnected";
+    effectiveProbeOk = false;
+    effectiveProbeError = NGROK_QUOTA_EXHAUSTED_MSG;
   } else if (lastError) {
     state = "disconnected";
   } else if (publicProbe?.probed) {
@@ -504,22 +771,125 @@ function buildTunnelLayer({
     probe_http_status: publicProbe?.http_status ?? null,
     probe_latency_ms: publicProbe?.latency_ms ?? null,
     probe_error: effectiveProbeError,
+    ...(effectiveErrorCode ? { error_code: effectiveErrorCode } : {}),
+    ...(publicProbe?.ngrok_error_code ? { ngrok_error_code: publicProbe.ngrok_error_code } : {}),
     ...(probeNote ? { probe_note: probeNote } : {}),
     checked_at: publicProbe?.checked_at || null,
   };
 }
 
-function buildConnectivitySummary(localMcp, tunnelLayer) {
+/**
+ * Three-layer health attribution model:
+ * 1) local_mcp (127.0.0.1:3847/health)
+ * 2) tunnel_process (ngrok 4040 API / cloudflared PID / tailscale status)
+ * 3) public_endpoint (low-frequency external URL health check)
+ */
+export function buildHealthLayers(localMcp, processInfo, tunnelLayer) {
+  const provider = tunnelLayer?.provider || "off";
+  const localLayer = localMcp
+    ? {
+        ok: Boolean(localMcp.healthy),
+        state: localMcp.healthy ? "ok" : "down",
+        label: "本地 MCP",
+        detail: localMcp.healthy
+          ? `127.0.0.1:${localMcp.port || 3847}${typeof localMcp.latency_ms === "number" ? ` · ${localMcp.latency_ms}ms` : ""}`
+          : (localMcp.error || `127.0.0.1:${localMcp.port || 3847} 未响应`),
+      }
+    : {
+        ok: null,
+        state: "checking",
+        label: "本地 MCP",
+        detail: "待检测",
+      };
+
+  let processLayer;
+  if (provider === "off") {
+    processLayer = { ok: null, state: "off", label: "隧道进程", detail: "未开启" };
+  } else if (provider === "custom") {
+    processLayer = { ok: null, state: "external", label: "隧道进程", detail: "外部反代托管" };
+  } else if (tunnelLayer?.state === "connecting") {
+    processLayer = { ok: null, state: "checking", label: "隧道进程", detail: `${tunnelLayer.label} 启动中…` };
+  } else if (processInfo?.running) {
+    processLayer = {
+      ok: true,
+      state: "ok",
+      label: "隧道进程",
+      detail: processInfo.api_online
+        ? `${tunnelLayer.label} 在线（本机 4040 API 正常）`
+        : `${tunnelLayer.label} 运行中`,
+    };
+  } else {
+    processLayer = {
+      ok: false,
+      state: "down",
+      label: "隧道进程",
+      detail: `${tunnelLayer.label} 进程未运行`,
+    };
+  }
+
+  let publicLayer;
+  if (provider === "off") {
+    publicLayer = { ok: null, state: "off", label: "对外地址", detail: "仅本地模式" };
+  } else if (tunnelLayer?.error_code === "ngrok_quota_exhausted") {
+    publicLayer = { ok: false, state: "quota_exhausted", label: "对外地址", detail: NGROK_QUOTA_EXHAUSTED_MSG };
+  } else if (tunnelLayer?.state === "connected") {
+    publicLayer = {
+      ok: true,
+      state: "ok",
+      label: "对外地址",
+      detail: tunnelLayer.probe_note || (tunnelLayer.probed
+        ? `已连通${typeof tunnelLayer.probe_latency_ms === "number" ? ` · ${tunnelLayer.probe_latency_ms}ms` : ""}`
+        : "已就绪（按小时低频巡检）"),
+    };
+  } else if (tunnelLayer?.state === "connecting") {
+    publicLayer = { ok: null, state: "checking", label: "对外地址", detail: "等待分配地址…" };
+  } else if (tunnelLayer?.state === "unknown") {
+    publicLayer = { ok: null, state: "unknown", label: "对外地址", detail: "待低频探测" };
+  } else {
+    publicLayer = {
+      ok: false,
+      state: "down",
+      label: "对外地址",
+      detail: tunnelLayer?.probe_error || "公网地址不可达",
+    };
+  }
+
+  return {
+    local_mcp: localLayer,
+    tunnel_process: processLayer,
+    public_endpoint: publicLayer,
+  };
+}
+
+function buildConnectivitySummary(localMcp, tunnelLayer, healthLayers = null) {
   if (localMcp && !localMcp.healthy) {
     return {
       status: "local_down",
+      broken_layer: "local_mcp",
       label: "本地 MCP 未启动",
       detail: localMcp.error || `${LOOPBACK_HOST}:${localMcp.port} 未响应`,
+    };
+  }
+  if (tunnelLayer?.error_code === "ngrok_quota_exhausted") {
+    return {
+      status: "quota_exhausted",
+      broken_layer: "public_endpoint",
+      label: "ngrok 额度已用完",
+      detail: NGROK_QUOTA_EXHAUSTED_MSG,
+    };
+  }
+  if (healthLayers?.tunnel_process?.state === "down") {
+    return {
+      status: "process_down",
+      broken_layer: "tunnel_process",
+      label: "仅本地 · 隧道进程未运行",
+      detail: healthLayers.tunnel_process.detail || `${tunnelLayer.label} 进程已退出`,
     };
   }
   if (tunnelLayer.state === "connected") {
     return {
       status: "ready",
+      broken_layer: null,
       label: "MCP 就绪",
       detail: `本地 :${localMcp?.port || 3847} 与公网隧道（${tunnelLayer.label}）均已连通`,
     };
@@ -527,6 +897,7 @@ function buildConnectivitySummary(localMcp, tunnelLayer) {
   if (tunnelLayer.state === "connecting") {
     return {
       status: "tunnel_connecting",
+      broken_layer: null,
       label: "仅本地 · 隧道连接中",
       detail: `本地 :${localMcp?.port || 3847} 运行中，正在等待 ${tunnelLayer.label} 建立公网连接`,
     };
@@ -534,12 +905,14 @@ function buildConnectivitySummary(localMcp, tunnelLayer) {
   if (tunnelLayer.state === "disconnected") {
     return {
       status: "tunnel_error",
-      label: "仅本地 · 隧道未通",
+      broken_layer: "public_endpoint",
+      label: "仅本地 · 对外地址未通",
       detail: tunnelLayer.probe_error || `${tunnelLayer.label} 公网不可达，Gemini 云端无法访问本机`,
     };
   }
   return {
     status: "local_only",
+    broken_layer: null,
     label: "仅本地在线",
     detail: tunnelLayer.provider === "custom"
       ? "已配置自定义域名，等待公网可达性探测"
@@ -616,16 +989,25 @@ export async function getTunnelStatus({
     ngrokTargetsPort &&
     localMcp?.healthy,
   );
+  const ngrokUsage = ngrok.installed || activeProvider === "ngrok"
+    ? await sampleNgrokLocalUsage()
+    : null;
+  const savedErrorCode = saved.error_code || (ngrokUsage?.quota_exhausted && activeProvider === "ngrok" ? "ngrok_quota_exhausted" : null);
   const tunnelLayer = buildTunnelLayer({
     activeProvider,
     publicUrl: activePublicUrl,
     mcpUrl: activeMcpUrl,
     starting: false,
-    lastError: !preferred && fallbackSavedProvider ? (saved.last_error || "隧道未运行") : "",
+    lastError: !preferred && fallbackSavedProvider ? (saved.last_error || "隧道未运行") : (savedErrorCode === "ngrok_quota_exhausted" ? NGROK_QUOTA_EXHAUSTED_MSG : ""),
+    lastErrorCode: savedErrorCode,
     publicProbe,
     sessionConfirmed,
   });
-  const connectivity = buildConnectivitySummary(localMcp, tunnelLayer);
+  const activeProcessInfo = activeProvider === "ngrok"
+    ? ngrok
+    : (activeProvider === "cloudflare" ? cloudflare : (activeProvider === "tailscale" ? tailscale : null));
+  const healthLayers = buildHealthLayers(localMcp, activeProcessInfo, tunnelLayer);
+  const connectivity = buildConnectivitySummary(localMcp, tunnelLayer, healthLayers);
 
   return {
     ok: true,
@@ -642,7 +1024,10 @@ export async function getTunnelStatus({
     oauth_persistence: getOAuthPersistenceStatus(),
     local_mcp: localMcp,
     tunnel_layer: tunnelLayer,
+    health_layers: healthLayers,
     connectivity,
+    ...(ngrokUsage ? { ngrok_usage: ngrokUsage } : {}),
+    public_probe_interval_ms: getEffectivePublicProbeIntervalMs(),
     updated_at: saved.updated_at || null,
   };
 }
@@ -821,7 +1206,7 @@ async function waitForNgrokReady(pid, logFile, { maxWaitMs = 12_000, seq = null 
   return { ok: false, error: `ngrok 等待公网地址超时${detail ? "：" + detail : `，请检查 ${logFile}`}` };
 }
 
-async function spawnCloudflareProcess({ port = 3847 } = {}) {
+async function spawnCloudflareProcess({ port = 3847, protocolOverride = "" } = {}) {
   const bin = findBinary(tunnelBinaryCandidates("cloudflared"));
   if (!bin) throw new Error("cloudflared 未安装，请先运行: brew install cloudflared");
 
@@ -829,7 +1214,7 @@ async function spawnCloudflareProcess({ port = 3847 } = {}) {
   await fsp.mkdir(runDir, { recursive: true });
   const pidFile = path.join(runDir, "cloudflared.pid");
   const logFile = path.join(runDir, "cloudflared.log");
-  const cfProto = process.env.MAC_MCP_CF_PROTOCOL || "auto";
+  const cfProto = protocolOverride || getEffectiveCloudflareProtocol();
 
   await ensureLocalMcpServer(port);
 
@@ -842,7 +1227,7 @@ async function spawnCloudflareProcess({ port = 3847 } = {}) {
   child.unref();
   fs.closeSync(outFd);
   await fsp.writeFile(pidFile, `${child.pid}\n`, "utf8");
-  return { pid: child.pid, logFile, bin };
+  return { pid: child.pid, logFile, bin, protocol: cfProto };
 }
 
 async function waitForCloudflareReady(pid, logFile, { maxWaitMs = 15_000, seq = null } = {}) {
@@ -855,12 +1240,14 @@ async function waitForCloudflareReady(pid, logFile, { maxWaitMs = 15_000, seq = 
     }
     if (!isPidAlive(pid)) {
       const detail = tailFileSafe(logFile, 280);
-      return { ok: false, error: `Cloudflare Tunnel 提前退出${detail ? "：" + detail : `，请检查 ${logFile}`}` };
+      const quicTimeout = /failed to dial to edge with quic|QUIC connection failed/i.test(detail);
+      return { ok: false, quicTimeout, error: `Cloudflare Tunnel 提前退出${detail ? "：" + detail : `，请检查 ${logFile}`}` };
     }
     await new Promise((r) => setTimeout(r, 80));
   }
   const detail = tailFileSafe(logFile, 220);
-  return { ok: false, error: `Cloudflare Tunnel 启动超时${detail ? "：" + detail : `，请检查 ${logFile}`}` };
+  const quicTimeout = /failed to dial to edge with quic|QUIC connection failed/i.test(detail);
+  return { ok: false, quicTimeout, error: `Cloudflare Tunnel 启动超时${detail ? "：" + detail : `，请检查 ${logFile}`}` };
 }
 
 async function startTailscaleTunnel({ port = 3847 } = {}) {
@@ -912,6 +1299,7 @@ function buildFastStatusSnapshot({
       installed: Boolean(cfBin),
       bin: cfBin || null,
       running: activeProvider === "cloudflare",
+      protocol: getEffectiveCloudflareProtocol(),
       public_url: activeProvider === "cloudflare" ? publicUrl : "",
       mcp_url: activeProvider === "cloudflare" ? mcpUrl : "",
     },
@@ -942,7 +1330,8 @@ function buildFastStatusSnapshot({
     publicProbe,
     sessionConfirmed,
   });
-  const connectivity = buildConnectivitySummary(localMcp, tunnelLayer);
+  const healthLayers = buildHealthLayers(localMcp, providers[activeProvider] || null, tunnelLayer);
+  const connectivity = buildConnectivitySummary(localMcp, tunnelLayer, healthLayers);
   return {
     ok: true,
     platform: process.platform,
@@ -958,7 +1347,9 @@ function buildFastStatusSnapshot({
     oauth_persistence: getOAuthPersistenceStatus(),
     ...(localMcp ? { local_mcp: localMcp } : {}),
     tunnel_layer: tunnelLayer,
+    health_layers: healthLayers,
     connectivity,
+    public_probe_interval_ms: getEffectivePublicProbeIntervalMs(),
     starting,
     ...(lastError ? { last_error: lastError } : {}),
     elapsed_ms: elapsedMs,
@@ -1143,9 +1534,18 @@ export async function switchTunnel({
     }
 
     const finalizeBg = async () => {
-      const result = normalized === "ngrok"
+      let result = normalized === "ngrok"
         ? await waitForNgrokReady(procInfo.pid, procInfo.logFile, { seq: mySeq })
         : await waitForCloudflareReady(procInfo.pid, procInfo.logFile, { seq: mySeq });
+      // Auto-fallback to HTTP/2 when caller overrode protocol to QUIC/auto and QUIC timed out
+      if (normalized === "cloudflare" && !result.ok && !result.cancelled && result.quicTimeout && procInfo.protocol !== "http2") {
+        await stopCloudflareOnly();
+        procInfo = await spawnCloudflareProcess({ port, protocolOverride: "http2" });
+        result = await waitForCloudflareReady(procInfo.pid, procInfo.logFile, { seq: mySeq });
+        if (result.ok && result.probed) {
+          result.probed.quic_fallback_note = "检测到 QUIC 超时，已自动回退到 HTTP/2";
+        }
+      }
       if (result.cancelled || mySeq !== switchSeq) return null;
       const doneTs = new Date().toISOString();
       if (result.ok && result.probed?.public_url) {
@@ -1351,9 +1751,16 @@ export async function restoreSavedTunnelIfNeeded({
 }
 
 /**
- * Pure single-tick tunnel & local MCP health watchdog (inspired by gemini-pc-agent/watchdog.py).
- * Detects 502/503/504/unreachable public `/health` or dead local :3847 MCP server after wake/restart,
- * requiring `failureThreshold` consecutive failures + exponential backoff before self-healing.
+ * Local-first tunnel & MCP health watchdog (B1: stop ngrok free-tier probe burn).
+ *
+ * Strategy:
+ * - Every tick (default 30s): check local :3847/health + local tunnel process state
+ *   (ngrok 127.0.0.1:4040 loopback API / cloudflared PID / tailscale status) — ZERO public requests.
+ * - Also samples ngrok's local 4040 request stats for the estimated monthly usage meter.
+ * - Public /health probe runs at most once per `publicProbeIntervalMs` (default 1 hour),
+ *   plus immediately after a local/process anomaly or self-heal/reconnect verification.
+ * - When ERR_NGROK_727 / ERR_NGROK_725 is detected, classifies as `quota_exhausted` and
+ *   stops futile restart loops with an actionable message.
  */
 export async function runTunnelWatchdogTick({
   port = Number(process.env.MAC_MCP_PORT || 3847),
@@ -1361,24 +1768,35 @@ export async function runTunnelWatchdogTick({
   state,
   nowMs = Date.now(),
   failureThreshold = 2,
+  publicProbeIntervalMs,
   loadStateFn = loadTunnelState,
+  saveStateFn = saveTunnelState,
   probeLocalFn = probeLocalMcp,
   ensureLocalFn = ensureLocalMcpServer,
+  probeTunnelProcessFn = null,
   probePublicHealthFn = null,
   healTunnelFn = null,
   onUpdate = null,
 } = {}) {
+  const safePublicIntervalMs = getEffectivePublicProbeIntervalMs(publicProbeIntervalMs);
   const wd = state || {
     consecutiveFailures: 0,
     lastHealAtMs: 0,
     backoffMs: 15_000,
     healing: false,
+    lastPublicProbeAtMs: 0,
+    pendingPublicVerify: false,
+    publicProbeCount: 0,
   };
+  if (wd.lastPublicProbeAtMs === undefined) wd.lastPublicProbeAtMs = 0;
+  if (wd.pendingPublicVerify === undefined) wd.pendingPublicVerify = false;
+  if (wd.publicProbeCount === undefined) wd.publicProbeCount = 0;
   if (wd.healing) return { action: "busy", state: wd };
 
   const saved = loadStateFn() || {};
   if (saved.user_disabled === true) {
     wd.consecutiveFailures = 0;
+    wd.pendingPublicVerify = false;
     return { action: "disabled", state: wd };
   }
   const provider = String(saved.active_provider || "").trim().toLowerCase();
@@ -1393,43 +1811,187 @@ export async function runTunnelWatchdogTick({
 
   if (!publicBase) {
     wd.consecutiveFailures = 0;
+    wd.pendingPublicVerify = false;
     return { action: "skip_no_fixed_tunnel", state: wd };
   }
 
-  // 1. Check local :3847 MCP server health first
+  // Stop futile heal loops when this month's ngrok quota is already confirmed exhausted
+  const monthKey = currentMonthKey(nowMs);
+  if (provider === "ngrok" && wd.quotaExhaustedMonth === monthKey && !probePublicHealthFn) {
+    return {
+      action: "quota_exhausted",
+      error_code: "ngrok_quota_exhausted",
+      message: NGROK_QUOTA_EXHAUSTED_MSG,
+      publicProbeSkipped: true,
+      state: wd,
+    };
+  }
+
+  // 1. Check local :3847 MCP server health first (loopback only)
   let localOk = alreadyServingMcpPort;
   if (!alreadyServingMcpPort) {
     const localRes = await probeLocalFn(port).catch(() => ({ healthy: false }));
     localOk = Boolean(localRes?.healthy);
     if (!localOk) {
+      wd.pendingPublicVerify = true;
       await ensureLocalFn(port).catch(() => {});
     }
   }
 
-  // 2. Probe public /health (reuses ngrok-skip-browser-warning + curl proxy fallback + strict j.ok === true)
+  // 2. Check local tunnel process state (loopback/PID only — zero public requests)
+  let processOk = true;
+  let processInfo = null;
+  const shouldCheckRealProcess = Boolean(probeTunnelProcessFn) || !probePublicHealthFn;
+  if (shouldCheckRealProcess) {
+    if (probeTunnelProcessFn) {
+      processInfo = await probeTunnelProcessFn(provider).catch(() => ({ running: false }));
+    } else if (provider === "ngrok") {
+      processInfo = await probeNgrok().catch(() => ({ running: false }));
+      // Sample local 4040 request stats for monthly estimate (pure loopback, no secrets saved)
+      await sampleNgrokLocalUsage({ nowMs }).catch(() => {});
+    } else if (provider === "cloudflare") {
+      processInfo = await probeCloudflare().catch(() => ({ running: false }));
+    } else if (provider === "tailscale") {
+      processInfo = await probeTailscale().catch(() => ({ running: false }));
+    } else {
+      processInfo = { running: true, external: true };
+    }
+    if (provider !== "custom") {
+      processOk = Boolean(processInfo?.running);
+      if (!processOk) {
+        wd.pendingPublicVerify = true;
+      }
+    }
+  }
+
+  // 3. Decide whether a low-frequency public /health probe is due
+  const dueForHourlyProbe = wd.lastPublicProbeAtMs === 0 || (nowMs - wd.lastPublicProbeAtMs) >= safePublicIntervalMs;
+  const shouldProbePublic = dueForHourlyProbe || Boolean(wd.pendingPublicVerify) || !localOk || !processOk;
+
+  if (!shouldProbePublic) {
+    return {
+      action: "healthy_local",
+      localOk,
+      processOk,
+      publicProbeSkipped: true,
+      state: wd,
+    };
+  }
+
+  // 4. If the tunnel process itself is dead, heal immediately without wasting a public request
+  if (!processOk && provider === "ngrok" && fixedDomain) {
+    wd.consecutiveFailures += 1;
+    if (wd.lastHealAtMs > 0 && nowMs - wd.lastHealAtMs < wd.backoffMs) {
+      return { action: "backoff_wait", consecutiveFailures: wd.consecutiveFailures, publicProbeSkipped: true, state: wd };
+    }
+    wd.healing = true;
+    wd.lastHealAtMs = nowMs;
+    wd.backoffMs = Math.min(120_000, wd.backoffMs * 2);
+    try {
+      const doHeal = healTunnelFn || (async () =>
+        switchTunnel({
+          provider: "ngrok",
+          port,
+          ngrokDomain: fixedDomain,
+          forceRestart: true,
+          waitForReady: true,
+          onUpdate,
+        }));
+      const snap = await doHeal();
+      onUpdate?.(snap);
+      wd.consecutiveFailures = 0;
+      wd.pendingPublicVerify = true; // Verify public endpoint once after reconnect
+      return { action: "healed", reason: "process_down", provider, publicProbeSkipped: true, state: wd };
+    } catch (err) {
+      return { action: "heal_failed", reason: "process_down", error: err?.message || String(err), state: wd };
+    } finally {
+      wd.healing = false;
+    }
+  }
+
+  // 5. Run public /health probe (hourly or exception/post-heal verification)
   const checkPublic = probePublicHealthFn || (async (url) => {
     const r = await probePublicTunnelHealth(url, { force: true, timeoutMs: 5000 });
-    return { ok: Boolean(r?.ok), status: r?.http_status ?? 0, error: r?.error || null };
+    return {
+      ok: Boolean(r?.ok),
+      status: r?.http_status ?? 0,
+      error: r?.error || null,
+      error_code: r?.error_code || null,
+      ngrok_error_code: r?.ngrok_error_code || null,
+    };
   });
 
+  wd.publicProbeCount += 1;
   const pub = await checkPublic(publicBase);
-  if (pub?.ok && localOk) {
+
+  // Detect ERR_NGROK_727 / ERR_NGROK_725 quota exhaustion — never loop-restart!
+  const classified = pub?.error_code === "ngrok_quota_exhausted"
+    ? { code: "ngrok_quota_exhausted", ngrok_code: pub.ngrok_error_code || "ERR_NGROK_727", exhausted: true, message: NGROK_QUOTA_EXHAUSTED_MSG }
+    : classifyNgrokError(pub?.status, pub?.error || "");
+  if (classified?.exhausted) {
+    wd.quotaExhaustedMonth = monthKey;
+    wd.consecutiveFailures = 0;
+    wd.pendingPublicVerify = false;
+    wd.lastPublicProbeAtMs = nowMs;
+    if (!probePublicHealthFn) {
+      markNgrokQuotaExhausted(classified.ngrok_code, nowMs);
+      await saveStateFn({
+        ...saved,
+        last_error: NGROK_QUOTA_EXHAUSTED_MSG,
+        error_code: "ngrok_quota_exhausted",
+        updated_at: new Date(nowMs).toISOString(),
+      }).catch(() => {});
+    }
+    const exhaustedSnap = buildFastStatusSnapshot({
+      activeProvider: provider,
+      publicUrl: "",
+      mcpUrl: saved.mcp_url || `${publicBase}/mcp`,
+      ngrokDomain: fixedDomain,
+      customPublicUrl: typeof saved.custom_public_url === "string" ? saved.custom_public_url : "",
+      lastError: NGROK_QUOTA_EXHAUSTED_MSG,
+      updatedAt: new Date(nowMs).toISOString(),
+    });
+    exhaustedSnap.tunnel_layer.error_code = "ngrok_quota_exhausted";
+    exhaustedSnap.health_layers.public_endpoint = {
+      ok: false,
+      state: "quota_exhausted",
+      label: "对外地址",
+      detail: NGROK_QUOTA_EXHAUSTED_MSG,
+    };
+    exhaustedSnap.connectivity = buildConnectivitySummary(null, exhaustedSnap.tunnel_layer, exhaustedSnap.health_layers);
+    onUpdate?.(exhaustedSnap);
+    return {
+      action: "quota_exhausted",
+      status: pub?.status ?? 403,
+      error_code: "ngrok_quota_exhausted",
+      ngrok_error_code: classified.ngrok_code,
+      message: NGROK_QUOTA_EXHAUSTED_MSG,
+      state: wd,
+    };
+  }
+
+  if (pub?.ok && localOk && processOk) {
     wd.consecutiveFailures = 0;
     wd.backoffMs = 15_000;
-    return { action: "healthy", status: pub.status || 200, state: wd };
+    wd.pendingPublicVerify = false;
+    wd.lastPublicProbeAtMs = nowMs;
+    return { action: "healthy", status: pub.status || 200, publicProbeSkipped: false, state: wd };
   }
 
   // Behind macOS system proxies, direct public probe may fail with status=0 even while ngrok 4040 confirms an active tunnel.
-  if (!probePublicHealthFn && provider === "ngrok" && localOk && (pub?.status ?? 0) === 0) {
-    const ngrokSnap = await probeNgrok().catch(() => null);
+  if (!probePublicHealthFn && provider === "ngrok" && localOk && processOk && (pub?.status ?? 0) === 0) {
+    const ngrokSnap = processInfo || await probeNgrok().catch(() => null);
     if (ngrokSnap?.running && String(ngrokSnap.public_url || "").toLowerCase().replace(/\/+$/, "") === publicBase) {
       wd.consecutiveFailures = 0;
       wd.backoffMs = 15_000;
-      return { action: "healthy_session_confirmed", status: 0, state: wd };
+      wd.pendingPublicVerify = false;
+      wd.lastPublicProbeAtMs = nowMs;
+      return { action: "healthy_session_confirmed", status: 0, publicProbeSkipped: false, state: wd };
     }
   }
 
   wd.consecutiveFailures += 1;
+  wd.pendingPublicVerify = true;
   if (wd.consecutiveFailures < failureThreshold) {
     return { action: "degraded_wait", consecutiveFailures: wd.consecutiveFailures, status: pub?.status ?? 0, state: wd };
   }
@@ -1442,7 +2004,7 @@ export async function runTunnelWatchdogTick({
   wd.backoffMs = Math.min(120_000, wd.backoffMs * 2);
   try {
     console.error(
-      `[tunnel-watchdog] public /health failed (status=${pub?.status ?? 0}, localOk=${localOk}, streak=${wd.consecutiveFailures}); self-healing ${provider}...`,
+      `[tunnel-watchdog] public /health failed (status=${pub?.status ?? 0}, localOk=${localOk}, processOk=${processOk}, streak=${wd.consecutiveFailures}); self-healing ${provider}...`,
     );
     if (!alreadyServingMcpPort) {
       await ensureLocalFn(port).catch(() => {});
@@ -1460,6 +2022,7 @@ export async function runTunnelWatchdogTick({
       const snap = await doHeal();
       onUpdate?.(snap);
       wd.consecutiveFailures = 0;
+      wd.pendingPublicVerify = true;
       return { action: "healed", provider, status: pub?.status ?? 0, state: wd };
     }
     wd.consecutiveFailures = 0;
@@ -1505,7 +2068,8 @@ function tryClaimWatchdogLease(leaseMs = 90_000) {
 export function startTunnelHealthWatchdog({
   port = Number(process.env.MAC_MCP_PORT || 3847),
   alreadyServingMcpPort = false,
-  intervalMs = Number(process.env.MAC_MCP_WATCHDOG_INTERVAL_MS || 30_000),
+  intervalMs = Number(process.env.MAC_MCP_WATCHDOG_INTERVAL_MS || DEFAULT_WATCHDOG_INTERVAL_MS),
+  publicProbeIntervalMs = Number(process.env.MAC_MCP_PUBLIC_PROBE_INTERVAL_MS || DEFAULT_PUBLIC_PROBE_INTERVAL_MS),
   onUpdate = null,
 } = {}) {
   if (process.env.MAC_MCP_NO_AUTO_RESTORE_TUNNEL === "1") return () => {};
@@ -1513,13 +2077,23 @@ export function startTunnelHealthWatchdog({
     clearInterval(activeTunnelWatchdogTimer);
     activeTunnelWatchdogTimer = null;
   }
-  const safeInterval = Math.max(10_000, Math.min(300_000, Number(intervalMs) || 30_000));
-  const wdState = { consecutiveFailures: 0, lastHealAtMs: 0, backoffMs: 15_000, healing: false };
+  const safeInterval = Math.max(10_000, Math.min(300_000, Number(intervalMs) || DEFAULT_WATCHDOG_INTERVAL_MS));
+  const safePublicInterval = getEffectivePublicProbeIntervalMs(publicProbeIntervalMs);
+  const wdState = {
+    consecutiveFailures: 0,
+    lastHealAtMs: 0,
+    backoffMs: 15_000,
+    healing: false,
+    lastPublicProbeAtMs: 0,
+    pendingPublicVerify: false,
+    publicProbeCount: 0,
+  };
   activeTunnelWatchdogTimer = setInterval(() => {
     if (!tryClaimWatchdogLease(Math.max(90_000, safeInterval * 3))) return;
     runTunnelWatchdogTick({
       port,
       alreadyServingMcpPort,
+      publicProbeIntervalMs: safePublicInterval,
       state: wdState,
       onUpdate,
     }).catch(() => {});
