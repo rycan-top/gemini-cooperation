@@ -194,5 +194,5 @@ try {
   else process.env.GC_PROVIDERS_DIR = prevProvidersDir;
   if (prevDbPath === undefined) delete process.env.GEMINI_COOPERATION_DB_PATH;
   else process.env.GEMINI_COOPERATION_DB_PATH = prevDbPath;
-  await fsp.rm(tmpDir, { recursive: true, force: true });
+  await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
 }
