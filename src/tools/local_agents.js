@@ -373,10 +373,36 @@ export function _setDesktopRunnerForTest(runner) { desktopRunnerOverride = runne
 async function loadQuotaByProvider() {
   if (quotaLoaderOverride) return quotaLoaderOverride();
   try {
-    const { loadProvidersConfig } = await import("../cooperation/providers.js");
+    const [{ loadProvidersConfig }, { defaultQuotaEngine, isUnifiedQuotaEngineEnabled }] = await Promise.all([
+      import("../cooperation/providers.js"),
+      import("../cooperation/quota_model.js"),
+    ]);
     const cfg = loadProvidersConfig();
     const out = {};
+
+    // B2 single source of truth: read unified quota records first
+    if (isUnifiedQuotaEngineEnabled()) {
+      for (const rec of defaultQuotaEngine.getAllCachedRecords()) {
+        if (!rec || !rec.providerId) continue;
+        // Prefer active account if configured, otherwise first cached record for that provider
+        const pCfg = (cfg.providers || []).find((x) => x.id === rec.providerId);
+        if (pCfg?.activeAccountId && rec.accountId !== pCfg.activeAccountId && out[rec.providerId]) continue;
+        out[rec.providerId] = {
+          plan: rec.plan || null,
+          windows: Array.isArray(rec.windows) ? rec.windows : [],
+          packages: rec.packages || null,
+          source: rec.source,
+          sourceLabel: rec.sourceLabel,
+          status: rec.status,
+          updatedAt: rec.updatedAt,
+          stale: Boolean(rec.stale),
+        };
+      }
+    }
+
+    // Legacy fallback during B2 coexistence (removed in B3)
     for (const p of cfg.providers || []) {
+      if (out[p.id]) continue;
       const a = (p.accounts || []).find((x) => x.id === p.activeAccountId) || (p.accounts || [])[0];
       if (!a) continue;
       const c = a.calibration;
@@ -402,8 +428,80 @@ async function loadQuotaByProvider() {
 function quotaSummary(preset, quotaByProvider) {
   if (!preset.providerId) return null;
   const q = quotaByProvider?.[preset.providerId];
-  if (!q || (!q.plan && !(q.windows || []).length)) return null;
-  return { provider: preset.providerId, plan: q.plan || null, windows: q.windows || [] };
+  if (!q) return null;
+  if (q.status === "unavailable" || q.status === "disabled" || q.status === "not_installed" || q.status === "not_logged_in") {
+    return { provider: preset.providerId, plan: null, windows: [], source: q.source || "unavailable", status: q.status };
+  }
+  if (!q.plan && !(q.windows || []).length) return null;
+  return {
+    provider: preset.providerId,
+    plan: q.plan || null,
+    windows: q.windows || [],
+    ...(q.source ? { source: q.source } : {}),
+    ...(q.status ? { status: q.status } : {}),
+    ...(q.updatedAt ? { updatedAt: q.updatedAt } : {}),
+  };
+}
+
+/**
+ * Advisory pre-dispatch quota check (B2 §2.5).
+ * - Reads the working agent's unified ledger.
+ * - Never blocks dispatch silently and NEVER injects quota into the dispatch prompt.
+ * - Unavailable / disabled / missing ledgers return null (no guessing, no blocking).
+ */
+export function evaluateDispatchQuotaPrecheck(agentId, agents = [], {
+  lowRemainingPct = 15,
+  lowBalanceThreshold = 1,
+} = {}) {
+  const target = (agents || []).find((a) => a.id === agentId);
+  const q = target?.quota;
+  if (!q || !Array.isArray(q.windows) || !q.windows.length) return null;
+  if (q.status === "unavailable" || q.status === "disabled" || q.status === "not_installed" || q.status === "not_logged_in") {
+    return null;
+  }
+
+  let lowReason = "";
+  let resetAt = null;
+  for (const w of q.windows) {
+    if (!w) continue;
+    if (w.kind === "balance" && w.remaining !== null && w.remaining !== undefined && Number.isFinite(Number(w.remaining))) {
+      if (Number(w.remaining) <= lowBalanceThreshold) {
+        lowReason = `${w.label || "余额"}偏低（剩余 ${w.remaining} ${String(w.unit || "").toUpperCase()}）`;
+        break;
+      }
+      continue;
+    }
+    if (w.usedPercent !== null && w.usedPercent !== undefined && Number.isFinite(Number(w.usedPercent))) {
+      const remPct = Math.max(0, Math.round((100 - Number(w.usedPercent)) * 10) / 10);
+      if (remPct <= lowRemainingPct) {
+        lowReason = `${w.label || "窗口"}仅剩 ${remPct}%`;
+        resetAt = w.resetAt || null;
+        break;
+      }
+    }
+  }
+  if (!lowReason) return null;
+
+  const alternatives = (agents || [])
+    .filter((a) => a.id !== agentId && a.dispatchable && a.installed)
+    .filter((a) => {
+      const aq = a.quota;
+      if (!aq || !Array.isArray(aq.windows) || !aq.windows.length) return true;
+      return !aq.windows.some((w) => w?.usedPercent !== null && w?.usedPercent !== undefined && (100 - Number(w.usedPercent)) <= lowRemainingPct);
+    })
+    .map((a) => a.id)
+    .slice(0, 3);
+
+  const altHint = alternatives.length ? `，可考虑换用 ${alternatives.join(" / ")}` : "";
+  const resetHint = resetAt ? `或等待 ${resetAt} 重置` : "";
+  return {
+    level: "low",
+    provider: q.provider || null,
+    reason: lowReason,
+    reset_at: resetAt,
+    suggested_alternatives: alternatives,
+    message: `${target.label || agentId} 当前${lowReason}${altHint}${resetHint}（未拦截，仍按要求派发）。`,
+  };
 }
 
 // --------------------------------------------------- config & custom CLIs
@@ -1229,6 +1327,8 @@ export async function dispatchAgent({ agent, prompt, user_verbatim = "", images 
   const cwd = getEffectiveWorkspaceDir(workspace_dir || null);
   assertPathAllowed(resolvePath(cwd));
   const timeoutMs = Math.min(Math.max(Number(timeout_ms) || preset.timeoutMs, 5_000), 900_000);
+  // B2 pre-dispatch advisory check (never blocks, never enters prompt/finalPrompt)
+  const quotaWarning = evaluateDispatchQuotaPrecheck(agent, agents);
 
   if (preset.channel === "cdp") {
     if (!isDesktopCdpEnabled()) {
@@ -1268,6 +1368,7 @@ export async function dispatchAgent({ agent, prompt, user_verbatim = "", images 
       ...(autoEnabled ? { auto_enabled: true } : {}),
       ...(result?.images_attached_via ? { images_attached_via: result.images_attached_via, images_count: result.images_count || 0 } : {}),
       has_user_verbatim: Boolean(String(user_verbatim || "").trim()),
+      ...(quotaWarning ? { quota_warning: quotaWarning } : {}),
       desktop: result,
       hint: "用 action='status' 查进度，action='wait' 同步等结果。",
     };
@@ -1307,6 +1408,7 @@ export async function dispatchAgent({ agent, prompt, user_verbatim = "", images 
     images_count: stagedPaths.length,
     images_attached_via: imagesAttachedVia,
     has_user_verbatim: Boolean(String(user_verbatim || "").trim()),
+    ...(quotaWarning ? { quota_warning: quotaWarning } : {}),
     hint: "用 action='status' 查进度，action='wait' 同步等结果。",
   };
 }

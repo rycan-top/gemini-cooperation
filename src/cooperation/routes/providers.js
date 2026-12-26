@@ -18,6 +18,7 @@ import { notify } from "../../platform.js";
 import { loadQuotaNotifyConfig } from "../quota.js";
 import { processProviderQuotaAlerts } from "../quota_alerts.js";
 import { clearDetectAgentsCache } from "../../tools/local_agents.js";
+import { defaultQuotaEngine, isUnifiedQuotaEngineEnabled } from "../quota_model.js";
 
 async function evaluateProviderAlertIfEnabled(provider, account, snapshot) {
   if (!provider || provider.enabled === false || process.env.GC_DISABLE_QUOTA_NOTIFY === "1") {
@@ -45,6 +46,10 @@ export async function handleProvidersRoutes(req, res, pathname, url, ctx = {}) {
       config: publicProvidersView(),
       discovery: discoverLocalAccounts(),
       discoverySettings: getDiscoverySettings(),
+      ...(isUnifiedQuotaEngineEnabled() ? {
+        unifiedRecords: defaultQuotaEngine.getAllCachedRecords(),
+        channelSwitches: defaultQuotaEngine.getChannelSwitchesView(),
+      } : {}),
     });
     return true;
   }

@@ -736,6 +736,30 @@ export const CLIENT_SCRIPT_PART = `
     try {
       const r = await api("/api/cooperation/providers");
       provCfg = r.config;
+      // B2: Hydrate last-good unified records immediately on restart before live refresh
+      if (Array.isArray(r.unifiedRecords)) {
+        for (const rec of r.unifiedRecords) {
+          if (!rec || !rec.providerId || !rec.accountId) continue;
+          const k = rec.providerId + ":" + rec.accountId;
+          if (!provSnapCache[k]) {
+            const balWin = (rec.windows || []).find((w) => w.kind === "balance");
+            const credWin = (rec.windows || []).find((w) => w.kind === "credits_pool");
+            provSnapCache[k] = {
+              providerId: rec.providerId,
+              accountId: rec.accountId,
+              plan: rec.plan || "",
+              windows: (rec.windows || []).filter((w) => w.kind !== "balance"),
+              balance: balWin ? { amount: balWin.remaining, currency: String(balWin.unit || "usd").toUpperCase() } : null,
+              ...(credWin ? { credits: { remaining: credWin.remaining, total: credWin.total, unit: "积分" } } : {}),
+              source: rec.source,
+              status: rec.status,
+              updatedAt: rec.updatedAt,
+              note: rec.statusMessage || "",
+              unifiedRecord: rec,
+            };
+          }
+        }
+      }
       provApplyDiscoveryPayload(r.discovery, r.discoverySettings);
       provSaveLocalCache();
       if (typeof state === "object" && state?.settings?.onboarding_completed === true) {
@@ -1288,13 +1312,17 @@ export const CLIENT_SCRIPT_PART = `
   }
 
   function provSourceLabel(snap, p) {
+    if (snap?.unifiedRecord?.sourceLabel) return snap.unifiedRecord.sourceLabel;
     if (!snap) return p.adapter === "balance_api" ? "API Key" : "手动校准";
-    if (snap.source === "codex_local") return "~/.codex/auth.json";
-    if (snap.source === "claude_local") return "~/.claude";
-    if (snap.source === "opencode_local") return "~/.local/share/opencode/auth.json";
-    if (snap.source === "opencode_go") return "OpenCode Go API";
+    if (snap.source === "codex_local") return "非官方通道";
+    if (snap.source === "claude_local") return "非官方通道";
+    if (snap.source === "opencode_local") return "官方";
+    if (snap.source === "opencode_go") return "官方";
     if (snap.source === "muse_app_ax") return "Muse.app 同步";
-    if (snap.source === "balance_api") return "官方余额 API";
+    if (snap.source === "balance_api") return "官方";
+    if (snap.source === "local_cache") return "本机缓存";
+    if (snap.source === "unofficial") return "非官方通道";
+    if (snap.source === "unavailable") return "查不到";
     if (snap.source === "manual_sync") return "手动校准";
     if (snap.source === "local_detected") return "本机已检测";
     return "手动校准";
@@ -1490,7 +1518,18 @@ export const CLIENT_SCRIPT_PART = `
 
     // Main body
     if (!isCollapsed) {
-      if (snap?.error) {
+      const uRec = snap?.unifiedRecord || null;
+      if (uRec?.status === "disabled") {
+        card += '<div class="prov-err-box">' +
+          '<span>' + esc(uRec.statusMessage || "非官方通道已关闭，开启后可自动查询。") + '</span>' +
+          '<button type="button" class="btn xs primary" data-prov-open-unofficial-settings="1">去设置开启</button>' +
+        '</div>';
+      } else if (uRec?.status === "login_expired" || uRec?.status === "channel_invalid") {
+        card += '<div class="prov-err-box">' +
+          '<span>' + esc(uRec.statusMessage || snap?.error || "暂时无法获取额度") + '</span>' +
+          '<button type="button" class="btn xs ghost" data-prov-refresh="' + esc(pid) + '">重试</button>' +
+        '</div>';
+      } else if (snap?.error) {
         card += '<div class="prov-err-box">' +
           '<span><b>暂时无法获取额度</b>：' + esc(snap.error) + '</span>' +
           '<button type="button" class="btn xs ghost" data-prov-refresh="' + esc(pid) + '">重试</button>' +
@@ -1541,7 +1580,7 @@ export const CLIENT_SCRIPT_PART = `
                 : "";
               return '<div class="prov-win-item">' +
                 '<div class="prov-win-row">' +
-                  '<span class="prov-win-lbl">' + esc(w.label || "周期") + '</span>' +
+                  '<span class="prov-win-lbl">' + esc(w.label || "周期") + (w.estimated ? ' <span class="tag-quiet">估算</span>' : '') + '</span>' +
                   '<strong class="prov-win-val" style="color:' + col + ';">' + esc(valLabel) + '</strong>' +
                 '</div>' +
                 '<div class="prov-bar-track">' +
@@ -1575,10 +1614,18 @@ export const CLIENT_SCRIPT_PART = `
 
         if (creditsObj && Number.isFinite(Number(creditsObj.remaining))) {
           const bd = fmtCreditsBreakdown(creditsObj);
+          const uPkgs = Array.isArray(snap?.unifiedRecord?.packages) ? snap.unifiedRecord.packages : [];
+          const pkgLines = uPkgs
+            .filter((pk) => pk && pk.expiresAt && Number(pk.remaining) > 0)
+            .map((pk) => "其中 " + pk.name + " " + Number(pk.remaining).toLocaleString() + "，" + String(pk.expiresAt).slice(0, 10) + " 到期")
+            .join(" · ");
           card += '<div class="prov-balance-row" style="padding-top:2px;">' +
             '<span class="prov-balance-lbl">积分余额</span>' +
             '<strong class="prov-balance-num" style="font-size:18px;">' + esc(fmtCredits(creditsObj)) + '</strong>' +
-          '</div>' + (bd ? ('<div class="prov-mini-stats">' + esc(bd) + '</div>') : '');
+          '</div>' +
+          (bd ? ('<div class="prov-mini-stats">' + esc(bd) + '</div>') : '') +
+          (pkgLines ? ('<div class="prov-mini-stats">' + esc(pkgLines) + '</div>') : '') +
+          '<div class="card-meta" style="margin-top:2px;">不同模型消耗倍率不同，积分不可跨厂商比较</div>';
         }
         if (snap && snap.balance && snap.balance.amount !== null && snap.balance.amount !== undefined) {
           card += '<div class="prov-balance-row" style="padding-top:4px;">' +
@@ -1629,8 +1676,12 @@ export const CLIENT_SCRIPT_PART = `
     // Quiet single-line footer
     const footSrc = esc(provSourceLabel(snap, p) || vaultLabel);
     const footAcct = acct.label && acct.label !== "主账号" ? (' · ' + provMaskHtml(acct.label)) : "";
+    const isUnofficialSrc = snap?.unifiedRecord?.source === "unofficial";
+    const unofficialLink = isUnofficialSrc
+      ? ' · <button type="button" class="btn xs ghost" style="padding:0 4px;font-size:11px;" data-prov-open-unofficial-settings="1">管理非官方通道</button>'
+      : "";
     card += '<div class="prov-card-foot">' +
-      '<span class="prov-foot-src">' + footSrc + footAcct + '</span>' +
+      '<span class="prov-foot-src">' + footSrc + footAcct + unofficialLink + '</span>' +
       '<span class="prov-foot-time">' + (snap?.updatedAt ? ('更新 ' + esc(provFormatLocalHm(snap.updatedAt))) : '') + '</span>' +
     '</div>';
 
@@ -3484,6 +3535,12 @@ export const CLIENT_SCRIPT_PART = `
     });
 
     // Card actions
+    root.querySelectorAll("[data-prov-open-unofficial-settings]").forEach(b => b.onclick = (e) => {
+      e.stopPropagation();
+      if (typeof window.__gcOpenUnofficialChannelSettings === "function") {
+        window.__gcOpenUnofficialChannelSettings();
+      }
+    });
     root.querySelectorAll("[data-prov-refresh-all]").forEach(b => b.onclick = () => {
       provOpenMenuPid = "";
       provRender();

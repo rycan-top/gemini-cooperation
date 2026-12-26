@@ -22,6 +22,7 @@ export const DEFAULT_QUOTA_ALERT_THRESHOLDS_PCT = [20];
 export const DEFAULT_QUOTA_ALERT_BALANCE = 10;
 export const DEFAULT_QUOTA_ALERT_COOLDOWN_MS = 30 * 60 * 1000;
 export const DEFAULT_QUOTA_ALERT_HYSTERESIS_PCT = 5;
+export const DEFAULT_PACKAGE_EXPIRY_WARN_DAYS = 7;
 
 function clampPct(value, fallback) {
   const n = Number(value);
@@ -211,13 +212,112 @@ function formatBalanceAmt(amount, currency) {
 }
 
 /**
+ * Extract alert readings directly from a canonical Chapter 2.1 unified record.
+ * Iron rule: unavailable / disabled / not_installed / not_logged_in records NEVER alert.
+ */
+export function extractUnifiedQuotaReadings(record, {
+  providerName = "",
+  nowMs = Date.now(),
+  packageExpiryWarnDays = DEFAULT_PACKAGE_EXPIRY_WARN_DAYS,
+} = {}) {
+  const readings = [];
+  if (!record || typeof record !== "object" || !record.providerId) return readings;
+  if (
+    record.status === "unavailable" ||
+    record.status === "disabled" ||
+    record.status === "not_installed" ||
+    record.status === "not_logged_in"
+  ) {
+    return readings;
+  }
+  const aid = String(record.accountId || `${record.providerId}-main`).trim();
+  const poolId = `prov:${record.providerId}:${aid}`;
+  const acctLabel = String(record.accountLabel || "").trim();
+  const baseName = String(providerName || record.providerId);
+  const baseTitle = acctLabel && acctLabel !== "主账号" ? `${baseName} (${acctLabel})` : baseName;
+
+  const windows = Array.isArray(record.windows) ? record.windows : [];
+  for (let i = 0; i < windows.length; i += 1) {
+    const w = windows[i];
+    if (!w || typeof w !== "object") continue;
+    if (w.kind === "balance") {
+      const amt = Number(w.remaining);
+      if (Number.isFinite(amt)) {
+        readings.push({
+          id: `${poolId}:balance`,
+          pool: poolId,
+          window: "pool",
+          unit: "balance",
+          title: baseTitle,
+          window_label: String(w.label || "账户余额"),
+          amount: amt,
+          currency: String(w.unit || "usd").toUpperCase(),
+          reset: "",
+        });
+      }
+      continue;
+    }
+    if (w.usedPercent !== null && w.usedPercent !== undefined && Number.isFinite(Number(w.usedPercent))) {
+      const rem = Math.max(0, Math.min(100, Math.round((100 - Number(w.usedPercent)) * 10) / 10));
+      const winKind = w.kind === "window_5h" ? "5h" : (w.kind === "window_week" ? "weekly" : "pool");
+      const idSuffix = winKind === "pool" ? `win${i}` : winKind;
+      readings.push({
+        id: `${poolId}:${idSuffix}`,
+        pool: poolId,
+        window: winKind,
+        unit: "pct",
+        title: baseTitle,
+        window_label: String(w.label || "").trim(),
+        pct: rem,
+        reset: String(w.resetAt || "").trim(),
+      });
+    }
+  }
+
+  // Sub-package expiry reminders (e.g. WorkBuddy / Qoder bonus or add-on credit packs)
+  const pkgs = Array.isArray(record.packages) ? record.packages : [];
+  const warnWindowMs = Math.max(1, Number(packageExpiryWarnDays) || DEFAULT_PACKAGE_EXPIRY_WARN_DAYS) * 86400_000;
+  for (let i = 0; i < pkgs.length; i += 1) {
+    const pkg = pkgs[i];
+    if (!pkg || !pkg.expiresAt || !(Number(pkg.remaining) > 0)) continue;
+    const expMs = Date.parse(pkg.expiresAt);
+    if (!Number.isFinite(expMs)) continue;
+    const msLeft = expMs - nowMs;
+    if (msLeft > 0 && msLeft <= warnWindowMs) {
+      const daysLeft = Math.max(1, Math.ceil(msLeft / 86400_000));
+      readings.push({
+        id: `${poolId}:pkg_exp_${i}`,
+        pool: poolId,
+        window: "pool",
+        unit: "package_expiry",
+        title: baseTitle,
+        window_label: String(pkg.name || "积分包"),
+        days_left: daysLeft,
+        remaining: Number(pkg.remaining),
+        expires_at: String(pkg.expiresAt),
+        pct: daysLeft, // compared against packageExpiryWarnDays threshold
+        reset: String(pkg.expiresAt),
+      });
+    }
+  }
+
+  return readings;
+}
+
+/**
  * Extract alert readings from an external provider + account quota snapshot.
+ * Prefers snapshot.unifiedRecord (B2 single source of truth) when present.
  * Returns [] if the snapshot has an error or lacks reliable window/balance data
  * so unreliable providers never trigger false alerts.
  */
 export function extractProviderQuotaReadings(provider, account, snapshot) {
   const readings = [];
   if (!provider?.id || !account?.id || !snapshot || snapshot.error) return readings;
+  if (snapshot.unifiedRecord && typeof snapshot.unifiedRecord === "object") {
+    return extractUnifiedQuotaReadings(snapshot.unifiedRecord, {
+      providerName: provider.name || provider.id,
+    });
+  }
   const poolId = `prov:${provider.id}:${account.id}`;
   const acctLabel = String(account.label || "").trim();
   const baseTitle = acctLabel && acctLabel !== "主账号"
@@ -324,10 +424,13 @@ export function evaluateQuotaAlerts({ readings = [], config = {}, state = null, 
 
   for (const reading of Array.isArray(readings) ? readings : []) {
     const isBalance = reading?.unit === "balance";
-    const val = isBalance ? Number(reading?.amount) : Number(reading?.pct);
+    const isPkgExpiry = reading?.unit === "package_expiry";
+    const val = isBalance
+      ? Number(reading?.amount)
+      : (isPkgExpiry ? Number(reading?.days_left) : Number(reading?.pct));
     if (!reading?.id || !Number.isFinite(val)) continue;
     if (selected.size > 0 && !selected.has(reading.pool)) continue;
-    if (!isBalance && !matchWindow(reading.pool, reading.window)) continue;
+    if (!isBalance && !isPkgExpiry && !matchWindow(reading.pool, reading.window)) continue;
 
     let entry = next.entries[reading.id];
     if (!entry) {
@@ -340,13 +443,15 @@ export function evaluateQuotaAlerts({ readings = [], config = {}, state = null, 
       changed = true;
     }
 
-    const readingThresholds = isBalance
-      ? [Object.prototype.hasOwnProperty.call(cfg.balance_thresholds, reading.pool)
-        ? cfg.balance_thresholds[reading.pool]
-        : DEFAULT_QUOTA_ALERT_BALANCE]
-      : (Object.prototype.hasOwnProperty.call(cfg.pool_thresholds_pct, reading.pool)
-        ? [cfg.pool_thresholds_pct[reading.pool]]
-        : cfg.thresholds_pct);
+    const readingThresholds = isPkgExpiry
+      ? [DEFAULT_PACKAGE_EXPIRY_WARN_DAYS]
+      : (isBalance
+        ? [Object.prototype.hasOwnProperty.call(cfg.balance_thresholds, reading.pool)
+          ? cfg.balance_thresholds[reading.pool]
+          : DEFAULT_QUOTA_ALERT_BALANCE]
+        : (Object.prototype.hasOwnProperty.call(cfg.pool_thresholds_pct, reading.pool)
+          ? [cfg.pool_thresholds_pct[reading.pool]]
+          : cfg.thresholds_pct));
 
     // Re-arm tiers the quota/balance has recovered past (threshold + hysteresis).
     for (const tierKey of Object.keys(entry.fired)) {
@@ -361,28 +466,40 @@ export function evaluateQuotaAlerts({ readings = [], config = {}, state = null, 
     const crossed = readingThresholds.filter((tier) => val <= tier);
     if (crossed.length) {
       const activeTier = crossed[crossed.length - 1];
-      active.push(isBalance
+      active.push(isPkgExpiry
         ? {
             id: reading.id,
             pool: reading.pool,
-            window: "balance",
-            unit: "balance",
-            title: `${reading.title} 余额偏低`,
-            body: `当前余额 ${formatBalanceAmt(val, reading.currency)}（已跌破 ${formatBalanceAmt(activeTier, reading.currency)} 阈值）。`,
-            amount: val,
-            currency: reading.currency || "",
-            threshold_balance: activeTier,
+            window: "package_expiry",
+            unit: "package_expiry",
+            title: `${reading.title} ${reading.window_label}即将到期`,
+            body: `剩余 ${Number(reading.remaining).toLocaleString()} 积分，将在 ${val} 天内到期。`,
+            days_left: val,
+            remaining: reading.remaining,
+            expires_at: reading.expires_at || "",
           }
-        : {
-            id: reading.id,
-            pool: reading.pool,
-            window: reading.window,
-            unit: "pct",
-            title: `${reading.title}${reading.window_label ? ` ${reading.window_label}` : ""}偏低`,
-            body: `仅剩 ${val.toFixed(1)}%（已跌破 ${activeTier}% 阈值${reading.reset ? `，${reading.reset}` : ""}）。`,
-            pct: val,
-            threshold_pct: activeTier,
-          });
+        : (isBalance
+          ? {
+              id: reading.id,
+              pool: reading.pool,
+              window: "balance",
+              unit: "balance",
+              title: `${reading.title} 余额偏低`,
+              body: `当前余额 ${formatBalanceAmt(val, reading.currency)}（已跌破 ${formatBalanceAmt(activeTier, reading.currency)} 阈值）。`,
+              amount: val,
+              currency: reading.currency || "",
+              threshold_balance: activeTier,
+            }
+          : {
+              id: reading.id,
+              pool: reading.pool,
+              window: reading.window,
+              unit: "pct",
+              title: `${reading.title}${reading.window_label ? ` ${reading.window_label}` : ""}偏低`,
+              body: `仅剩 ${val.toFixed(1)}%（已跌破 ${activeTier}% 阈值${reading.reset ? `，${reading.reset}` : ""}）。`,
+              pct: val,
+              threshold_pct: activeTier,
+            }));
     }
 
     const unfired = crossed.filter((tier) => entry.fired[String(tier)] === undefined);
@@ -404,28 +521,39 @@ export function evaluateQuotaAlerts({ readings = [], config = {}, state = null, 
     entry.last_notified_at = nowMs;
     entry.last_notified_threshold = tier;
     changed = true;
-    notifications.push(isBalance
+    notifications.push(isPkgExpiry
       ? {
           id: reading.id,
           pool: reading.pool,
-          window: "balance",
-          unit: "balance",
-          threshold_balance: tier,
-          amount: val,
-          currency: reading.currency || "",
-          title: `余额偏低：${reading.title}`,
-          body: `当前余额 ${formatBalanceAmt(val, reading.currency)}（已跌破 ${formatBalanceAmt(tier, reading.currency)} 阈值），建议充值或切换账号。`,
+          window: "package_expiry",
+          unit: "package_expiry",
+          days_left: val,
+          remaining: reading.remaining,
+          title: `积分分包临到期：${reading.title} ${reading.window_label}`,
+          body: `剩余 ${Number(reading.remaining).toLocaleString()} 积分，将在 ${val} 天内到期，请及时使用。`,
         }
-      : {
-          id: reading.id,
-          pool: reading.pool,
-          window: reading.window,
-          unit: "pct",
-          threshold_pct: tier,
-          pct: val,
-          title: `额度偏低：${reading.title}${reading.window_label ? ` ${reading.window_label}` : ""}`,
-          body: `仅剩 ${val.toFixed(1)}%（已跌破 ${tier}% 阈值${reading.reset ? `，${reading.reset}` : ""}），建议切换模型池或账号。`,
-        });
+      : (isBalance
+        ? {
+            id: reading.id,
+            pool: reading.pool,
+            window: "balance",
+            unit: "balance",
+            threshold_balance: tier,
+            amount: val,
+            currency: reading.currency || "",
+            title: `余额偏低：${reading.title}`,
+            body: `当前余额 ${formatBalanceAmt(val, reading.currency)}（已跌破 ${formatBalanceAmt(tier, reading.currency)} 阈值），建议充值或切换账号。`,
+          }
+        : {
+            id: reading.id,
+            pool: reading.pool,
+            window: reading.window,
+            unit: "pct",
+            threshold_pct: tier,
+            pct: val,
+            title: `额度偏低：${reading.title}${reading.window_label ? ` ${reading.window_label}` : ""}`,
+            body: `仅剩 ${val.toFixed(1)}%（已跌破 ${tier}% 阈值${reading.reset ? `，${reading.reset}` : ""}），建议切换模型池或账号。`,
+          }));
   }
 
   return { notifications, active, state: next, changed, config: cfg };

@@ -11,6 +11,14 @@ import { getAuditLogPath } from "../audit.js";
 import { normalizeMcpCaller } from "../caller_context.js";
 import { homeDir } from "../platform.js";
 import { findCliBinary, pathExists } from "../local_tools_scanner.js";
+import {
+  PROVIDER_CHANNEL_META,
+  applyErrorTransition,
+  defaultQuotaEngine,
+  isUnifiedQuotaEngineEnabled,
+  legacySnapshotToUnifiedRecord,
+  redactSensitiveText,
+} from "./quota_model.js";
 
 const execFileAsync = promisify(execFile);
 const KEYCHAIN_SERVICE = "com.gemini.cooperation.providers";
@@ -1358,11 +1366,13 @@ export function parseZhipuPlanQuota(data) {
   for (const l of data.data.limits) {
     if (!l || typeof l !== "object") continue;
     let pct = Number(l.percentage);
+    let estimated = false;
     if (!Number.isFinite(pct)) {
       const cur = Number(l.currentValue ?? l.used ?? NaN);
       const tot = Number(l.usage ?? l.total ?? NaN);
       if (Number.isFinite(cur) && Number.isFinite(tot) && tot > 0) {
         pct = (cur / tot) * 100;
+        estimated = true;
       } else {
         continue;
       }
@@ -1381,7 +1391,7 @@ export function parseZhipuPlanQuota(data) {
       label = "7 天";
       spanMs = 7 * 86400 * 1000;
     }
-    windows.push(enrichWindowPace({ label, spanMs, usedPercent: clampPct(pct), resetAt }));
+    windows.push(enrichWindowPace({ label, spanMs, usedPercent: clampPct(pct), resetAt, ...(estimated ? { estimated: true } : {}) }));
   }
   if (!windows.length) return null;
   return { plan: String(data.data.level || "Coding Plan"), windows };
@@ -1502,7 +1512,7 @@ async function fetchCodexWhamQuota(fetchImpl = fetch) {
       if (!Number.isFinite(pct)) return;
       const resetAt = normalizeResetEpochToIso(obj.reset_at ?? obj.resets_at ?? obj.resetAt);
       const spanMs = Number(obj.limit_window_seconds) > 0 ? Number(obj.limit_window_seconds) * 1000 : fallbackSpan;
-      windows.push(enrichWindowPace({ label, spanMs, usedPercent: clampPct(pct), resetAt }));
+      windows.push(enrichWindowPace({ label, spanMs, usedPercent: clampPct(pct), resetAt, ...(estimated ? { estimated: true } : {}) }));
     };
     pushW(rl?.primary_window || rl?.primary, "5 小时", 5 * 3600 * 1000);
     pushW(rl?.secondary_window || rl?.secondary, "7 天", 7 * 86400 * 1000);
@@ -1564,7 +1574,7 @@ async function fetchClaudeOAuthQuota(fetchImpl = fetch) {
       if (!Number.isFinite(rawPct)) continue;
       const pct = rawPct <= 1 && rawPct > 0 ? Math.round(rawPct * 1000) / 10 : rawPct;
       const resetAt = normalizeResetEpochToIso(w.resets_at ?? w.reset_at);
-      windows.push(enrichWindowPace({ label, spanMs, usedPercent: clampPct(pct), resetAt }));
+      windows.push(enrichWindowPace({ label, spanMs, usedPercent: clampPct(pct), resetAt, ...(estimated ? { estimated: true } : {}) }));
     }
     return windows.length ? { windows, note: "Claude 官方 OAuth 实时接口" } : null;
   } catch {
@@ -1714,6 +1724,57 @@ export async function fetchWorkBuddyCredits(token, { region = "cn", baseUrl = ""
 }
 
 export async function fetchQuota(provider, account, fetchImpl = fetch, hooks = undefined) {
+  const useUnified = isUnifiedQuotaEngineEnabled();
+  const pid = String(provider?.id || "").trim().toLowerCase();
+  const prevUnified = useUnified ? defaultQuotaEngine.getCachedRecord(pid, account?.id) : null;
+  const meta = PROVIDER_CHANNEL_META[pid] || {};
+
+  // Respect per-provider unofficial channel switch before making any request
+  if (useUnified && meta.toggleable && !defaultQuotaEngine.isChannelEnabled(pid)) {
+    const disabledRecord = applyErrorTransition(null, "channel_disabled", {
+      providerId: pid,
+      accountId: account?.id || `${pid}-main`,
+      accountLabel: account?.label || "主账号",
+      source: "unofficial",
+      toolName: meta.toolName || provider?.name || pid,
+    });
+    defaultQuotaEngine.putRecord(disabledRecord);
+    return {
+      providerId: provider.id,
+      accountId: account.id,
+      plan: account.plan || "",
+      windows: [],
+      balance: null,
+      updatedAt: null,
+      source: "unofficial",
+      status: "disabled",
+      errorCode: "channel_disabled",
+      note: disabledRecord.statusMessage,
+      unifiedRecord: disabledRecord,
+    };
+  }
+
+  const rawResult = await fetchQuotaCore(provider, account, fetchImpl, hooks);
+  if (!useUnified) return rawResult;
+
+  // Redact any accidental credential tokens in error/note strings before persisting or returning
+  const safeResult = {
+    ...rawResult,
+    ...(rawResult.error ? { error: redactSensitiveText(rawResult.error) } : {}),
+    ...(rawResult.note ? { note: redactSensitiveText(rawResult.note) } : {}),
+  };
+  const unifiedRecord = legacySnapshotToUnifiedRecord(provider, account, safeResult, {
+    prevRecord: prevUnified,
+    channelEnabled: defaultQuotaEngine.isChannelEnabled(pid),
+  });
+  defaultQuotaEngine.putRecord(unifiedRecord);
+  return {
+    ...safeResult,
+    unifiedRecord,
+  };
+}
+
+async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = undefined) {
   const finalize = (snap) => {
     const enriched = {
       ...snap,

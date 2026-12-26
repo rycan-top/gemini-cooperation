@@ -1020,6 +1020,20 @@ flowchart LR
               </label>
             </div>
           </div>
+          <div class="settings-row" id="settingsUnifiedBalancesSection" style="flex-direction:column;align-items:stretch;gap:6px;">
+            <div class="settings-row-info">
+              <div class="settings-row-label">按量余额（与额度页同源，只读）</div>
+              <div class="settings-row-desc">直接读取额度页同一条余额记录，不另算、不手填；查不到则明说。</div>
+            </div>
+            <div id="settingsUnifiedBalancesList" class="card-meta">正在读取余额…</div>
+          </div>
+          <div class="settings-row" id="settingsUnofficialChannelsSection" style="flex-direction:column;align-items:stretch;gap:8px;">
+            <div class="settings-row-info">
+              <div class="settings-row-label">非官方通道开关</div>
+              <div class="settings-row-desc">使用厂商未公开接口，可能随时失效；你的登录只在本机使用，不上传。</div>
+            </div>
+            <div id="settingsUnofficialChannelsList" class="card-meta">正在加载通道开关…</div>
+          </div>
           <div class="settings-row">
             <div class="settings-row-info">
               <div class="settings-row-label">启用 Mac MCP Server</div>

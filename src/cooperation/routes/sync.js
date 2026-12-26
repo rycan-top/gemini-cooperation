@@ -8,6 +8,15 @@ import { processQuotaAlerts } from "../quota_alerts.js";
 import { notify } from "../../platform.js";
 import { attachQuotaHealth } from "../quota_health.js";
 import {
+  COPY_CREDITS_MULTIPLIER_NOTE,
+  COPY_UNAVAILABLE,
+  COPY_UNOFFICIAL_NOTICE,
+  QUOTA_SOURCE_LABELS,
+  defaultQuotaEngine,
+  geminiQuotaToUnifiedRecords,
+  isUnifiedQuotaEngineEnabled,
+} from "../quota_model.js";
+import {
   deleteQuotaAccount,
   getCooperationQuota,
   refreshAiStudioStatusLive,
@@ -119,11 +128,52 @@ export async function handleSyncRoutes(req, res, pathname, url, ctx) {
         console.warn("[quota-alerts] evaluation failed:", err?.message || err);
       }
     }
+    if (isUnifiedQuotaEngineEnabled()) {
+      try {
+        for (const rec of geminiQuotaToUnifiedRecords(result)) {
+          defaultQuotaEngine.putRecord(rec);
+        }
+      } catch {}
+    }
     sendJson(res, 200, attachQuotaHealth({
       ...result,
       quota_notifications: quotaNotifications,
       quota_notification_deliveries: quotaDeliveries,
     }));
+    return true;
+  }
+
+  if (pathname === "/api/cooperation/quota/unified" && req.method === "GET") {
+    sendJson(res, 200, {
+      ok: true,
+      enabled: isUnifiedQuotaEngineEnabled(),
+      records: defaultQuotaEngine.getAllCachedRecords(),
+      channelSwitches: defaultQuotaEngine.getChannelSwitchesView(),
+      sourceLabels: QUOTA_SOURCE_LABELS,
+      copy: {
+        unofficialNotice: COPY_UNOFFICIAL_NOTICE,
+        unavailable: COPY_UNAVAILABLE,
+        creditsMultiplierNote: COPY_CREDITS_MULTIPLIER_NOTE,
+      },
+    });
+    return true;
+  }
+
+  if (pathname === "/api/cooperation/quota/channel-switches" && req.method === "POST") {
+    if (!ctx?.verifyMutationAuth?.(req, res)) return true;
+    const body = await readJsonBody(req).catch(() => ({}));
+    const pid = String(body?.providerId || "").trim().toLowerCase();
+    if (!pid || typeof body?.enabled !== "boolean") {
+      sendJson(res, 400, { ok: false, error: "需要提供 providerId 与 enabled 布尔值" });
+      return true;
+    }
+    const channelSwitches = defaultQuotaEngine.setChannelEnabled(pid, body.enabled);
+    ctx?.broadcastSse?.("quota_updated", { source: "channel_switch", providerId: pid, enabled: body.enabled });
+    sendJson(res, 200, {
+      ok: true,
+      channelSwitches,
+      records: defaultQuotaEngine.getAllCachedRecords(),
+    });
     return true;
   }
 

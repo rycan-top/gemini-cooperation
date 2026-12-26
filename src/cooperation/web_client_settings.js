@@ -170,6 +170,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       markHotNotesSeen(availableUpdateState.build);
       updateAvailableIndicators(null);
     }
+    if (target === "features") {
+      loadUnifiedQuotaSettingsUi().catch(() => {});
+    }
     if (isLegacyAlerts) {
       const sec = document.getElementById("settingsQuotaAlertsSection");
       if (sec) sec.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -363,6 +366,93 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       toast("恢复失败：" + (err?.message || err));
     }
   });
+
+  // B2 Unified Settings Surfaces: Read-only Pay-as-you-go Balances + Unofficial Channel Switches
+  async function loadUnifiedQuotaSettingsUi() {
+    const balEl = document.getElementById("settingsUnifiedBalancesList");
+    const chEl = document.getElementById("settingsUnofficialChannelsList");
+    if (!balEl && !chEl) return;
+    try {
+      const data = await api("/api/cooperation/quota/unified");
+      const records = Array.isArray(data?.records) ? data.records : [];
+      if (balEl) {
+        const balanceRows = [];
+        for (const rec of records) {
+          const balWin = (rec.windows || []).find((w) => w.kind === "balance");
+          const credWin = (rec.windows || []).find((w) => w.kind === "credits_pool");
+          if (balWin && balWin.remaining !== null && balWin.remaining !== undefined) {
+            const sym = balWin.unit === "cny" ? "¥" : (balWin.unit === "usd" ? "$" : "");
+            const suffix = sym ? "" : (" " + String(balWin.unit || "").toUpperCase());
+            balanceRows.push(
+              '<div style="display:flex;align-items:center;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--border);">' +
+                '<span><b>' + esc(rec.providerId) + '</b> <span class="card-meta">' + esc(rec.accountLabel || "") + ' · ' + esc(rec.sourceLabel || "") + '</span></span>' +
+                '<strong>' + esc(sym + balWin.remaining + suffix) + '</strong>' +
+              '</div>'
+            );
+          } else if (credWin && credWin.remaining !== null && credWin.remaining !== undefined) {
+            const txt = credWin.total ? (credWin.remaining + " / " + credWin.total + " 积分") : (credWin.remaining + " 积分");
+            balanceRows.push(
+              '<div style="display:flex;align-items:center;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--border);">' +
+                '<span><b>' + esc(rec.providerId) + '</b> <span class="card-meta">' + esc(rec.accountLabel || "") + ' · ' + esc(rec.sourceLabel || "") + '</span></span>' +
+                '<strong>' + esc(txt) + '</strong>' +
+              '</div>'
+            );
+          } else if (rec.status === "unavailable") {
+            balanceRows.push(
+              '<div style="display:flex;align-items:center;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--border);">' +
+                '<span><b>' + esc(rec.providerId) + '</b> <span class="card-meta">查不到</span></span>' +
+                '<span class="card-meta">这家查不到额度，cooperation 不显示猜测数字。</span>' +
+              '</div>'
+            );
+          }
+        }
+        balEl.innerHTML = balanceRows.length
+          ? balanceRows.join("")
+          : '<div class="card-meta">暂无按量余额记录（请在额度页添加并刷新对应账号）</div>';
+      }
+      if (chEl) {
+        const items = Array.isArray(data?.channelSwitches?.items) ? data.channelSwitches.items : [];
+        chEl.innerHTML = items.map((item) =>
+          '<div style="display:flex;align-items:center;justify-content:space-between;padding:5px 0;border-bottom:1px solid var(--border);">' +
+            '<span><b>' + esc(item.name) + '</b> <span class="tag-quiet">' + esc(item.sourceLabel || "非官方通道") + '</span></span>' +
+            '<label class="hig-switch" aria-label="' + esc(item.name) + '">' +
+              '<input type="checkbox" data-unofficial-channel="' + esc(item.providerId) + '"' + (item.enabled ? " checked" : "") + ' />' +
+              '<span class="hig-switch-track"><span class="hig-switch-thumb"></span></span>' +
+            '</label>' +
+          '</div>'
+        ).join("");
+        chEl.querySelectorAll("[data-unofficial-channel]").forEach((inp) => {
+          inp.addEventListener("change", async () => {
+            const pid = inp.dataset.unofficialChannel;
+            const nextOn = Boolean(inp.checked);
+            try {
+              await api("/api/cooperation/quota/channel-switches", {
+                method: "POST",
+                body: JSON.stringify({ providerId: pid, enabled: nextOn }),
+              });
+              toast(nextOn ? ("✓ 已开启 " + pid + " 非官方通道") : ("已关闭 " + pid + " 非官方通道"));
+              if (typeof window.__gcRefreshProvidersPanel === "function") window.__gcRefreshProvidersPanel();
+              loadUnifiedQuotaSettingsUi().catch(() => {});
+            } catch (err) {
+              inp.checked = !nextOn;
+              toast("切换非官方通道失败：" + (err?.message || err));
+            }
+          });
+        });
+      }
+    } catch {
+      if (balEl) balEl.textContent = "暂时无法读取统一余额记录";
+    }
+  }
+  window.__gcRefreshUnifiedQuotaSettings = loadUnifiedQuotaSettingsUi;
+  window.__gcOpenUnofficialChannelSettings = () => {
+    const dlg = document.getElementById("syncDialog");
+    if (dlg && !dlg.open) dlg.showModal();
+    selectSettingsTab("features");
+    loadUnifiedQuotaSettingsUi().then(() => {
+      document.getElementById("settingsUnofficialChannelsSection")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }).catch(() => {});
+  };
 
   document.getElementById("chkNewsEnabled")?.addEventListener("change", async (e) => {
     const on = Boolean(e.target.checked);
