@@ -31,7 +31,7 @@ async function testStdio() {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     console.log("Registered tools:", names.join(", "));
-    assert.equal(names.length, 74, `Expected 74 tools, got ${names.length}`);
+    assert.equal(names.length, 76, `Expected 76 tools, got ${names.length}`);
     for (const newCodingTool of [
       "find_tools",
       "invoke_tool",
