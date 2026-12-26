@@ -3,6 +3,16 @@
 > 面向普通用户的功能与体验更新说明（App 内更新弹窗、热更新清单与 GitHub Release 均自动从此文件读取）。
 > 每次升级 `package.json` 版本号发版前，**必须**在文件顶部新增对应版本条目（`## [vX.Y.Z] - YYYY-MM-DD`），并按「新增功能 / 体验优化 / 问题修复」分组填写自然语言说明，禁止直接粘贴 `feat(...)` / `fix(...)` 等技术 commit 信息。详见 `docs/RELEASE_GUIDE.md`。
 
+## [v1.5.26] - 2026-12-27
+
+### 新增功能
+- Claude Code 本机发现与读取补全 macOS 钥匙串和多配置目录（`~/.claude*`、`~/.config/claude`、`CLAUDE_CONFIG_DIR`），仅用钥匙串登录的机器也能自动发现并展示 5 小时 / 7 天窗口；钥匙串拒绝授权时平稳降级，登录过期提示回 Claude Code 重登
+- OpenRouter 支持 `/v1/credits` 与 `/v1/key` 双向兜底查询，OpenCode Go 额度接口迁至 `inference/usage` 路径并保留旧路径回退
+- WorkBuddy 补全本机登录态只读发现与积分分包（基础套餐 / 加购包 / 赠送奖励及到期时间），新版加密文件不解密直接走粘贴 Access Token 兜底
+
+### 体验优化
+- 修正 Kimi Code 额度解析，仅展示官方实际返回的 5 小时窗口，并明确说明月池官方未提供查询，避免显示不准确的月度数字
+
 ## [v1.5.25] - 2026-12-27
 
 ### 新增功能

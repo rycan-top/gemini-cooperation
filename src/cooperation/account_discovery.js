@@ -242,73 +242,104 @@ export function discoverLocalAccounts({
     }
   }
 
-  // 2) Claude Code (~/.claude/.credentials.json + ~/.claude.json + Keychain + ~/.claude/settings.json proxy)
+  // 2) Claude Code (multi-config dirs ~/.claude*, ~/.config/claude, CLAUDE_CONFIG_DIR + Keychain + settings.json proxy)
   {
-    const claudeDir = env?.CLAUDE_CONFIG_DIR || path.join(h, ".claude");
-    const credPath = path.join(claudeDir, ".credentials.json");
-    const settingsPath = path.join(claudeDir, "settings.json");
-    const claudeJson = safeReadJson(path.join(h, ".claude.json"));
-    const credJson = safeReadJson(credPath);
-    const settingsJson = safeReadJson(settingsPath);
-    const kcMeta = !credJson ? readClaudeKeychainMeta(useKeychain) : null;
-
-    const oauth = credJson?.claudeAiOauth || credJson?.oauth || null;
-    const hasOAuth = Boolean(oauth?.accessToken || oauth?.refreshToken || kcMeta?.hasToken);
-    const baseUrl = String(settingsJson?.env?.ANTHROPIC_BASE_URL || "").trim();
-    const isProxy = Boolean(baseUrl && !/anthropic\.com/i.test(baseUrl));
-    const email = String(
-      claudeJson?.oauthAccount?.emailAddress ||
-      oauth?.email ||
-      kcMeta?.email ||
-      "",
-    ).trim();
-
-    if (hasOAuth) {
-      const subType = oauth?.subscriptionType || kcMeta?.subscriptionType || "";
-      const rateTier = oauth?.rateLimitTier || kcMeta?.rateLimitTier || "";
-      const plan = formatClaudePlan(subType, rateTier) || "Claude OAuth";
-      const expiresAt = Number(oauth?.expiresAt || kcMeta?.expiresAt || 0);
-      const hasRefresh = Boolean(oauth?.refreshToken || kcMeta?.hasRefresh);
-      const isExpired = expiresAt > 0 && expiresAt < nowMs && !hasRefresh;
-      const slotRef = credJson ? "~/.claude/.credentials.json" : "keychain:Claude Code-credentials";
-      const identityLabel = email || "Claude Code 本机登录";
-      let proxyHost = "";
-      if (isProxy) {
-        try { proxyHost = new URL(baseUrl).host; } catch { proxyHost = baseUrl; }
+    const claudeDirs = [];
+    const addClaudeDir = (d) => {
+      const clean = String(d || "").trim();
+      if (clean && !claudeDirs.includes(clean)) claudeDirs.push(clean);
+    };
+    if (env?.CLAUDE_CONFIG_DIR) addClaudeDir(env.CLAUDE_CONFIG_DIR);
+    addClaudeDir(path.join(h, ".claude"));
+    addClaudeDir(path.join(h, ".config", "claude"));
+    try {
+      for (const ent of fs.readdirSync(h, { withFileTypes: true })) {
+        if (ent.isDirectory() && /^\.claude[-_.].+/.test(ent.name)) {
+          addClaudeDir(path.join(h, ent.name));
+        }
       }
-      rawCandidates.push({
-        candidateId: computeAccountFingerprint("anthropic", slotRef, identityLabel),
-        providerId: "anthropic",
-        providerName: "Claude",
-        sourceTool: "Claude Code",
-        identityLabel,
-        plan: isProxy ? `代理 (${proxyHost})` : plan,
-        authKind: "cli_slot",
-        slotRef,
-        status: isExpired ? "expired" : (isProxy ? "proxy" : "ok"),
-        statusNote: isExpired
-          ? "登录已过期，请在终端运行 claude login 重新登录后点扫描"
-          : isProxy
-            ? `当前 ~/.claude/settings.json 指向代理 ${proxyHost}（非 Anthropic 官方订阅），可从「导入配置」接入对应 Key 查余额`
-            : "来自本机 Claude Code 登录态，确认后自动读取 5h / 7天官方窗口",
-      });
-    } else if (isProxy) {
-      let proxyHost = baseUrl;
-      try { proxyHost = new URL(baseUrl).host; } catch {}
-      const slotRef = "~/.claude/settings.json";
-      const identityLabel = `代理 · ${proxyHost}`;
-      rawCandidates.push({
-        candidateId: computeAccountFingerprint("anthropic", slotRef, identityLabel),
-        providerId: "anthropic",
-        providerName: "Claude",
-        sourceTool: "Claude Code",
-        identityLabel,
-        plan: `代理 (${proxyHost})`,
-        authKind: "session_ref",
-        slotRef,
-        status: "proxy",
-        statusNote: `检测到 ~/.claude/settings.json 指向 ${proxyHost}（非 Anthropic 官方订阅），可点击「导入配置」直接导入该 Key 查余额`,
-      });
+    } catch {}
+    const claudeJson = safeReadJson(path.join(h, ".claude.json"));
+    let matchedAnyDirCred = false;
+    for (const claudeDir of claudeDirs) {
+      const credPath = path.join(claudeDir, ".credentials.json");
+      const settingsPath = path.join(claudeDir, "settings.json");
+      const credJson = safeReadJson(credPath);
+      const settingsJson = safeReadJson(settingsPath);
+      const oauth = credJson?.claudeAiOauth || credJson?.oauth || null;
+      const baseUrl = String(settingsJson?.env?.ANTHROPIC_BASE_URL || "").trim();
+      const isProxy = Boolean(baseUrl && !/anthropic\.com/i.test(baseUrl));
+      if (oauth?.accessToken || oauth?.refreshToken) {
+        matchedAnyDirCred = true;
+        const email = String(claudeJson?.oauthAccount?.emailAddress || oauth?.email || "").trim();
+        const plan = formatClaudePlan(oauth?.subscriptionType || "", oauth?.rateLimitTier || "") || "Claude OAuth";
+        const expiresAt = Number(oauth?.expiresAt || 0);
+        const isExpired = expiresAt > 0 && expiresAt < nowMs && !oauth?.refreshToken;
+        const slotRef = credPath.replace(h, "~");
+        const identityLabel = email || "Claude Code 本机登录";
+        let proxyHost = "";
+        if (isProxy) {
+          try { proxyHost = new URL(baseUrl).host; } catch { proxyHost = baseUrl; }
+        }
+        rawCandidates.push({
+          candidateId: computeAccountFingerprint("anthropic", slotRef, identityLabel),
+          providerId: "anthropic",
+          providerName: "Claude",
+          sourceTool: "Claude Code",
+          identityLabel,
+          plan: isProxy ? `代理 (${proxyHost})` : plan,
+          authKind: "cli_slot",
+          slotRef,
+          status: isExpired ? "expired" : (isProxy ? "proxy" : "ok"),
+          statusNote: isExpired
+            ? "登录已过期，去Claude Code重新登录后自动恢复。"
+            : isProxy
+              ? `当前 ${settingsPath.replace(h, "~")} 指向代理 ${proxyHost}（非 Anthropic 官方订阅），可从「导入配置」接入对应 Key 查余额`
+              : "发现你已登录 Claude Code，显示它的额度？登录只在本机使用，不上传。",
+        });
+      } else if (isProxy) {
+        let proxyHost = baseUrl;
+        try { proxyHost = new URL(baseUrl).host; } catch {}
+        const slotRef = settingsPath.replace(h, "~");
+        const identityLabel = `代理 · ${proxyHost}`;
+        rawCandidates.push({
+          candidateId: computeAccountFingerprint("anthropic", slotRef, identityLabel),
+          providerId: "anthropic",
+          providerName: "Claude",
+          sourceTool: "Claude Code",
+          identityLabel,
+          plan: `代理 (${proxyHost})`,
+          authKind: "session_ref",
+          slotRef,
+          status: "proxy",
+          statusNote: `检测到 ${slotRef} 指向 ${proxyHost}（非 Anthropic 官方订阅），可点击「导入配置」直接导入该 Key 查余额`,
+        });
+      }
+    }
+    if (!matchedAnyDirCred) {
+      const kcMeta = readClaudeKeychainMeta(useKeychain);
+      if (kcMeta?.hasToken) {
+        const email = String(claudeJson?.oauthAccount?.emailAddress || kcMeta?.email || "").trim();
+        const plan = formatClaudePlan(kcMeta?.subscriptionType || "", kcMeta?.rateLimitTier || "") || "Claude OAuth";
+        const expiresAt = Number(kcMeta?.expiresAt || 0);
+        const isExpired = expiresAt > 0 && expiresAt < nowMs && !kcMeta?.hasRefresh;
+        const slotRef = "keychain:Claude Code-credentials";
+        const identityLabel = email || "Claude Code 本机登录";
+        rawCandidates.push({
+          candidateId: computeAccountFingerprint("anthropic", slotRef, identityLabel),
+          providerId: "anthropic",
+          providerName: "Claude",
+          sourceTool: "Claude Code",
+          identityLabel,
+          plan,
+          authKind: "cli_slot",
+          slotRef,
+          status: isExpired ? "expired" : "ok",
+          statusNote: isExpired
+            ? "登录已过期，去Claude Code重新登录后自动恢复。"
+            : "发现你已登录 Claude Code，显示它的额度？登录只在本机使用，不上传。",
+        });
+      }
     }
   }
 

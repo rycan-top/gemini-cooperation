@@ -191,9 +191,9 @@ const kimiPlan = parseKimiCodeQuota({
   limits: [{ window: { duration: 5, timeUnit: "TIME_UNIT_HOUR" }, detail: { limit: 100, used: 25, resetTime: new Date(Date.now() + 2 * 3600e3).toISOString() } }],
   usage: { limit: 1000, used: 200, resetTime: new Date(Date.now() + 5 * 86400e3).toISOString() },
 });
-assert.equal(kimiPlan.windows.length, 2);
+assert.equal(kimiPlan.windows.length, 1);
 assert.equal(kimiPlan.windows[0].usedPercent, 25);
-assert.equal(kimiPlan.windows[1].usedPercent, 20);
+assert.equal(kimiPlan.monthlyUnavailable, true);
 
 const mmPlan = parseMiniMaxPlanQuota({
   base_resp: { status_code: 0 },

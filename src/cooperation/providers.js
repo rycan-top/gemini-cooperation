@@ -1438,14 +1438,21 @@ export function readOpenCodeLocalKey({ accountId = "", homeOverride = "", envOve
 }
 
 export async function fetchOpenCodeGoQuota(key, fetchImpl = fetch, baseUrl = "https://opencode.ai/zen/go/v1") {
-  const url = `${String(baseUrl || "https://opencode.ai/zen/go/v1").replace(/\/+$/, "")}/usage`;
-  const res = await fetchImpl(url, {
-    headers: { Authorization: `Bearer ${key}`, Accept: "application/json" },
-    signal: AbortSignal.timeout(10000),
-  });
-  if (!res.ok) {
-    const txt = await res.text().catch(() => "");
-    return { ok: false, error: `HTTP ${res.status}${txt ? `: ${txt.slice(0, 80)}` : ""}`, windows: [] };
+  const cleanBase = String(baseUrl || "https://opencode.ai/zen/go/v1").replace(/\/+$/, "");
+  const urls = /\/inference$/i.test(cleanBase)
+    ? [`${cleanBase}/usage`, `${cleanBase.replace(/\/inference$/i, "")}/usage`]
+    : [`${cleanBase}/inference/usage`, `${cleanBase}/usage`];
+  let res = null;
+  for (let i = 0; i < urls.length; i += 1) {
+    res = await fetchImpl(urls[i], {
+      headers: { Authorization: `Bearer ${key}`, Accept: "application/json" },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (res.ok || (res.status !== 404 && res.status !== 405)) break;
+  }
+  if (!res || !res.ok) {
+    const txt = res ? await res.text().catch(() => "") : "";
+    return { ok: false, error: `HTTP ${res?.status || 0}${txt ? `: ${txt.slice(0, 80)}` : ""}`, windows: [] };
   }
   const data = await res.json();
   const usage = data?.usage || data || {};
@@ -1542,34 +1549,30 @@ export function parseKimiCodeQuota(data) {
     const pct = clampPct((used / limit) * 100);
     return enrichWindowPace({ label, spanMs, usedPercent: pct, resetAt: resetOf(d) });
   };
+  // B4: Kimi Code /coding/v1/usages outputs 5h window only; monthly pool is explicitly unavailable
   const windows = [];
   if (Array.isArray(data.limits)) {
     for (const l of data.limits) {
       const d = l?.detail || l?.window;
       const dur = toNum(l?.window?.duration) || 0;
       const unit = String(l?.window?.timeUnit || "").toUpperCase();
-      let spanMs = 0;
-      let label = "周期限额";
-      if (unit.includes("HOUR") && dur > 0) { spanMs = dur * 3600 * 1000; label = `${dur} 小时`; }
-      else if (unit.includes("DAY") && dur > 0) { spanMs = dur * 86400 * 1000; label = `${dur} 天`; }
-      else if (unit.includes("WEEK")) { spanMs = (dur || 1) * 7 * 86400 * 1000; label = "7 天"; }
-      else if (unit.includes("MONTH")) { spanMs = 30 * 86400 * 1000; label = "本月"; }
+      const is5h = (unit.includes("HOUR") && dur > 0 && dur <= 12) || (unit.includes("MINUTE") && dur >= 60 && dur <= 720);
+      if (!is5h) continue;
+      const spanMs = unit.includes("MINUTE") ? dur * 60 * 1000 : dur * 3600 * 1000;
+      const label = unit.includes("MINUTE") && dur === 300 ? "5 小时" : `${unit.includes("MINUTE") ? Math.round(dur / 60) : dur} 小时`;
       const w = makeWin(d, label, spanMs);
-      if (w) windows.push(w);
+      if (w) {
+        windows.push(w);
+        break;
+      }
     }
   }
-  const usageWin = makeWin(data.usage, "7 天", 7 * 86400 * 1000);
-  if (usageWin && !windows.some((x) => x.label === "7 天")) windows.push(usageWin);
   const usages = data.usages && typeof data.usages === "object" ? data.usages : {};
-  for (const [k, lbl, spanMs] of [
-    ["limit_5h", "5 小时", 5 * 3600 * 1000],
-    ["limit_7d", "7 天", 7 * 86400 * 1000],
-    ["limit_month_total", "本月", 30 * 86400 * 1000],
-  ]) {
-    const w = makeWin(usages[k], lbl, spanMs);
-    if (w && !windows.some((x) => x.label === lbl)) windows.push(w);
+  if (!windows.length) {
+    const w5h = makeWin(usages.limit_5h || usages.five_hour || data.limit_5h, "5 小时", 5 * 3600 * 1000);
+    if (w5h) windows.push(w5h);
   }
-  return windows.length ? { plan: "Kimi Code", windows } : null;
+  return windows.length ? { plan: "Kimi Code", windows, monthlyUnavailable: true } : null;
 }
 
 export function parseMiniMaxPlanQuota(data) {
@@ -1657,7 +1660,27 @@ async function fetchCodexWhamQuota(fetchImpl = fetch, { codexDir = "", accountId
   }
 }
 
-function readClaudeOAuthToken({ claudeDir = "", accountId = "" } = {}) {
+export function listClaudeConfigDirs({ homeOverride = "", envOverride = null } = {}) {
+  const env = envOverride || process.env;
+  const h = homeOverride || homeDir({ env });
+  const dirs = [];
+  const pushDir = (d) => {
+    const clean = String(d || "").trim();
+    if (clean && !dirs.includes(clean)) dirs.push(clean);
+  };
+  if (env.CLAUDE_CONFIG_DIR) pushDir(env.CLAUDE_CONFIG_DIR);
+  pushDir(path.join(h, ".claude"));
+  pushDir(path.join(h, ".config", "claude"));
+  try {
+    for (const ent of fs.readdirSync(h, { withFileTypes: true })) {
+      if (!ent.isDirectory()) continue;
+      if (/^\.claude[-_.].+/.test(ent.name)) pushDir(path.join(h, ent.name));
+    }
+  } catch {}
+  return dirs;
+}
+
+export function readClaudeOAuthToken({ claudeDir = "", accountId = "", homeOverride = "", envOverride = null, keychainReader = null } = {}) {
   const parseCredFile = (credPath) => {
     try {
       if (!credPath || !fs.existsSync(credPath)) return "";
@@ -1671,10 +1694,22 @@ function readClaudeOAuthToken({ claudeDir = "", accountId = "" } = {}) {
     const slotTok = parseCredFile(cliAuthSlotPath("anthropic", accountId));
     if (slotTok) return slotTok;
   }
-  if (!claudeDir && !shouldRunDefaultLocalCliProbe("CLAUDE_CONFIG_DIR")) return "";
-  const dir = claudeDir || process.env.CLAUDE_CONFIG_DIR || path.join(homeDir(), ".claude");
-  const fileTok = parseCredFile(path.join(dir, ".credentials.json"));
-  if (fileTok) return fileTok;
+  if (!claudeDir && !homeOverride && !keychainReader && !shouldRunDefaultLocalCliProbe("CLAUDE_CONFIG_DIR")) return "";
+  const dirs = claudeDir ? [claudeDir] : listClaudeConfigDirs({ homeOverride, envOverride });
+  for (const dir of dirs) {
+    const fileTok = parseCredFile(path.join(dir, ".credentials.json"));
+    if (fileTok) return fileTok;
+  }
+  if (typeof keychainReader === "function") {
+    try {
+      const raw = String(keychainReader() || "").trim();
+      if (!raw) return "";
+      const parsed = JSON.parse(raw);
+      return String(parsed?.claudeAiOauth?.accessToken || parsed?.oauth?.accessToken || "").trim();
+    } catch {
+      return "";
+    }
+  }
   if (process.platform === "darwin" && !process.env.GC_PROVIDERS_DIR) {
     try {
       const raw = execFileSync("/usr/bin/security", ["find-generic-password", "-s", "Claude Code-credentials", "-w"], {
@@ -1683,7 +1718,7 @@ function readClaudeOAuthToken({ claudeDir = "", accountId = "" } = {}) {
         timeout: 1500,
       }).trim();
       const parsed = JSON.parse(raw);
-      return String(parsed?.claudeAiOauth?.accessToken || "").trim();
+      return String(parsed?.claudeAiOauth?.accessToken || parsed?.oauth?.accessToken || "").trim();
     } catch {}
   }
   return "";
@@ -1936,6 +1971,48 @@ function wbNum(v) {
   return Number.isFinite(n) && n >= 0 ? n : null;
 }
 
+export function readWorkBuddyLocalAuth({ homeOverride = "", envOverride = null } = {}) {
+  const isHermetic = !homeOverride && Boolean(process.env.GC_PROVIDERS_DIR);
+  if (isHermetic) return { token: "", region: "", encrypted: false, path: "" };
+  const env = envOverride || process.env;
+  const h = homeOverride || homeDir({ env });
+  const candidates = [
+    path.join(h, ".workbuddy", "auth.json"),
+    path.join(h, ".codebuddy", "auth.json"),
+    path.join(h, "Library", "Application Support", "WorkBuddy", "auth.json"),
+    path.join(h, "Library", "Application Support", "CodeBuddy", "auth.json"),
+  ];
+  let sawEncrypted = false;
+  let encPath = "";
+  for (const p of candidates) {
+    try {
+      if (!fs.existsSync(p)) continue;
+      const rawText = fs.readFileSync(p, "utf8").trim();
+      if (!rawText) continue;
+      let parsed = null;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        sawEncrypted = true;
+        encPath = p;
+        continue;
+      }
+      if (parsed?.encrypted || parsed?.ciphertext || parsed?.iv) {
+        sawEncrypted = true;
+        encPath = p;
+        continue;
+      }
+      const tok = String(parsed?.accessToken || parsed?.access_token || parsed?.token || parsed?.auth?.accessToken || "").trim();
+      if (tok) {
+        const domainHint = String(parsed?.endpoint || parsed?.baseUrl || parsed?.region || "").toLowerCase();
+        const region = /workbuddy\.ai|intl|global/.test(domainHint) ? "intl" : (/codebuddy\.cn|cn/.test(domainHint) ? "cn" : "");
+        return { token: tok, region, encrypted: false, path: p };
+      }
+    } catch {}
+  }
+  return { token: "", region: "", encrypted: sawEncrypted, path: encPath };
+}
+
 export function parseWorkBuddySummary(data) {
   if (!data || typeof data !== "object") return null;
   const root = (data.data && typeof data.data === "object") ? data.data : data;
@@ -1952,6 +2029,24 @@ export function parseWorkBuddySummary(data) {
   const resetAt = root.nextResetTime || root.resetAt || root.expireTime
     ? normalizeResetEpochToIso(root.nextResetTime || root.resetAt || root.expireTime)
     : "";
+  const packages = [];
+  const rawPkgs = Array.isArray(root.packages) ? root.packages : (Array.isArray(root.Packages) ? root.Packages : []);
+  for (const pk of rawPkgs) {
+    if (!pk || typeof pk !== "object") continue;
+    const pkRem = wbNum(pk.remain ?? pk.remaining ?? pk.CycleCapacityRemain ?? pk.CapacityRemain);
+    if (pkRem === null) continue;
+    packages.push({
+      name: String(pk.name || pk.PackageName || pk.type || "积分包").trim(),
+      remaining: pkRem,
+      total: wbNum(pk.total ?? pk.CapacitySize ?? pk.CycleCapacitySize),
+      expiresAt: pk.expiresAt || pk.expireTime || pk.ExpireTime ? normalizeResetEpochToIso(pk.expiresAt || pk.expireTime || pk.ExpireTime) : (resetAt || null),
+    });
+  }
+  if (!packages.length && hasParts) {
+    if (plan !== null && plan > 0) packages.push({ name: "基础套餐", remaining: plan, total: null, expiresAt: resetAt || null });
+    if (addon !== null && addon > 0) packages.push({ name: "加购包", remaining: addon, total: null, expiresAt: root.addonExpireTime ? normalizeResetEpochToIso(root.addonExpireTime) : (resetAt || null) });
+    if (reward !== null && reward > 0) packages.push({ name: "赠送/奖励", remaining: reward, total: null, expiresAt: root.rewardExpireTime || root.bonusExpireTime ? normalizeResetEpochToIso(root.rewardExpireTime || root.bonusExpireTime) : (resetAt || null) });
+  }
   const credits = {
     remaining,
     total,
@@ -1967,6 +2062,7 @@ export function parseWorkBuddySummary(data) {
   return {
     plan: String(root.packageName || root.planName || root.level || "").trim(),
     credits,
+    packages: packages.length ? packages : null,
     resetAt,
   };
 }
@@ -1993,6 +2089,7 @@ export function parseWorkBuddyResources(data) {
   let rewardRem = 0;
   let resetAt = "";
   let matched = 0;
+  const packages = [];
   for (const item of arr) {
     if (!item || typeof item !== "object") continue;
     const isCycle = item.CycleCapacityRemain !== undefined && item.CycleCapacityRemain !== null && item.CycleCapacityRemain !== "";
@@ -2011,10 +2108,14 @@ export function parseWorkBuddyResources(data) {
     else if (/addon|add-on|extra|purchase|加购|补充/.test(typeHint)) addonRem += rem;
     else planRem += rem;
     const itemReset = item.CycleEndTime || item.ExpireTime || item.nextResetTime || "";
-    if (!resetAt && itemReset) {
-      const iso = normalizeResetEpochToIso(itemReset);
-      if (iso) resetAt = iso;
-    }
+    const itemExpIso = itemReset ? normalizeResetEpochToIso(itemReset) : "";
+    if (!resetAt && itemExpIso) resetAt = itemExpIso;
+    packages.push({
+      name: String(item.PackageName || item.name || item.ResourceType || "积分包").trim(),
+      remaining: rem,
+      total: cap,
+      expiresAt: itemExpIso || null,
+    });
   }
   if (!matched) return null;
   return {
@@ -2025,6 +2126,7 @@ export function parseWorkBuddyResources(data) {
       unit: "积分",
       breakdown: { plan: planRem, addon: addonRem, reward: rewardRem },
     },
+    packages: packages.length ? packages : null,
     resetAt,
   };
 }
@@ -2186,9 +2288,11 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
 
   if (provider.adapter === "local_auto" || provider.adapter === "manual") {
     if (pid === "workbuddy") {
-      const wbToken = getAccountSecret(account.authRef);
+      const vaultTok = getAccountSecret(account.authRef);
+      const localWb = vaultTok ? { token: "", region: "", encrypted: false } : readWorkBuddyLocalAuth();
+      const wbToken = vaultTok || localWb.token;
       const explicitBase = String(provider.baseUrl || "").trim();
-      const isIntl = /workbuddy\.ai/i.test(explicitBase) || /国际|intl/i.test(String(account.plan || ""));
+      const isIntl = /workbuddy\.ai/i.test(explicitBase) || /国际|intl/i.test(String(account.plan || "")) || localWb.region === "intl";
       if (wbToken) {
         const primaryRegion = isIntl ? "intl" : "cn";
         let wbRes = await fetchWorkBuddyCredits(wbToken, { region: primaryRegion, baseUrl: explicitBase, fetchImpl });
@@ -2204,6 +2308,8 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
                 label: "套餐积分",
                 usedPercent: clampPct(((wbRes.credits.total - wbRes.credits.remaining) / wbRes.credits.total) * 100),
                 resetAt: wbRes.resetAt || "",
+                remaining: wbRes.credits.remaining,
+                total: wbRes.credits.total,
               }]
             : [];
           return finalize({
@@ -2211,6 +2317,8 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
             plan: base.plan || wbRes.plan || (wbRes.region === "intl" ? "国际版" : "国内版"),
             windows: wins,
             credits: wbRes.credits,
+            ...(Array.isArray(wbRes.packages) && wbRes.packages.length ? { packages: wbRes.packages } : {}),
+            ...(Array.isArray(wbRes.freeModels) && wbRes.freeModels.length ? { freeModels: wbRes.freeModels } : {}),
             source: "workbuddy_api",
             note: wbRes.region === "intl" ? "WorkBuddy 国际版计费接口" : "WorkBuddy 国内版计费接口",
           });
@@ -2226,7 +2334,9 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
         ...base,
         source: "unofficial",
         status: "not_logged_in",
-        note: "需 WorkBuddy 登录态凭证才能查积分：点击账号或 ⋯ → 编辑粘贴 Access Token（国内/国际版均支持，仅存钥匙串）。",
+        note: localWb.encrypted
+          ? "检测到新版 WorkBuddy 本机加密登录态（不解密），请点击账号或 ⋯ → 编辑粘贴 Access Token 兜底（仅存钥匙串）。"
+          : "需 WorkBuddy 登录态凭证才能查积分：点击账号或 ⋯ → 编辑粘贴 Access Token（国内/国际版均支持，仅存钥匙串）。",
       };
     }
     if (pid === "anthropic" || pid === "claude") {
@@ -2412,8 +2522,29 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
         }
       }
     }
+    if (!res.ok && pid === "openrouter") {
+      const orBase = String(provider.baseUrl || "https://openrouter.ai/api").replace(/\/+$/, "");
+      const altOrUrl = url.endsWith("/v1/credits") ? `${orBase}/v1/key` : `${orBase}/v1/credits`;
+      const altOrRes = await fetchImpl(altOrUrl, {
+        headers: { Authorization: `Bearer ${key}`, Accept: "application/json" },
+        signal: AbortSignal.timeout(8000),
+      }).catch(() => null);
+      if (altOrRes && altOrRes.ok) res = altOrRes;
+    }
     if (!res.ok) return { ...base, plan: effPlan, windows: effWindows.map((w) => enrichWindowPace(w)), source: effWindows.length ? "codex_local" : "balance_api", error: `HTTP ${res.status}`, note: `查询失败 HTTP ${res.status}` };
-    const data = await res.json();
+    let data = await res.json();
+    if (pid === "openrouter" && parseBalance("openrouter", data).raw) {
+      const orBase = String(provider.baseUrl || "https://openrouter.ai/api").replace(/\/+$/, "");
+      const fallbackOrUrl = `${orBase}/v1/key`;
+      const fbRes = await fetchImpl(fallbackOrUrl, {
+        headers: { Authorization: `Bearer ${key}`, Accept: "application/json" },
+        signal: AbortSignal.timeout(8000),
+      }).catch(() => null);
+      if (fbRes && fbRes.ok) {
+        const fbData = await fbRes.json().catch(() => null);
+        if (fbData && !parseBalance("openrouter", fbData).raw) data = fbData;
+      }
+    }
     // Plan-window providers (GLM Coding Plan / Z.ai / Kimi Code / MiniMax Token Plan)
     if (pid === "zhipu" || pid === "zai") {
       const zPlan = parseZhipuPlanQuota(data);
@@ -2443,7 +2574,7 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
     }
     if (pid === "kimi-code") {
       const kPlan = parseKimiCodeQuota(data);
-      if (kPlan) return finalize({ ...base, plan: effPlan || kPlan.plan, windows: kPlan.windows, source: "balance_api", note: kimiLocal.token ? "Kimi Code 本机官方登录" : "Kimi Code 官方窗口接口" });
+      if (kPlan) return finalize({ ...base, plan: effPlan || kPlan.plan, windows: kPlan.windows, source: "balance_api", note: (kimiLocal.token ? "Kimi Code 本机官方登录" : "Kimi Code 官方窗口接口") + "（仅 5h 窗口，月池官方未提供查询）" });
     }
     if (pid === "minimax") {
       const mPlan = parseMiniMaxPlanQuota(data);
@@ -2483,9 +2614,20 @@ function parseBalance(id, data) {
     if (amt !== null && amt !== undefined) return { amount: amt, currency: "CNY" };
   }
   if (id === "openrouter" && data?.data) {
-    const total = Number(data.data.total_credits ?? 0);
-    const used = Number(data.data.total_usage ?? 0);
-    if (Number.isFinite(total)) return { amount: (Math.max(0, total - used)).toFixed(2), currency: "USD" };
+    if (data.data.total_credits !== undefined && data.data.total_credits !== null) {
+      const total = Number(data.data.total_credits ?? 0);
+      const used = Number(data.data.total_usage ?? 0);
+      if (Number.isFinite(total)) return { amount: (Math.max(0, total - used)).toFixed(2), currency: "USD" };
+    }
+    if (data.data.limit_remaining !== undefined && data.data.limit_remaining !== null) {
+      const rem = Number(data.data.limit_remaining);
+      if (Number.isFinite(rem)) return { amount: Math.max(0, rem).toFixed(2), currency: "USD" };
+    }
+    if (data.data.limit !== undefined && data.data.limit !== null) {
+      const lim = Number(data.data.limit);
+      const used = Number(data.data.usage ?? 0);
+      if (Number.isFinite(lim)) return { amount: Math.max(0, lim - used).toFixed(2), currency: "USD" };
+    }
   }
   return { amount: null, currency: "", raw: "接口可达，该厂商无公开余额字段" };
 }
