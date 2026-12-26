@@ -6,6 +6,7 @@
   const { api, toast, esc, copyText } = hooks;
 
   let tunnelState = null;
+  let tunnelOptionsView = null;
   let tunnelSwitching = false;
   let sseConnectedState = true;
   let mcpProbing = false;
@@ -342,13 +343,110 @@
       }
     }
 
+    let cardsHtml = "";
+    if (tunnelOptionsView && Array.isArray(tunnelOptionsView.options) && tunnelOptionsView.options.length) {
+      const optCards = tunnelOptionsView.options.map((opt) => {
+        const isOn = Boolean(opt.active);
+        const stCls = opt.status?.state === "connected" ? "ok" : (opt.status?.state === "disconnected" ? "danger" : "");
+        return (
+          '<div class="ops-net-card' + (isOn ? ' is-active' : '') + '" data-net-option="' + esc(opt.id) + '" style="border:1px solid var(--line,rgba(128,128,128,.2));border-radius:10px;padding:10px;display:flex;flex-direction:column;gap:6px;">' +
+            '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">' +
+              '<strong>' + esc(opt.title) + '</strong>' +
+              '<div style="display:flex;gap:4px;align-items:center;">' +
+                (opt.recommended ? '<span class="pill ok" style="font-size:10px;">推荐</span>' : '') +
+                (opt.public_exposure ? '<span class="pill warn" style="font-size:10px;">公网入口</span>' : '') +
+                '<span class="card-meta" style="font-size:11px;">' + esc(opt.ready_badge || "") + '</span>' +
+              '</div>' +
+            '</div>' +
+            '<div class="card-meta" style="font-size:11.5px;">' + esc(opt.audience) + '</div>' +
+            '<div class="card-meta" style="font-size:11px;">' + esc(opt.cost_and_limits) + '</div>' +
+            '<div style="display:flex;align-items:center;gap:6px;font-size:11.5px;">' +
+              '<span class="ink-dot ' + stCls + '"></span>' +
+              '<span>' + esc(opt.status?.label || "未开启") + '</span>' +
+            '</div>' +
+            (opt.address
+              ? '<div style="display:flex;align-items:center;gap:6px;"><code style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;">' + esc(opt.address) + '</code><button type="button" class="btn xs ghost" data-net-copy-addr="' + esc(opt.address) + '">复制</button></div>'
+              : '') +
+            (Array.isArray(opt.warnings) && opt.warnings.length
+              ? '<div class="card-meta" style="font-size:11px;color:var(--warn,#b45309);">' + esc(opt.warnings[0]) + '</div>'
+              : '') +
+            '<div style="display:flex;gap:6px;margin-top:auto;padding-top:4px;">' +
+              '<button type="button" class="btn xs ' + (isOn ? 'ghost' : 'primary') + '" data-net-enable="' + esc(opt.id) + '">' + (isOn ? '当前已开启' : '开启此方式') + '</button>' +
+              '<button type="button" class="btn xs ghost" data-net-ai-prompt="' + esc(opt.id) + '">让 AI 帮我装</button>' +
+            '</div>' +
+          '</div>'
+        );
+      }).join("");
+      cardsHtml =
+        '<div class="ops-net-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;margin:10px 0;">' +
+          optCards +
+        '</div>' +
+        '<label style="display:flex;align-items:center;gap:6px;font-size:12px;margin:6px 0 8px;cursor:pointer;">' +
+          '<input type="checkbox" id="chkTunnelAutoFailover"' + (tunnelOptionsView.auto_failover ? ' checked' : '') + ' />' +
+          '<span>故障时自动切换到另一套并通知我</span>' +
+        '</label>';
+    }
+
     root.innerHTML =
       '<div class="ops-seg-bar">' + btnsHtml + '</div>' +
       quotaAlertHtml +
+      cardsHtml +
       domainEditorHtml +
       cfProtoNoteHtml +
       urlLine +
       oauthLine;
+
+    root.querySelectorAll("[data-net-copy-addr]").forEach((btn) => {
+      btn.onclick = () => {
+        const addr = btn.dataset.netCopyAddr || "";
+        if (addr) {
+          copyText(addr);
+          toast("✓ 已复制远程地址");
+        }
+      };
+    });
+    root.querySelectorAll("[data-net-ai-prompt]").forEach((btn) => {
+      btn.onclick = () => {
+        const id = btn.dataset.netAiPrompt;
+        const opt = tunnelOptionsView?.options?.find((x) => x.id === id);
+        if (opt?.ai_prompt) {
+          copyText(opt.ai_prompt);
+          toast("✓ 已复制「让 AI 帮我装」提示词，直接发给本机 AI 即可");
+        }
+      };
+    });
+    root.querySelectorAll("[data-net-enable]").forEach((btn) => {
+      btn.onclick = async () => {
+        const id = btn.dataset.netEnable;
+        if (!id || tunnelSwitching) return;
+        const opt = tunnelOptionsView?.options?.find((x) => x.id === id);
+        if (!opt || opt.active) return;
+        if (active && active !== "off") {
+          const ok = window.confirm("切换到「" + opt.title + "」后连接地址会改变，需要在智能体侧重新粘贴新地址并授权。确认切换吗？");
+          if (!ok) return;
+        }
+        await submitTunnelSwitch({ provider: id }, "已切换到 " + opt.title);
+        try {
+          tunnelOptionsView = await api("/api/cooperation/tunnel/options");
+          renderTunnelSelector();
+        } catch {}
+      };
+    });
+    const autoFailChk = document.getElementById("chkTunnelAutoFailover");
+    if (autoFailChk) {
+      autoFailChk.onchange = async () => {
+        try {
+          const r = await api("/api/cooperation/tunnel/auto-failover", {
+            method: "POST",
+            body: JSON.stringify({ auto_failover: autoFailChk.checked }),
+          });
+          if (r?.view) tunnelOptionsView = r.view;
+          toast(autoFailChk.checked ? "已开启故障自动切换（切换后会通知新地址）" : "已关闭故障自动切换（故障时仅通知，确认后才切换）");
+        } catch (err) {
+          toast(err?.message || "保存设置失败");
+        }
+      };
+    }
 
     root.querySelectorAll("[data-tunnel-quick-switch]").forEach((btn) => {
       btn.onclick = async () => {
@@ -791,7 +889,12 @@
     mcpProbing = true;
     try {
       const qs = probe ? (force ? "?probe=1&force=1" : "?probe=1") : "";
-      tunnelState = await api("/api/cooperation/tunnel/status" + qs);
+      const [stRes, optRes] = await Promise.all([
+        api("/api/cooperation/tunnel/status" + qs),
+        api("/api/cooperation/tunnel/options").catch(() => null),
+      ]);
+      tunnelState = stRes;
+      if (optRes?.options) tunnelOptionsView = optRes;
       renderTunnelSelector();
       renderMcpStatusPill();
       // Auto-apply safety net after startup/reinstall: only when ngrok is the active

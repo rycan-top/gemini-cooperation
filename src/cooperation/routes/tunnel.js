@@ -1,10 +1,33 @@
 import { ensureLocalMcpServer, getTunnelStatus, probeLocalMcp, switchTunnel } from "../../tunnel.js";
+import { buildNetworkingOptionsView, loadNetworkingPrefs, saveNetworkingPrefs } from "../../networking_options.js";
 import { readJsonBody, sendJson } from "./helpers.js";
 
 /**
  * Local-only (:3848) Tunnel One-Click Selector API routes.
  */
 export async function handleTunnelRoutes(req, res, pathname, _url, ctx) {
+  if (pathname === "/api/cooperation/tunnel/options" && req.method === "GET") {
+    const probePublic = _url?.searchParams?.get("probe") === "1";
+    const status = await getTunnelStatus({ probePublic });
+    const prefs = loadNetworkingPrefs();
+    sendJson(res, 200, buildNetworkingOptionsView(status, prefs));
+    return true;
+  }
+
+  if (pathname === "/api/cooperation/tunnel/auto-failover" && req.method === "POST") {
+    if (!ctx.verifyMutationAuth(req, res)) return true;
+    const body = await readJsonBody(req).catch(() => ({}));
+    const prefs = saveNetworkingPrefs({
+      ...(body?.auto_failover !== undefined ? { auto_failover: Boolean(body.auto_failover) } : {}),
+      ...(body?.secondary_option !== undefined ? { secondary_option: String(body.secondary_option || "") } : {}),
+      ...(body?.tailscale_mode !== undefined ? { tailscale_mode: String(body.tailscale_mode || "serve") } : {}),
+      ...(body?.cloudflare_named_url !== undefined ? { cloudflare_named_url: String(body.cloudflare_named_url || "") } : {}),
+    });
+    const status = await getTunnelStatus({ probePublic: false });
+    sendJson(res, 200, { ok: true, prefs, view: buildNetworkingOptionsView(status, prefs) });
+    return true;
+  }
+
   if (pathname === "/api/cooperation/tunnel/status" && req.method === "GET") {
     const probePublic = _url?.searchParams?.get("probe") === "1";
     const forceProbe = _url?.searchParams?.get("force") === "1";
@@ -40,8 +63,22 @@ export async function handleTunnelRoutes(req, res, pathname, _url, ctx) {
     try {
       const hasNgrokDomain = Object.prototype.hasOwnProperty.call(body || {}, "ngrok_domain");
       const hasCustomPublicUrl = Object.prototype.hasOwnProperty.call(body || {}, "custom_public_url");
+      const rawProvider = String(body?.provider || "").trim();
+      let mappedProvider = rawProvider;
+      if (rawProvider === "tailscale_serve") {
+        mappedProvider = "tailscale";
+        saveNetworkingPrefs({ tailscale_mode: "serve" });
+      } else if (rawProvider === "tailscale_funnel") {
+        mappedProvider = "tailscale";
+        saveNetworkingPrefs({ tailscale_mode: "funnel" });
+      } else if (rawProvider === "cloudflare_quick") {
+        mappedProvider = "cloudflare";
+      } else if (rawProvider === "cloudflare_named") {
+        mappedProvider = "custom";
+        if (body?.custom_public_url) saveNetworkingPrefs({ cloudflare_named_url: String(body.custom_public_url).trim() });
+      }
       const status = await switchTunnel({
-        provider: body?.provider,
+        provider: mappedProvider,
         port: Number(body?.port || process.env.MAC_MCP_PORT || 3847),
         ...(hasNgrokDomain ? { ngrokDomain: String(body?.ngrok_domain ?? "").trim() } : {}),
         ...(hasCustomPublicUrl ? { customPublicUrl: String(body?.custom_public_url ?? "").trim() } : {}),
