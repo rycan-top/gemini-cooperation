@@ -438,4 +438,276 @@ export function registerPipelineTools(server, { invokeTool, isToolEnabled, hasTo
       return textResult(JSON.stringify(payload), failedSteps > 0);
     },
   );
+
+  // ===== batch_invoke: parallel/sequential multi-tool call merger =====
+  const MAX_BATCH_CALLS = 20;
+  const BATCH_FORBIDDEN_TOOLS = new Set(["batch_invoke", "do_all_process", "run_pipeline"]);
+
+  server.tool(
+    "batch_invoke",
+    "Execute up to 20 independent (parallel=true) or ordered (parallel=false) MCP tool calls in ONE round-trip. Enforces all guardrails, pause/PIN gates, and audit logging per call, with water-fill output budgeting.",
+    {
+      calls: z
+        .array(
+          z.object({
+            id: z.string().min(1).max(64).optional().describe("Optional label for this call"),
+            tool: z.string().min(1).describe("Target MCP tool name"),
+            args: z.record(z.any()).optional().default({}).describe("Arguments object for the tool"),
+          }),
+        )
+        .min(1)
+        .max(MAX_BATCH_CALLS)
+        .describe("List of tool calls to execute in one batch (1-20)"),
+      parallel: z
+        .boolean()
+        .optional()
+        .default(true)
+        .describe("Run calls concurrently (true, default) or sequentially (false)"),
+      stop_on_error: z
+        .boolean()
+        .optional()
+        .default(false)
+        .describe("When parallel=false, stop executing remaining calls after the first failure"),
+      max_total_chars: z
+        .number()
+        .int()
+        .min(500)
+        .max(40_000)
+        .optional()
+        .default(DEFAULT_MAX_TOTAL_CHARS)
+        .describe("Total character budget across all call outputs (default 14000)"),
+    },
+    { readOnlyHint: false },
+    async ({ calls, parallel = true, stop_on_error = false, max_total_chars = DEFAULT_MAX_TOTAL_CHARS }, extra) => {
+      const startedAt = Date.now();
+      const runOne = async (call, index) => {
+        const t0 = Date.now();
+        const toolName = String(call.tool || "").trim();
+        if (BATCH_FORBIDDEN_TOOLS.has(toolName)) {
+          return {
+            index,
+            ...(call.id ? { id: call.id } : {}),
+            tool: toolName,
+            ok: false,
+            duration_ms: Date.now() - t0,
+            rawOut: `Recursive call to '${toolName}' is not allowed inside batch_invoke.`,
+            parsed: { ok: false, value: null },
+          };
+        }
+        if (typeof hasTool === "function" && !hasTool(toolName)) {
+          return {
+            index,
+            ...(call.id ? { id: call.id } : {}),
+            tool: toolName,
+            ok: false,
+            duration_ms: Date.now() - t0,
+            rawOut: `Unknown tool '${toolName}'. Use find_tools to list available tools.`,
+            parsed: { ok: false, value: null },
+          };
+        }
+        try {
+          const res = await invokeTool(toolName, call.args || {}, extra);
+          const rawOut = extractResultText(res);
+          const isErr = Boolean(res?.isError);
+          return {
+            index,
+            ...(call.id ? { id: call.id } : {}),
+            tool: toolName,
+            ok: !isErr,
+            duration_ms: Date.now() - t0,
+            rawOut,
+            parsed: tryParseJson(rawOut),
+          };
+        } catch (err) {
+          return {
+            index,
+            ...(call.id ? { id: call.id } : {}),
+            tool: toolName,
+            ok: false,
+            duration_ms: Date.now() - t0,
+            rawOut: `Tool error: ${err?.message || String(err)}`,
+            parsed: { ok: false, value: null },
+          };
+        }
+      };
+
+      const rawItems = [];
+      let stoppedEarly = false;
+      if (parallel) {
+        const settled = await Promise.all(calls.map((c, idx) => runOne(c, idx)));
+        rawItems.push(...settled);
+      } else {
+        for (let i = 0; i < calls.length; i += 1) {
+          const item = await runOne(calls[i], i);
+          rawItems.push(item);
+          if (!item.ok && stop_on_error) {
+            stoppedEarly = true;
+            break;
+          }
+        }
+      }
+
+      const budgets = allocateWaterFillBudgets(
+        rawItems.map((r) => r.rawOut.length),
+        max_total_chars,
+        DEFAULT_MAX_OUTPUT_CHARS,
+      );
+      let failed = 0;
+      const results = rawItems.map((r, i) => {
+        if (!r.ok) failed += 1;
+        const cap = Math.max(120, budgets[i] ?? DEFAULT_MAX_OUTPUT_CHARS);
+        const truncated = r.rawOut.length > cap;
+        const output = truncated
+          ? `${r.rawOut.slice(0, cap)}\n... [truncated ${r.rawOut.length - cap} chars]`
+          : r.rawOut;
+        return {
+          index: r.index,
+          ...(r.id ? { id: r.id } : {}),
+          tool: r.tool,
+          ok: r.ok,
+          duration_ms: r.duration_ms,
+          truncated,
+          output,
+          ...(!truncated && r.parsed.ok ? { json: r.parsed.value } : {}),
+        };
+      });
+
+      return textResult(
+        JSON.stringify({
+          ok: failed === 0,
+          mode: parallel ? "parallel" : "sequential",
+          total: calls.length,
+          executed: results.length,
+          succeeded: results.length - failed,
+          failed,
+          stopped_early: stoppedEarly,
+          duration_ms: Date.now() - startedAt,
+          results,
+        }),
+        failed > 0,
+      );
+    },
+  );
+
+  // ===== wait_for_task: unified waiter replacing manual polling loops =====
+  const WAIT_TERMINAL_STATES = new Set([
+    "completed",
+    "done",
+    "succeeded",
+    "success",
+    "failed",
+    "error",
+    "cancelled",
+    "canceled",
+    "exited",
+    "stopped",
+    "timeout",
+    "timed_out",
+    "not_found",
+  ]);
+
+  function resolveWaitTool(kind, taskId) {
+    if (kind === "shell") return { kind: "shell", tool: "shell_job_status", args: { job_id: taskId } };
+    if (kind === "local_agent") return { kind: "local_agent", tool: "get_local_agent_task", args: { task_id: taskId } };
+    if (kind === "desktop") return { kind: "desktop", tool: "get_desktop_task_status", args: { task_id: taskId } };
+    if (kind === "antigravity") return { kind: "antigravity", tool: "get_antigravity_task_status", args: { task_id: taskId } };
+    if (kind === "research") return { kind: "research", tool: "get_research_job", args: { id: taskId } };
+    // Auto-detect from common ID prefixes
+    const id = String(taskId || "");
+    if (/^job[-_]/i.test(id) || /^sh[-_]/i.test(id)) return { kind: "shell", tool: "shell_job_status", args: { job_id: id } };
+    if (/^desktop[-_]/i.test(id)) return { kind: "desktop", tool: "get_desktop_task_status", args: { task_id: id } };
+    if (/^agy[-_]/i.test(id)) return { kind: "antigravity", tool: "get_antigravity_task_status", args: { task_id: id } };
+    if (/^res[-_]/i.test(id) || /^research[-_]/i.test(id)) return { kind: "research", tool: "get_research_job", args: { id } };
+    return { kind: "local_agent", tool: "get_local_agent_task", args: { task_id: id } };
+  }
+
+  function extractTaskState(parsedObj) {
+    if (!parsedObj || typeof parsedObj !== "object") return { status: "unknown", terminal: false };
+    const status = String(
+      parsedObj.status ?? parsedObj.state ?? parsedObj.job?.status ?? parsedObj.task?.status ?? "",
+    ).trim().toLowerCase();
+    const runningExplicit = parsedObj.running === false || parsedObj.done === true || parsedObj.finished === true;
+    const terminal = Boolean(runningExplicit || (status && WAIT_TERMINAL_STATES.has(status)) || parsedObj.ok === false && /not found/i.test(String(parsedObj.error || "")));
+    return { status: status || (runningExplicit ? "completed" : "running"), terminal };
+  }
+
+  server.tool(
+    "wait_for_task",
+    "Wait for a background shell job, local agent task, desktop task, Antigravity CLI task, or research job to reach a terminal state in ONE tool call (eliminates repetitive status polling loops).",
+    {
+      task_id: z.string().min(1).describe("Background job_id or task_id to wait for"),
+      kind: z
+        .enum(["auto", "shell", "local_agent", "desktop", "antigravity", "research"])
+        .optional()
+        .default("auto")
+        .describe("Task type (auto infers from ID prefix, defaulting to local_agent)"),
+      timeout_seconds: z
+        .number()
+        .min(0.1)
+        .max(300)
+        .optional()
+        .default(60)
+        .describe("Max seconds to wait before returning timed_out=true (default 60)"),
+      poll_interval_ms: z
+        .number()
+        .int()
+        .min(50)
+        .max(5000)
+        .optional()
+        .default(1000)
+        .describe("Polling interval in milliseconds (default 1000)"),
+    },
+    { readOnlyHint: true },
+    async ({ task_id, kind = "auto", timeout_seconds = 60, poll_interval_ms = 1000 }, extra) => {
+      const startedAt = Date.now();
+      const deadline = startedAt + Math.round(timeout_seconds * 1000);
+      const spec = resolveWaitTool(kind, task_id);
+      if (typeof hasTool === "function" && !hasTool(spec.tool)) {
+        return textResult(
+          JSON.stringify({ ok: false, error: `Status tool '${spec.tool}' is not registered`, kind: spec.kind, task_id }),
+          true,
+        );
+      }
+
+      let polls = 0;
+      let lastText = "";
+      let lastJson = null;
+      let lastStatus = "running";
+      let reachedTerminal = false;
+
+      while (true) {
+        polls += 1;
+        const res = await invokeTool(spec.tool, spec.args, extra);
+        lastText = extractResultText(res);
+        const parsed = tryParseJson(lastText);
+        lastJson = parsed.ok ? parsed.value : null;
+        const stateInfo = extractTaskState(lastJson);
+        lastStatus = stateInfo.status;
+        if (stateInfo.terminal || res?.isError) {
+          reachedTerminal = true;
+          break;
+        }
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 0) break;
+        await new Promise((r) => setTimeout(r, Math.min(poll_interval_ms, remainingMs)));
+      }
+
+      const timedOut = !reachedTerminal;
+      const isFailure = ["failed", "error", "cancelled", "canceled", "not_found", "timeout", "timed_out"].includes(lastStatus);
+      return textResult(
+        JSON.stringify({
+          ok: !timedOut && !isFailure,
+          timed_out: timedOut,
+          kind: spec.kind,
+          status_tool: spec.tool,
+          task_id,
+          status: lastStatus,
+          polls,
+          elapsed_ms: Date.now() - startedAt,
+          ...(lastJson ? { json: lastJson } : { output: lastText.slice(0, DEFAULT_MAX_OUTPUT_CHARS) }),
+        }),
+        false,
+      );
+    },
+  );
 }

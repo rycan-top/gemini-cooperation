@@ -32,7 +32,7 @@ export const TOOL_PROFILE_OPTIONS = [
   { value: "terminal", label: "终端与后台进程", tool_count: 14, desc: "iTerm2/Terminal/tmux/WezTerm/Kitty 会话控制与后台 Shell（内部按需路由）" },
   { value: "antigravity", label: "Antigravity 编排", tool_count: 15, desc: "Antigravity 桌面/CLI 委派、Worktree 隔离与 Git 交接（内部按需路由）" },
   { value: "cooperation", label: "协作、队列与调研", tool_count: 22, desc: "提示词库、会话整理、任务队列与反向调研桥（内部按需路由）" },
-  { value: "all", label: "全部工具", tool_count: 74, desc: "全部已注册内部工具总览（远程模式通过 do_all_process / invoke_tool 零开销按需调用）" },
+  { value: "all", label: "全部工具", tool_count: 76, desc: "全部已注册内部工具总览（远程模式通过 do_all_process / invoke_tool 零开销按需调用）" },
 ];
 
 export function isRecognizedToolProfile(raw) {
