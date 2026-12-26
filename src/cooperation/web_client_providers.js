@@ -59,7 +59,6 @@ export const CLIENT_SCRIPT_PART = `
   const provHistCache = Object.create(null);
   const provAddAcctOpenSet = new Set();
   const provKeyEditOpenSet = new Set();
-  const provCalOpenSet = new Set();
   const provExpandedOverrides = new Map(); // pid -> boolean (overrides global provCardStyle)
   const provMuseWaiters = new Map();
 
@@ -410,7 +409,6 @@ export const CLIENT_SCRIPT_PART = `
     kiro: "kiro-color.svg",
     workbuddy: "workbuddy-color.svg",
     siliconflow: "siliconcloud-color.svg",
-    cline: "cline.svg",
   };
   function provFallbackToneIdx(seed) {
     const s = String(seed || "");
@@ -970,31 +968,6 @@ export const CLIENT_SCRIPT_PART = `
     if (typeof window.__gcRefreshQuotaAlertPanel === "function") window.__gcRefreshQuotaAlertPanel();
   }
 
-  async function provApplyNativeMuseSync(museProv, museAcct, silentOnly = true) {
-    if (!museProv || !museAcct || !window.webkit?.messageHandlers?.syncMuseAppQuota) return null;
-    const res = await callNativeSyncMuseQuota(museAcct.id, silentOnly).catch(() => null);
-    if (!res || !res.ok || res.used_pct === undefined || res.used_pct === null) return res;
-    try {
-      const saved = await api("/api/cooperation/providers/muse-sync", {
-        method: "POST",
-        body: JSON.stringify({
-          accountId: museAcct.id,
-          usedPercent: res.used_pct,
-          plan: res.plan || "",
-          resetLabel: res.reset_label || "",
-          source: "muse_app_ax",
-        }),
-      });
-      if (saved?.config) provCfg = saved.config;
-      const k = provCacheKey(museProv, museAcct);
-      if (k && saved?.snapshot) provSnapCache[k] = saved.snapshot;
-      if (k && Array.isArray(saved?.history)) provHistCache[k] = saved.history;
-      provHandleQuotaAlertResponse(k, saved);
-      provSaveLocalCache();
-    } catch {}
-    return res;
-  }
-
   async function provFetchAll({ showFeedback = false } = {}) {
     if (!provCfg || provManualRefreshing) return;
     const enabled = provExternalProviders().filter(x => x.enabled);
@@ -1007,16 +980,6 @@ export const CLIENT_SCRIPT_PART = `
     }
     if (showFeedback) toast("正在刷新额度…");
     try {
-      // Kick off Muse.app AX sync in background so slow AX calls never stall HTTP provider refresh rendering.
-      const museProv = enabled.find(x => x.id === "muse" || x.adapter === "muse_app");
-      let musePromise = null;
-      if (museProv && window.webkit?.messageHandlers?.syncMuseAppQuota) {
-        const museAcct = museProv.accounts.find(a => a.id === museProv.activeAccountId) || museProv.accounts[0];
-        if (museAcct) {
-          provMuseAutoSynced = true;
-          musePromise = provApplyNativeMuseSync(museProv, museAcct, true).catch(() => null);
-        }
-      }
       await Promise.all(enabled.map(async (tp) => {
         const ta = tp.accounts.find(a => a.id === tp.activeAccountId) || tp.accounts[0];
         if (!ta) return;
@@ -1035,13 +998,6 @@ export const CLIENT_SCRIPT_PART = `
       provSaveLocalCache();
       if (!provIsUserEditing()) provRender();
       if (typeof window.__gcRefreshQuotaAlertPanel === "function") window.__gcRefreshQuotaAlertPanel();
-      if (musePromise) {
-        musePromise.then(() => {
-          provLastRefreshAt = Date.now();
-          provSaveLocalCache();
-          if (!provIsUserEditing()) provRender();
-        });
-      }
       if (showFeedback) toast("✓ 额度已刷新");
     } finally {
       provManualRefreshing = false;
@@ -1054,7 +1010,7 @@ export const CLIENT_SCRIPT_PART = `
   }
 
   function provIsUserEditing() {
-    if (provDrawerOpen || provAddModalOpen || provEditModalPid || provOpenMenuPid || provOpenAcctPopPid || provAddAcctOpenSet.size > 0 || provKeyEditOpenSet.size > 0 || provCalOpenSet.size > 0) return true;
+    if (provDrawerOpen || provAddModalOpen || provEditModalPid || provOpenMenuPid || provOpenAcctPopPid || provAddAcctOpenSet.size > 0 || provKeyEditOpenSet.size > 0) return true;
     const root = provRoot();
     if (!root) return false;
     const el = document.activeElement;
@@ -1072,11 +1028,6 @@ export const CLIENT_SCRIPT_PART = `
     if (!enabled.length) return;
     provAutoRefreshing = true;
     try {
-      const museProv = enabled.find(x => x.id === "muse" || x.adapter === "muse_app");
-      if (museProv && window.webkit?.messageHandlers?.syncMuseAppQuota) {
-        const museAcct = museProv.accounts.find(a => a.id === museProv.activeAccountId) || museProv.accounts[0];
-        if (museAcct) await provApplyNativeMuseSync(museProv, museAcct, true).catch(() => {});
-      }
       try {
         const fresh = await api("/api/cooperation/providers");
         if (fresh?.config) provCfg = fresh.config;
@@ -1313,19 +1264,12 @@ export const CLIENT_SCRIPT_PART = `
 
   function provSourceLabel(snap, p) {
     if (snap?.unifiedRecord?.sourceLabel) return snap.unifiedRecord.sourceLabel;
-    if (!snap) return p.adapter === "balance_api" ? "API Key" : "手动校准";
-    if (snap.source === "codex_local") return "非官方通道";
-    if (snap.source === "claude_local") return "非官方通道";
-    if (snap.source === "opencode_local") return "官方";
-    if (snap.source === "opencode_go") return "官方";
-    if (snap.source === "muse_app_ax") return "Muse.app 同步";
-    if (snap.source === "balance_api") return "官方";
+    if (!snap) return p.adapter === "unavailable" ? "查不到" : (p.adapter === "balance_api" ? "官方" : "非官方通道");
+    if (snap.source === "codex_local" || snap.source === "claude_local" || snap.source === "workbuddy_api" || snap.source === "unofficial") return "非官方通道";
+    if (snap.source === "opencode_local" || snap.source === "opencode_go" || snap.source === "balance_api" || snap.source === "official") return "官方";
     if (snap.source === "local_cache") return "本机缓存";
-    if (snap.source === "unofficial") return "非官方通道";
     if (snap.source === "unavailable") return "查不到";
-    if (snap.source === "manual_sync") return "手动校准";
-    if (snap.source === "local_detected") return "本机已检测";
-    return "手动校准";
+    return "查不到";
   }
 
   function provAccountLoginHint(p) {
@@ -1338,29 +1282,23 @@ export const CLIENT_SCRIPT_PART = `
       return "每个账号可独立配置 OpenCode Go API Key；也可在终端运行 opencode auth login。";
     }
     if (pid === "anthropic" || pid === "claude") {
-      return "支持多账号档案与独立校准；本地 Claude Code 实时会话请在终端运行 claude login 切换。";
-    }
-    if (pid === "muse" || adapter === "muse_app") {
-      return "支持多账号档案与独立额度记录；实时同步跟随 Muse.app 当前登录账号，切换登录请在 Muse.app 内操作。";
+      return "支持多账号档案；本地 Claude Code 实时会话请在终端运行 claude login 切换。";
     }
     if (adapter === "balance_api") {
       return "每个账号独立保存 API Key，切换账号即自动查询对应余额。";
     }
-    return "支持多账号档案与独立手动校准；实际账号登录请在对应客户端 / CLI 内完成。";
+    return "支持多账号档案；实际账号登录请在对应客户端 / CLI 内完成。";
   }
 
   function provAuthStatusBadgeHtml(p, acct, snap, supportsKey) {
+    if (p?.adapter === "unavailable" || snap?.unifiedRecord?.status === "unavailable") {
+      return '<span class="prov-auth-pill"><span class="ink-dot"></span>查不到</span>';
+    }
     if (supportsKey && acct?.hasKey) {
       return '<span class="prov-auth-pill is-ok"><span class="ink-dot ok"></span>已配 Key</span>';
     }
-    if (snap?.source === "muse_app_ax" || snap?.source === "cli_json" || snap?.source === "local_estimate" || acct?.calibration?.source === "muse_app_ax") {
-      return '<span class="prov-auth-pill is-ok"><span class="ink-dot ok"></span>已同步</span>';
-    }
-    if (snap?.source === "codex_local" || snap?.source === "claude_local" || snap?.source === "opencode_local") {
+    if (snap?.source === "codex_local" || snap?.source === "claude_local" || snap?.source === "opencode_local" || snap?.unifiedRecord?.status === "ok") {
       return '<span class="prov-auth-pill is-ok"><span class="ink-dot ok"></span>本地已登录</span>';
-    }
-    if (snap?.source === "manual_sync" || acct?.calibration) {
-      return '<span class="prov-auth-pill"><span class="ink-dot"></span>已校准</span>';
     }
     return '<span class="prov-auth-pill"><span class="ink-dot"></span>未登录</span>';
   }
@@ -1372,23 +1310,32 @@ export const CLIENT_SCRIPT_PART = `
     const key = provCacheKey(p, acct);
     const snap = provSnapCache[key] || null;
     const hist = provHistCache[key] || [];
-    const isPureBalance = pid === "deepseek" || pid === "moonshot" || pid === "openrouter" || pid === "siliconflow";
+    const isPureBalance = pid === "deepseek" || pid === "moonshot" || pid === "openrouter";
     const isOpenCode = pid === "opencode" || p.adapter === "opencode_go";
-    const isMuse = pid === "muse" || p.adapter === "muse_app";
-    const hasNativeMuseBridge = Boolean(window.webkit?.messageHandlers?.syncMuseAppQuota);
+    const isUnavailable = p.adapter === "unavailable" || snap?.unifiedRecord?.status === "unavailable";
     const wins = Array.isArray(snap?.windows) ? snap.windows : [];
-    const cal = acct.calibration || {};
-    const secCal = cal.secondaryWindow || {};
     const planDisp = snap?.plan || acct.plan || (isPureBalance ? "按量" : "");
     const addAcctOpen = provAddAcctOpenSet.has(pid);
     const keyEditOpen = provKeyEditOpenSet.has(pid);
-    const calOpen = provCalOpenSet.has(pid);
     const isCollapsed = !provIsCardExpanded(pid);
-    const supportsKey = p.adapter === "balance_api" || isOpenCode || pid === "workbuddy";
+    const supportsKey = p.adapter === "balance_api" || isOpenCode || pid === "workbuddy" || pid === "bailian-plan";
 
-    const isNoPublicApiManual = p.adapter === "manual" && pid !== "anthropic" && pid !== "claude";
-    const isNoPublicBalanceApi = pid === "xai" || pid === "qwen" || pid === "bailian-plan";
-    const creditsObj = snap?.credits || acct.calibration?.credits || null;
+    // B3: Unavailable providers render a clean 1-line notice + official deep link only (no numeric card)
+    if (isUnavailable) {
+      const cap = provAuthCapFor(p);
+      return '<div class="prov-card is-unavailable-row" data-prov-card="' + esc(pid) + '">' +
+        '<div class="prov-card-head" style="gap:8px;">' +
+          provBrandIconHtml(pid, p.name, "sm") +
+          '<span class="prov-card-name">' + esc(p.name) + '</span>' +
+          '<span class="card-meta" style="flex:1;">这家查不到额度，cooperation 不显示猜测数字。</span>' +
+          (cap.homeUrl ? '<button type="button" class="btn xs ghost" data-prov-open-url="' + esc(cap.homeUrl) + '">去官网查看 ↗</button>' : '') +
+        '</div>' +
+      '</div>';
+    }
+
+    const isNoPublicApiManual = false;
+    const isNoPublicBalanceApi = pid === "xai" || pid === "bailian-plan";
+    const creditsObj = snap?.credits || null;
     const fmtCredits = (c) => {
       if (!c || !Number.isFinite(Number(c.remaining))) return "";
       const rem = Number(c.remaining).toLocaleString();
@@ -1408,7 +1355,7 @@ export const CLIENT_SCRIPT_PART = `
 
     // Collapsed Magpie ring / balance / credits tile
     if (isCollapsed && !addAcctOpen && !keyEditOpen && !calOpen) {
-      let rightVisual = '<span class="card-meta">' + ((isNoPublicApiManual || isNoPublicBalanceApi) ? "手动校准" : "未配置") + '</span>';
+      let rightVisual = '<span class="card-meta">' + (isNoPublicBalanceApi ? "查不到" : "未配置") + '</span>';
       let subText = provSourceLabel(snap, p);
       if (snap?.error) {
         rightVisual = '<span class="prov-ring-err">异常</span>';
@@ -1421,7 +1368,7 @@ export const CLIENT_SCRIPT_PART = `
         const bd = fmtCreditsBreakdown(creditsObj);
         subText = bd || (cTot
           ? ("剩余 " + cRem.toLocaleString() + " / " + cTot.toLocaleString() + " " + unit)
-          : ("积分余额 · " + (snap?.updatedAt ? provFormatLocalHm(snap.updatedAt) : "手动校准")));
+          : ("积分余额" + (snap?.updatedAt ? (" · " + provFormatLocalHm(snap.updatedAt)) : "")));
       } else if (isPureBalance && snap?.balance && snap.balance.amount !== null && snap.balance.amount !== undefined) {
         const sym = snap.balance.currency === "USD" ? "$" : (snap.balance.currency === "CNY" ? "¥" : "");
         rightVisual = '<strong class="prov-ring-bal">' + esc(sym + snap.balance.amount + (sym ? "" : " " + (snap.balance.currency || ""))) + '</strong>';
@@ -1475,9 +1422,7 @@ export const CLIENT_SCRIPT_PART = `
         '<button type="button" class="btn xs ghost prov-ico-btn" data-prov-menu-btn="' + esc(pid) + '" title="更多操作">⋯</button>' +
         '<div class="prov-menu-pop' + (provOpenMenuPid === pid ? ' is-open' : '') + '">' +
           '<button type="button" class="prov-menu-item" data-prov-open-edit="' + esc(pid) + '">编辑</button>' +
-          (isMuse && hasNativeMuseBridge
-            ? '<button type="button" class="prov-menu-item" data-prov-muse-sync="' + esc(pid) + '">刷新</button>'
-            : '<button type="button" class="prov-menu-item" data-prov-refresh="' + esc(pid) + '">刷新</button>') +
+          '<button type="button" class="prov-menu-item" data-prov-refresh="' + esc(pid) + '">刷新</button>' +
         '</div>' +
       '</div>' +
     '</div>';
@@ -1603,12 +1548,10 @@ export const CLIENT_SCRIPT_PART = `
         } else if (!snap?.error) {
           const isLocallyDetected = snap?.source === "codex_local" || snap?.source === "claude_local" || snap?.source === "opencode_local";
           let emptyActs = "";
-          if (isMuse && hasNativeMuseBridge) {
-            emptyActs = '<button type="button" class="btn xs primary" data-prov-muse-sync="' + esc(pid) + '">立即同步 Muse.app</button>';
-          } else if (!isLocallyDetected && supportsKey && !acct.hasKey && !keyEditOpen) {
+          if (!isLocallyDetected && supportsKey && !acct.hasKey && !keyEditOpen) {
             emptyActs = '<button type="button" class="btn xs primary" data-prov-toggle-key="' + esc(pid) + '">配置 API Key</button>';
           }
-          card += '<div class="card-meta">' + esc(snap?.note || "暂无数据，点右上角 ⋯ 手动校准或刷新") + '</div>' +
+          card += '<div class="card-meta">' + esc(snap?.note || "暂无自动额度数据，请检查本机登录状态后刷新") + '</div>' +
             (emptyActs ? ('<div class="prov-empty-actions">' + emptyActs + '</div>') : '');
         }
 
@@ -1645,32 +1588,7 @@ export const CLIENT_SCRIPT_PART = `
         '</div>';
       }
 
-      // Calibration form (when toggled from ⋯ menu)
-      const hasAutoPlanSource = pid === "openai" || pid === "codex" || pid === "anthropic" || pid === "claude" || isOpenCode || isMuse;
-      if (!isPureBalance && calOpen) {
-        card += '<div class="prov-cal-panel">' +
-          '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">' +
-            '<input data-prov-cal-label="' + esc(pid) + '" type="text" placeholder="主周期名" value="' + esc(cal.label || "周限额") + '" style="width:82px;">' +
-            '<input data-prov-cal-pct="' + esc(pid) + '" type="number" min="0" max="100" placeholder="已用 %" value="' + (cal.usedPercent !== undefined ? esc(String(cal.usedPercent)) : "") + '" style="width:70px;">' +
-            '<input data-prov-cal-reset="' + esc(pid) + '" type="datetime-local" value="' + esc(provToLocalInputValue(cal.resetAt)) + '" style="flex:1;min-width:136px;">' +
-            (!hasAutoPlanSource
-              ? '<input data-prov-cal-plan="' + esc(pid) + '" type="text" placeholder="档位（选填）" value="' + esc(acct.plan || "") + '" style="width:88px;">'
-              : '') +
-          '</div>' +
-          (!isMuse
-            ? '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;align-items:center;">' +
-                '<input data-prov-cal2-label="' + esc(pid) + '" type="text" placeholder="第二周期" value="' + esc(secCal.label || "5h 窗口") + '" style="width:82px;">' +
-                '<input data-prov-cal2-pct="' + esc(pid) + '" type="number" min="0" max="100" placeholder="已用 %（选填）" value="' + (secCal.usedPercent !== undefined ? esc(String(secCal.usedPercent)) : "") + '" style="width:94px;">' +
-                '<input data-prov-cal2-reset="' + esc(pid) + '" type="datetime-local" value="' + esc(provToLocalInputValue(secCal.resetAt)) + '" style="flex:1;min-width:136px;">' +
-              '</div>'
-            : '') +
-          '<div style="display:flex;gap:6px;margin-top:7px;">' +
-            '<button type="button" class="btn xs primary" data-prov-cal-save="' + esc(pid) + '">保存校准</button>' +
-            (acct.calibration ? '<button type="button" class="btn xs danger" data-prov-cal-clear="' + esc(pid) + '">清除</button>' : '') +
-            '<button type="button" class="btn xs ghost" data-prov-toggle-cal="' + esc(pid) + '">收起</button>' +
-          '</div>' +
-        '</div>';
-      }
+      // B3: Inline manual calibration panel completely deleted (real DOM removal)
     }
 
     // Quiet single-line footer
@@ -1790,28 +1708,33 @@ export const CLIENT_SCRIPT_PART = `
     deepseek: { modes: ["api_key"], def: "api_key", modeLabel: "官方余额 API Key", apiKeyUrl: "https://platform.deepseek.com/api_keys", homeUrl: "https://platform.deepseek.com/", homeLabel: "platform.deepseek.com" },
     moonshot: { modes: ["api_key"], def: "api_key", modeLabel: "Moonshot 开放平台 API Key", apiKeyUrl: "https://platform.moonshot.cn/console/api-keys", homeUrl: "https://platform.moonshot.cn/", homeLabel: "platform.moonshot.cn" },
     openrouter: { modes: ["api_key"], def: "api_key", modeLabel: "OpenRouter API Key", apiKeyUrl: "https://openrouter.ai/keys", homeUrl: "https://openrouter.ai/", homeLabel: "openrouter.ai" },
-    siliconflow: { modes: ["api_key"], def: "api_key", modeLabel: "SiliconFlow API Key", apiKeyUrl: "https://cloud.siliconflow.cn/account/ak", homeUrl: "https://cloud.siliconflow.cn/", homeLabel: "cloud.siliconflow.cn" },
+    siliconflow: { modes: ["api_key"], def: "api_key", unavailable: true, modeLabel: "查不到（仅官网查看）", cliHint: "这家查不到额度，cooperation 不显示猜测数字。", apiKeyUrl: "https://cloud.siliconflow.cn/account/ak", homeUrl: "https://cloud.siliconflow.cn/bills", homeLabel: "cloud.siliconflow.cn" },
     // Both Subscription Account & API Key (API-first)
-    zhipu: { modes: ["api_key", "account"], def: "api_key", modeLabel: "API Key / Coding Plan 订阅账号", cliHint: "支持粘贴智谱开放平台 API Key，或填写 GLM Coding Plan 订阅账号", apiKeyUrl: "https://bigmodel.cn/usercenter/apikeys", homeUrl: "https://bigmodel.cn/", homeLabel: "bigmodel.cn" },
-    zai: { modes: ["api_key", "account"], def: "api_key", modeLabel: "Z.ai API Key / Coding Plan", cliHint: "支持粘贴 Z.ai API Key（自动查询 Coding Plan 套餐窗口），或填写 Z.ai 订阅账号", apiKeyUrl: "https://z.ai/manage-apikey/apikey-list", homeUrl: "https://z.ai/", homeLabel: "z.ai" },
-    "bailian-plan": { modes: ["api_key", "account"], def: "api_key", modeLabel: "百炼 Coding Plan API Key / 订阅账号", cliHint: "支持粘贴阿里云百炼 Coding Plan API Key（暂无公开余额 API，可在编辑中手动校准百分比或积分）", apiKeyUrl: "https://bailian.console.aliyun.com/", keyHint: "请在控制台内选择对应地域创建 Key", homeUrl: "https://bailian.console.aliyun.com/", homeLabel: "bailian.console.aliyun.com" },
-    minimax: { modes: ["api_key", "account"], def: "api_key", modeLabel: "API Key / Coding Plan 订阅账号", cliHint: "支持粘贴 MiniMax 开放平台 API Key，或填写 MiniMax Coding Plan 订阅账号", apiKeyUrl: "https://platform.minimaxi.com/", homeUrl: "https://platform.minimaxi.com/", homeLabel: "platform.minimaxi.com" },
-    qwen: { modes: ["api_key", "account"], def: "api_key", modeLabel: "DashScope API Key / Qwen 订阅账号", cliHint: "若已在终端登录 Qwen CLI，扫描本机可自动识别；也可填订阅账号或切到 API Key", apiKeyUrl: "https://bailian.console.aliyun.com/", keyHint: "请在控制台内选择对应地域创建 Key", homeUrl: "https://bailian.console.aliyun.com/", homeLabel: "bailian.console.aliyun.com" },
-    xai: { modes: ["api_key", "account"], def: "api_key", modeLabel: "xAI API Key / SuperGrok 订阅账号", cliHint: "支持粘贴 xAI API Key，或填写 SuperGrok / X 订阅账号", apiKeyUrl: "https://console.x.ai/", homeUrl: "https://console.x.ai/", homeLabel: "console.x.ai" },
+    zhipu: { modes: ["api_key", "account"], def: "api_key", modeLabel: "API Key / Coding Plan 订阅账号", cliHint: "支持粘贴智谱开放平台 API Key，自动查询 GLM Coding Plan 窗口额度", apiKeyUrl: "https://bigmodel.cn/usercenter/apikeys", homeUrl: "https://bigmodel.cn/", homeLabel: "bigmodel.cn" },
+    zai: { modes: ["api_key", "account"], def: "api_key", modeLabel: "Z.ai API Key / Coding Plan", cliHint: "支持粘贴 Z.ai API Key（自动查询 Coding Plan 套餐窗口）", apiKeyUrl: "https://z.ai/manage-apikey/apikey-list", homeUrl: "https://z.ai/", homeLabel: "z.ai" },
+    "bailian-plan": { modes: ["api_key"], def: "api_key", modeLabel: "百炼 Coding Plan（仅配 Key 调模型）", cliHint: "套餐 API Key 无法查询额度，请前往百炼控制台查看；配 Key 仅用于模型调用", apiKeyUrl: "https://bailian.console.aliyun.com/", keyHint: "请在控制台内选择对应地域创建 Key", homeUrl: "https://bailian.console.aliyun.com/", homeLabel: "bailian.console.aliyun.com" },
+    minimax: { modes: ["api_key", "account"], def: "api_key", modeLabel: "API Key / Coding Plan 订阅账号", cliHint: "支持粘贴 MiniMax 开放平台 API Key，自动查询余额或套餐窗口", apiKeyUrl: "https://platform.minimaxi.com/", homeUrl: "https://platform.minimaxi.com/", homeLabel: "platform.minimaxi.com" },
+    qwen: { modes: ["account"], def: "account", unavailable: true, modeLabel: "查不到（仅官网查看）", cliHint: "这家查不到额度，cooperation 不显示猜测数字。", apiKeyUrl: "https://bailian.console.aliyun.com/", homeUrl: "https://bailian.console.aliyun.com/", homeLabel: "bailian.console.aliyun.com" },
+    xai: { modes: ["api_key", "account"], def: "api_key", modeLabel: "xAI API Key / SuperGrok", cliHint: "支持 xAI Management Key 查团队余额或 SuperGrok 本机登录态", apiKeyUrl: "https://console.x.ai/", homeUrl: "https://console.x.ai/", homeLabel: "console.x.ai" },
     // Both Subscription Account & API Key (Subscription-first)
     "kimi-code": { modes: ["account", "api_key"], def: "account", modeLabel: "Kimi Code 订阅账号 / API Key", cliHint: "支持 Kimi Code 订阅账号（若已在终端执行 kimi login，扫描本机可自动发现），也可切到 API Key 登录", apiKeyUrl: "https://www.kimi.com/code/console", homeUrl: "https://www.kimi.com/code", homeLabel: "kimi.com" },
     opencode: { modes: ["account", "api_key"], def: "account", modeLabel: "OpenCode 订阅账号 / Go API Key", cliHint: "支持在终端执行 opencode auth login 自动读取 5h / 7天 / 本月窗口，也可切到 API Key 登录", apiKeyUrl: "https://opencode.ai/auth", homeUrl: "https://opencode.ai/", homeLabel: "opencode.ai" },
     anthropic: { modes: ["account", "api_key"], def: "account", modeLabel: "Claude 订阅账号 / API Key", cliHint: "支持在终端执行 claude login 自动读取 Claude Pro/Max 订阅额度，也可切到 API Key 登录", apiKeyUrl: "https://console.anthropic.com/settings/keys", homeUrl: "https://console.anthropic.com/", homeLabel: "console.anthropic.com" },
     openai: { modes: ["account", "api_key"], def: "account", modeLabel: "ChatGPT 订阅账号 / OpenAI API Key", cliHint: "支持在终端执行 codex login 自动读取 ChatGPT Plus/Pro 额度，也可切到 API Key 登录", apiKeyUrl: "https://platform.openai.com/api-keys", homeUrl: "https://platform.openai.com/", homeLabel: "platform.openai.com" },
-    // Only Subscription Account
-    muse: { modes: ["account"], def: "account", modeLabel: "Muse.app 订阅账号", cliHint: "填写你在 Muse.app 登录的账号名/邮箱，添加后直接同步 Muse.app 用量", homeUrl: "https://muse.app/", homeLabel: "muse.app" },
-    cursor: { modes: ["account"], def: "account", modeLabel: "Cursor 订阅账号", cliHint: "填写你的 Cursor 订阅账号（邮箱/用户名）；Cursor 暂无公开额度接口，添加后可在卡片内手动校准", homeUrl: "https://www.cursor.com/settings", homeLabel: "cursor.com" },
-    "github-copilot": { modes: ["account"], def: "account", modeLabel: "GitHub Copilot 订阅账号", cliHint: "填写你的 GitHub 用户名；若本机已登录 Copilot 插件，扫描本机可自动发现，添加后可在卡片内校准", homeUrl: "https://github.com/settings/copilot", homeLabel: "github.com" },
-    "command-code": { modes: ["account"], def: "account", modeLabel: "Command Code 订阅账号", cliHint: "填写你的 Command Code 订阅账号；若已在终端登录，扫描本机可自动发现", homeUrl: "https://commandcode.ai/", homeLabel: "commandcode.ai" },
-    windsurf: { modes: ["account"], def: "account", modeLabel: "Windsurf 订阅账号", cliHint: "填写你的 Windsurf 订阅账号（邮箱/用户名）；Windsurf 暂无公开额度接口，添加后可在卡片内手动校准", homeUrl: "https://windsurf.com/subscription/usage", homeLabel: "windsurf.com" },
-    trae: { modes: ["account"], def: "account", modeLabel: "Trae 订阅账号", cliHint: "填写你的 Trae 订阅账号；Trae 暂无公开额度接口，添加后可在卡片内手动校准", homeUrl: "https://www.trae.ai/", homeLabel: "trae.ai" },
-    kiro: { modes: ["account"], def: "account", modeLabel: "Kiro 订阅账号", cliHint: "填写你的 Kiro 订阅账号；Kiro 暂无公开额度接口，添加后可在卡片内手动校准", homeUrl: "https://kiro.dev/", homeLabel: "kiro.dev" },
-    workbuddy: { modes: ["account", "api_key"], def: "account", modeLabel: "WorkBuddy AI 账号 / 登录态 Token", cliHint: "仅填邮箱无法拉取云端积分；如需自动同步积分，请切换到 API Key 模式粘贴 WorkBuddy Access Token（仅存钥匙串，不读加密文件、不存密码）。", homeUrl: "https://www.codebuddy.cn/", homeLabel: "codebuddy.cn" },
+    // Muse split: personal (unavailable 1-line notice) vs Muse Code (CLI)
+    muse: { modes: ["account"], def: "account", unavailable: true, modeLabel: "查不到（仅官网查看）", cliHint: "这家查不到额度，cooperation 不显示猜测数字。", homeUrl: "https://muse.app/", homeLabel: "muse.app" },
+    "muse-code": { modes: ["account"], def: "account", modeLabel: "Muse Code 官方 CLI", cliHint: "本机安装并登录 Muse Code CLI 后自动读取额度", homeUrl: "https://muse.app/", homeLabel: "muse.app" },
+    cursor: { modes: ["account"], def: "account", modeLabel: "Cursor 本机登录态", cliHint: "在 Cursor 登录并开启非官方通道后自动读取周用量池", homeUrl: "https://www.cursor.com/settings", homeLabel: "cursor.com" },
+    "github-copilot": { modes: ["account"], def: "account", modeLabel: "GitHub Copilot 本机登录态", cliHint: "本机已登录 Copilot 或 gh 后自动读取 AI Credits 月池", homeUrl: "https://github.com/settings/copilot", homeLabel: "github.com" },
+    "command-code": { modes: ["account"], def: "account", modeLabel: "Command Code 本机登录态", cliHint: "在终端登录 Command Code 后自动读取积分与窗口额度", homeUrl: "https://commandcode.ai/", homeLabel: "commandcode.ai" },
+    windsurf: { modes: ["account"], def: "account", modeLabel: "Windsurf 本机缓存", cliHint: "只读本机 Windsurf 缓存展示日/周窗口额度", homeUrl: "https://windsurf.com/subscription/usage", homeLabel: "windsurf.com" },
+    kiro: { modes: ["account"], def: "account", modeLabel: "Kiro 官方 CLI", cliHint: "在终端运行 kiro-cli login 后自动读取积分月池", homeUrl: "https://kiro.dev/", homeLabel: "kiro.dev" },
+    workbuddy: { modes: ["account", "api_key"], def: "account", modeLabel: "WorkBuddy AI 账号 / 登录态 Token", cliHint: "支持粘贴 WorkBuddy Access Token 自动同步积分与分包（仅存钥匙串，不读加密文件、不存密码）。", homeUrl: "https://www.codebuddy.cn/", homeLabel: "codebuddy.cn" },
+    // Unavailable-quota 1-line notice + deep link entries
+    trae: { modes: ["account"], def: "account", unavailable: true, modeLabel: "查不到（仅官网查看）", cliHint: "这家查不到额度，cooperation 不显示猜测数字。", homeUrl: "https://www.trae.ai/account-setting#usage", homeLabel: "trae.ai" },
+    zed: { modes: ["account"], def: "account", unavailable: true, modeLabel: "查不到（仅官网查看）", cliHint: "这家查不到额度，cooperation 不显示猜测数字。", homeUrl: "https://zed.dev/account", homeLabel: "zed.dev" },
+    "cherry-cloud": { modes: ["account"], def: "account", unavailable: true, modeLabel: "查不到（仅官网查看）", cliHint: "这家查不到额度，cooperation 不显示猜测数字。", homeUrl: "https://cherry-ai.com/", homeLabel: "cherry-ai.com" },
+    "lmstudio-cloud": { modes: ["account"], def: "account", unavailable: true, modeLabel: "查不到（仅官网查看）", cliHint: "这家查不到额度，cooperation 不显示猜测数字。", homeUrl: "https://lmstudio.ai/", homeLabel: "lmstudio.ai" },
   };
 
   function provAuthCapFor(preset) {
@@ -1855,17 +1778,23 @@ export const CLIENT_SCRIPT_PART = `
     if (!provAddModalOpen) return "";
     const allPresets = [];
     const seen = new Set();
+    const B3_NO_QUOTA_IDS = new Set(["cline", "aider", "goose", "klaus", "cherry-studio", "lm-studio", "ollama", "ollama-app", "hunyuan"]);
     for (const x of [...extProviders, ...extraPresets]) {
-      if (!x || !x.id || x.id === "gemini" || x.id === "muse" || seen.has(x.id)) continue;
+      if (!x || !x.id || x.id === "gemini" || B3_NO_QUOTA_IDS.has(x.id) || seen.has(x.id)) continue;
       seen.add(x.id);
+      const capInfo = PROV_AUTH_CAP_MAP[x.id] || {};
       allPresets.push({
         id: x.id,
         name: x.name || x.id,
-        adapter: x.adapter || "manual",
+        adapter: x.adapter || "local_auto",
         baseUrl: x.baseUrl || "",
-        modeLabel: x.adapter === "balance_api"
-          ? "官方余额 API"
-          : (x.adapter === "opencode_go" ? "套餐窗口 + Key" : "本地 CLI / 校准"),
+        unavailable: Boolean(capInfo.unavailable || x.adapter === "unavailable"),
+        homeUrl: capInfo.homeUrl || "",
+        modeLabel: capInfo.unavailable || x.adapter === "unavailable"
+          ? "查不到（官网查看）"
+          : (x.adapter === "balance_api"
+              ? "官方余额 API"
+              : (x.adapter === "opencode_go" ? "套餐窗口 + Key" : "自动额度通道")),
       });
     }
     const q = String(provAddModalQuery || "").trim().toLowerCase();
@@ -1876,14 +1805,23 @@ export const CLIENT_SCRIPT_PART = `
     const relays = filtered.filter((p) => provCategoryOf(p) === "relay");
 
     const renderTile = (p) =>
-      '<button type="button" class="prov-add-tile" data-prov-modal-pick="' + esc(p.id) + '">' +
-        provBrandIconHtml(p.id, p.name, "sm") +
-        '<span class="prov-add-tile-body">' +
-          '<strong>' + esc(p.name) + '</strong>' +
-          '<span>' + esc(p.modeLabel) + '</span>' +
-        '</span>' +
-        '<span class="prov-add-tile-arrow" aria-hidden="true">›</span>' +
-      '</button>';
+      p.unavailable
+        ? '<div class="prov-add-tile is-unavailable-notice" data-prov-unavailable="' + esc(p.id) + '">' +
+            provBrandIconHtml(p.id, p.name, "sm") +
+            '<span class="prov-add-tile-body">' +
+              '<strong>' + esc(p.name) + '</strong>' +
+              '<span>这家查不到额度，cooperation 不显示猜测数字。</span>' +
+            '</span>' +
+            (p.homeUrl ? '<button type="button" class="btn xs ghost" data-prov-open-url="' + esc(p.homeUrl) + '">去官网查看 ↗</button>' : '') +
+          '</div>'
+        : '<button type="button" class="prov-add-tile" data-prov-modal-pick="' + esc(p.id) + '">' +
+            provBrandIconHtml(p.id, p.name, "sm") +
+            '<span class="prov-add-tile-body">' +
+              '<strong>' + esc(p.name) + '</strong>' +
+              '<span>' + esc(p.modeLabel) + '</span>' +
+            '</span>' +
+            '<span class="prov-add-tile-arrow" aria-hidden="true">›</span>' +
+          '</button>';
 
     let bodyHtml = "";
     let footHtml = "";
@@ -2012,12 +1950,8 @@ export const CLIENT_SCRIPT_PART = `
     const snap = provSnapCache[provCacheKey(p, acct)] || null;
     const isPureBalance = p.adapter === "balance_api";
     const isOpenCode = pid === "opencode" || p.adapter === "opencode_go";
-    const isMuse = pid === "muse" || p.adapter === "muse_app";
-    const supportsKey = isPureBalance || isOpenCode || p.adapter === "manual" || pid === "workbuddy";
+    const supportsKey = isPureBalance || isOpenCode || pid === "workbuddy" || pid === "bailian-plan";
     const canBindCli = pid === "openai" || pid === "codex" || pid === "anthropic" || pid === "claude" || isOpenCode;
-    const hasAutoPlanSource = pid === "openai" || pid === "codex" || pid === "anthropic" || pid === "claude" || isOpenCode || isMuse;
-    const cal = acct.calibration || {};
-    const secCal = cal.secondary || {};
     const planDisp = String(acct.plan || snap?.plan || "").trim();
     const acctPillsHtml = p.accounts.map((a) => {
       const isAct = a.id === acct.id;
@@ -2082,45 +2016,7 @@ export const CLIENT_SCRIPT_PART = `
       '</div>';
     }
 
-    // 4. Manual calibration (collapsed by default, clean 3-column grid with zero overflow)
-    if (!isPureBalance) {
-      bodyHtml += '<details class="prov-edit-sec prov-edit-cal-fold">' +
-        '<summary class="prov-edit-cal-summary">' +
-          '<span><strong>手动校准</strong></span>' +
-          '<span class="prov-edit-cal-caret" aria-hidden="true">▸</span>' +
-        '</summary>' +
-        '<div class="prov-edit-cal-body">' +
-          '<div class="prov-edit-cal-grid">' +
-            '<input id="provEditCalLabel" type="text" placeholder="主周期名" value="' + esc(cal.label || "周限额") + '" />' +
-            '<input id="provEditCalPct" type="number" min="0" max="100" placeholder="已用 %" value="' + (cal.usedPercent !== undefined ? esc(String(cal.usedPercent)) : "") + '" />' +
-            '<input id="provEditCalReset" type="datetime-local" value="' + esc(provToLocalInputValue(cal.resetAt)) + '" />' +
-          '</div>' +
-          (!isMuse
-            ? '<div class="prov-edit-cal-grid">' +
-                '<input id="provEditCal2Label" type="text" placeholder="第二周期" value="' + esc(secCal.label || "5h 窗口") + '" />' +
-                '<input id="provEditCal2Pct" type="number" min="0" max="100" placeholder="已用 %（选填）" value="' + (secCal.usedPercent !== undefined ? esc(String(secCal.usedPercent)) : "") + '" />' +
-                '<input id="provEditCal2Reset" type="datetime-local" value="' + esc(provToLocalInputValue(secCal.resetAt)) + '" />' +
-              '</div>'
-            : '') +
-          '<div class="prov-edit-cal-grid">' +
-            '<input id="provEditCredRem" type="number" min="0" placeholder="剩余积分（选填）" value="' + (cal.credits?.remaining !== undefined ? esc(String(cal.credits.remaining)) : "") + '" />' +
-            '<input id="provEditCredTot" type="number" min="0" placeholder="总积分（选填）" value="' + (cal.credits?.total !== undefined && cal.credits?.total !== null ? esc(String(cal.credits.total)) : "") + '" />' +
-            '<input id="provEditCredUnit" type="text" maxlength="12" placeholder="单位（如 积分）" value="' + esc(cal.credits?.unit || "积分") + '" />' +
-          '</div>' +
-          (!hasAutoPlanSource
-            ? '<div class="prov-edit-cal-plan-row">' +
-                '<input id="provEditCalPlan" type="text" placeholder="档位（选填）" value="' + esc(acct.plan || "") + '" />' +
-              '</div>'
-            : '') +
-          '<div class="prov-edit-inline-act is-end">' +
-            (acct.calibration ? '<button type="button" class="btn xs danger" id="provEditCalClearBtn">清除校准</button>' : '') +
-            '<button type="button" class="btn xs primary" id="provEditCalSaveBtn">保存校准</button>' +
-          '</div>' +
-        '</div>' +
-      '</details>';
-    }
-
-    // 5. Danger zone (red styling, existing flows preserved)
+    // 4. Danger zone (B3: manual calibration fold deleted)
     bodyHtml += '<div class="prov-edit-sec is-danger">' +
       '<div class="prov-edit-sec-head"><strong class="prov-danger-title">危险操作</strong></div>' +
       '<div class="prov-edit-danger-row">' +
@@ -2143,7 +2039,7 @@ export const CLIENT_SCRIPT_PART = `
         '</div>' +
         '<div class="prov-add-body prov-edit-body">' + bodyHtml + '</div>' +
         '<div class="prov-add-foot">' +
-          '<span class="card-meta" style="font-size:11.5px;">管理账号、API Key、手动校准与显示状态</span>' +
+          '<span class="card-meta" style="font-size:11.5px;">管理账号、API Key 与显示状态</span>' +
           '<button type="button" class="btn xs primary" id="provEditModalDone">完成</button>' +
         '</div>' +
       '</div>' +
@@ -2160,7 +2056,7 @@ export const CLIENT_SCRIPT_PART = `
       allItems.push({
         id: x.id, name: x.name, adapter: x.adapter, enabled: Boolean(x.enabled),
         detected: Boolean(det?.detected), sources: det?.sources || [],
-        quotaMode: det?.quotaMode || (x.adapter === "balance_api" ? "余额 API" : "手动校准"),
+        quotaMode: det?.quotaMode || (x.adapter === "balance_api" ? "官方余额 API" : (x.adapter === "unavailable" ? "查不到" : "自动通道")),
         isCustom: !presetIds.has(x.id),
       });
     }
@@ -3286,57 +3182,7 @@ export const CLIENT_SCRIPT_PART = `
         toast("绑定失败：" + (err?.message || err));
       }
     });
-    portal.querySelector("#provEditCalSaveBtn")?.addEventListener("click", async () => {
-      const p = provCfg.providers.find(x => x.id === provEditModalPid);
-      if (!p) return;
-      const label = (portal.querySelector("#provEditCalLabel")?.value || "").trim() || "周限额";
-      const pctInp = portal.querySelector("#provEditCalPct");
-      const pctRaw = (pctInp?.value || "").trim();
-      const credRemRaw = (portal.querySelector("#provEditCredRem")?.value || "").trim();
-      const credTotRaw = (portal.querySelector("#provEditCredTot")?.value || "").trim();
-      const credUnit = (portal.querySelector("#provEditCredUnit")?.value || "").trim() || "积分";
-      const hasPct = pctRaw !== "" && Number.isFinite(Number(pctRaw));
-      const hasCred = credRemRaw !== "" && Number.isFinite(Number(credRemRaw));
-      if (!hasPct && !hasCred) {
-        toast("请填写「已用 %」或「剩余积分」");
-        pctInp?.focus();
-        return;
-      }
-      const reset = portal.querySelector("#provEditCalReset")?.value || "";
-      const planEl = portal.querySelector("#provEditCalPlan");
-      const plan = planEl ? (planEl.value || "").trim() : undefined;
-      const secLabel = (portal.querySelector("#provEditCal2Label")?.value || "").trim() || "5h 窗口";
-      const secPctRaw = (portal.querySelector("#provEditCal2Pct")?.value || "").trim();
-      const secReset = portal.querySelector("#provEditCal2Reset")?.value || "";
-      const payload = {
-        providerId: p.id, accountId: p.activeAccountId, label,
-        ...(hasPct ? { usedPercent: Number(pctRaw) } : {}),
-        ...(hasCred ? { creditsRemaining: Number(credRemRaw), creditsTotal: credTotRaw !== "" ? Number(credTotRaw) : null, creditsUnit: credUnit } : {}),
-        resetAt: reset ? new Date(reset).toISOString() : "",
-        ...(plan !== undefined ? { plan } : {}),
-      };
-      if (secPctRaw !== "") {
-        payload.secondaryLabel = secLabel;
-        payload.secondaryUsedPercent = Number(secPctRaw) || 0;
-        payload.secondaryResetAt = secReset ? new Date(secReset).toISOString() : "";
-      }
-      const r = await api("/api/cooperation/providers/calibrate", { method: "POST", body: JSON.stringify(payload) });
-      if (r?.config) provCfg = r.config;
-      if (r?.snapshot) provSnapCache[p.id + ":" + p.activeAccountId] = r.snapshot;
-      provSaveLocalCache();
-      toast("已校准");
-      provRender();
-    });
-    portal.querySelector("#provEditCalClearBtn")?.addEventListener("click", async () => {
-      const p = provCfg.providers.find(x => x.id === provEditModalPid);
-      if (!p) return;
-      const r = await api("/api/cooperation/providers/calibrate", { method: "POST", body: JSON.stringify({ providerId: p.id, accountId: p.activeAccountId, clear: true }) });
-      if (r?.config) provCfg = r.config;
-      if (r?.snapshot) provSnapCache[p.id + ":" + p.activeAccountId] = r.snapshot;
-      provSaveLocalCache();
-      toast("已清除校准");
-      provRender();
-    });
+    // B3: Edit modal manual calibration handlers deleted
     portal.querySelector("#provEditDelAcctBtn")?.addEventListener("click", async () => {
       const p = provCfg.providers.find(x => x.id === provEditModalPid);
       if (!p) return;
@@ -3597,32 +3443,6 @@ export const CLIENT_SCRIPT_PART = `
       await provFetchOne(pid, true);
       toast("✓ 已刷新");
     });
-    root.querySelectorAll("[data-prov-muse-sync]").forEach(b => b.onclick = async () => {
-      const pid = b.dataset.provMuseSync;
-      const p = provCfg.providers.find(x => x.id === pid);
-      const acct = p ? (p.accounts.find(a => a.id === p.activeAccountId) || p.accounts[0]) : null;
-      provOpenMenuPid = "";
-      toast("正在从 Muse.app 同步…");
-      try {
-        const res = await provApplyNativeMuseSync(p, acct, false);
-        if (res && res.ok) {
-          toast("✓ 已从 Muse.app 同步：已用 " + res.used_pct + "%");
-        } else {
-          toast(res?.hint || "同步 Muse.app 用量失败");
-        }
-      } catch (e) {
-        toast("同步 Muse.app 用量失败：" + (e?.message || e));
-      } finally {
-        provRender();
-      }
-    });
-    root.querySelectorAll("[data-prov-toggle-cal]").forEach(b => b.onclick = () => {
-      const pid = b.dataset.provToggleCal;
-      provOpenMenuPid = "";
-      provExpandedOverrides.set(pid, true);
-      if (provCalOpenSet.has(pid)) provCalOpenSet.delete(pid); else provCalOpenSet.add(pid);
-      provRender();
-    });
     root.querySelectorAll("[data-prov-toggle-key]").forEach(b => b.onclick = () => {
       const pid = b.dataset.provToggleKey;
       provOpenMenuPid = "";
@@ -3690,7 +3510,6 @@ export const CLIENT_SCRIPT_PART = `
       provOpenMenuPid = "";
       provKeyEditOpenSet.delete(pid);
       provAddAcctOpenSet.delete(pid);
-      provCalOpenSet.delete(pid);
       const curId = p.activeAccountId;
       await api("/api/cooperation/providers/key", { method: "POST", body: JSON.stringify({ providerId: pid, accountId: curId, key: "" }) }).catch(() => {});
       delete provSnapCache[pid + ":" + curId];
@@ -3743,54 +3562,6 @@ export const CLIENT_SCRIPT_PART = `
       toast("已清除该账号 API Key");
       provRender();
       await provFetchOne(pid, true);
-    });
-    root.querySelectorAll("[data-prov-cal-save]").forEach(b => b.onclick = async () => {
-      const pid = b.dataset.provCalSave;
-      const p = provCfg.providers.find(x => x.id === pid);
-      if (!p) return;
-      const label = (root.querySelector('[data-prov-cal-label="' + pid + '"]')?.value || "").trim() || "周限额";
-      const pctInp = root.querySelector('[data-prov-cal-pct="' + pid + '"]');
-      const pctRaw = (pctInp?.value || "").trim();
-      if (pctRaw === "" || !Number.isFinite(Number(pctRaw))) {
-        toast("请先填写「已用 %」（0–100）");
-        pctInp?.focus();
-        return;
-      }
-      const reset = root.querySelector('[data-prov-cal-reset="' + pid + '"]')?.value || "";
-      const planEl = root.querySelector('[data-prov-cal-plan="' + pid + '"]');
-      const plan = planEl ? (planEl.value || "").trim() : undefined;
-      const secLabel = (root.querySelector('[data-prov-cal2-label="' + pid + '"]')?.value || "").trim() || "5h 窗口";
-      const secPctRaw = (root.querySelector('[data-prov-cal2-pct="' + pid + '"]')?.value || "").trim();
-      const secReset = root.querySelector('[data-prov-cal2-reset="' + pid + '"]')?.value || "";
-      const payload = {
-        providerId: pid, accountId: p.activeAccountId, label,
-        usedPercent: Number(pctRaw), resetAt: reset ? new Date(reset).toISOString() : "",
-        ...(plan !== undefined ? { plan } : {}),
-      };
-      if (secPctRaw !== "") {
-        payload.secondaryLabel = secLabel;
-        payload.secondaryUsedPercent = Number(secPctRaw) || 0;
-        payload.secondaryResetAt = secReset ? new Date(secReset).toISOString() : "";
-      }
-      const r = await api("/api/cooperation/providers/calibrate", { method: "POST", body: JSON.stringify(payload) });
-      provCfg = r.config;
-      provSnapCache[pid + ":" + p.activeAccountId] = r.snapshot;
-      provCalOpenSet.delete(pid);
-      provSaveLocalCache();
-      toast("已校准");
-      provRender();
-    });
-    root.querySelectorAll("[data-prov-cal-clear]").forEach(b => b.onclick = async () => {
-      const pid = b.dataset.provCalClear;
-      const p = provCfg.providers.find(x => x.id === pid);
-      if (!p) return;
-      const r = await api("/api/cooperation/providers/calibrate", { method: "POST", body: JSON.stringify({ providerId: pid, accountId: p.activeAccountId, clear: true }) });
-      provCfg = r.config;
-      provSnapCache[pid + ":" + p.activeAccountId] = r.snapshot;
-      provCalOpenSet.delete(pid);
-      provSaveLocalCache();
-      toast("已清除校准");
-      provRender();
     });
   }
 

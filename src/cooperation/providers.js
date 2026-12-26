@@ -26,19 +26,40 @@ const KEYCHAIN_SERVICE = "com.gemini.cooperation.providers";
 export const PRESET_PROVIDERS = [
   { id: "gemini", name: "Gemini", adapter: "gemini_existing", baseUrl: "" },
   { id: "openai", name: "GPT / Codex", adapter: "balance_api", baseUrl: "https://api.openai.com" },
-  { id: "anthropic", name: "Claude", adapter: "manual", baseUrl: "https://api.anthropic.com" },
+  { id: "anthropic", name: "Claude", adapter: "local_auto", baseUrl: "https://api.anthropic.com" },
   { id: "xai", name: "Grok", adapter: "balance_api", baseUrl: "https://api.x.ai" },
   { id: "moonshot", name: "Kimi", adapter: "balance_api", baseUrl: "https://api.moonshot.cn" },
   { id: "deepseek", name: "DeepSeek", adapter: "balance_api", baseUrl: "https://api.deepseek.com" },
   { id: "zhipu", name: "GLM", adapter: "balance_api", baseUrl: "https://open.bigmodel.cn" },
-  { id: "muse", name: "Muse", adapter: "muse_app", baseUrl: "" },
 ];
 
-const AUTH_TYPES = new Set(["api_key", "oauth_cli", "session_ref", "manual"]);
+export const AUTH_TYPES = new Set(["api_key", "oauth_cli", "session_ref"]);
+const VALID_ADAPTERS = new Set(["gemini_existing", "balance_api", "opencode_go", "local_auto", "unavailable"]);
+export const UNAVAILABLE_PROVIDER_IDS = new Set([
+  "muse", "trae", "siliconflow", "qwen", "zed", "cherry-cloud", "lmstudio-cloud",
+]);
+// No-quota local/BYOK tools: strictly excluded from quota accounts & add-account lists (dispatch/scan only)
+export const NO_QUOTA_TOOL_IDS = new Set([
+  "cline", "aider", "goose", "klaus", "cherry-studio", "lm-studio", "ollama", "ollama-app", "hunyuan",
+]);
+
 function defaultAuthType(adapter) {
-  if (adapter === "gemini_existing") return "oauth_cli";
+  if (adapter === "gemini_existing" || adapter === "local_auto") return "oauth_cli";
   if (adapter === "balance_api" || adapter === "opencode_go") return "api_key";
-  return "manual";
+  return "session_ref";
+}
+
+function resolveAdapterForId(id, rawAdapter) {
+  if (id === "gemini") return "gemini_existing";
+  if (UNAVAILABLE_PROVIDER_IDS.has(id)) return "unavailable";
+  if (id === "opencode" || id === "opencode-go") return "opencode_go";
+  if (id === "bailian-plan" || id === "anthropic" || id === "claude" || id === "muse-code" || id === "workbuddy" || id === "cursor" || id === "github-copilot" || id === "windsurf" || id === "kiro" || id === "command-code") {
+    return "local_auto";
+  }
+  if (VALID_ADAPTERS.has(rawAdapter)) return rawAdapter;
+  if (rawAdapter === "muse_app") return "unavailable";
+  if (rawAdapter === "manual") return "local_auto";
+  return "balance_api";
 }
 
 function dataDir() {
@@ -130,21 +151,100 @@ function sanitizeCalibration(cal) {
 
 function defaultConfig() {
   return {
-    version: 1,
+    version: 2,
     activeProviderId: "gemini",
     providers: PRESET_PROVIDERS.map((p, i) => ({
       ...p,
-      enabled: p.id === "gemini" || p.id === "muse",
+      enabled: p.id === "gemini",
       order: i + 1,
       activeAccountId: `${p.id}-main`,
       accounts: [{
         id: `${p.id}-main`,
         label: "主账号",
-        plan: p.id === "muse" ? "免费版" : "",
+        plan: "",
         authType: defaultAuthType(p.adapter),
         authRef: `keychain:quota:${p.id}-main`,
       }],
     })),
+  };
+}
+
+/**
+ * Pure one-time B3 migration (v1 -> v2):
+ * - Removes all manual calibration values.
+ * - Drops manual-only accounts that have NO pasted Key and NO auto-discovery fingerprint/slotRef.
+ * - Preserves ALL pasted API Keys (authType -> "api_key") and confirmed discovered accounts.
+ * - Retires legacy `manual` & `muse_app` adapters and `authType: "manual"`.
+ */
+export function migrateLegacyProvidersConfig(raw, { hasSecretFn = hasAccountSecret } = {}) {
+  if (!raw || typeof raw !== "object" || !Array.isArray(raw.providers)) {
+    return { migrated: false, config: defaultConfig(), stats: { removedCalibrations: 0, removedManualAccounts: 0, preservedKeys: 0 } };
+  }
+  const stats = { removedCalibrations: 0, removedManualAccounts: 0, preservedKeys: 0 };
+  const needsMigration = Number(raw.version || 1) < 2 || raw.providers.some((p) =>
+    p?.adapter === "manual" || p?.adapter === "muse_app" || NO_QUOTA_TOOL_IDS.has(String(p?.id || "").toLowerCase()) ||
+    (Array.isArray(p?.accounts) && p.accounts.some((a) => a?.calibration || a?.authType === "manual"))
+  );
+  if (!needsMigration) {
+    return { migrated: false, config: sanitizeConfig(raw), stats };
+  }
+
+  const nextProviders = [];
+  for (const p of raw.providers) {
+    const id = String(p?.id || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "");
+    if (!id || NO_QUOTA_TOOL_IDS.has(id)) continue;
+    const adapter = resolveAdapterForId(id, p.adapter);
+    const keptAccounts = [];
+    for (const a of Array.isArray(p.accounts) ? p.accounts : []) {
+      if (!a || !a.id) continue;
+      if (a.calibration) stats.removedCalibrations += 1;
+      const authRef = String(a.authRef || `keychain:quota:${a.id}`);
+      const hasKey = Boolean(hasSecretFn(authRef));
+      const hasDiscovered = Boolean(a.fingerprint || a.slotRef || a.sourceTool);
+      if (hasKey) stats.preservedKeys += 1;
+      const isPureManual = a.authType === "manual" && !hasKey && !hasDiscovered;
+      if (isPureManual && id !== "gemini") {
+        stats.removedManualAccounts += 1;
+        continue;
+      }
+      const nextAuthType = hasKey
+        ? "api_key"
+        : (AUTH_TYPES.has(a.authType) ? a.authType : defaultAuthType(adapter));
+      const cleaned = {
+        id: String(a.id).trim(),
+        label: String(a.label || "主账号").slice(0, 40),
+        plan: String(a.plan || "").slice(0, 20),
+        authType: nextAuthType,
+        authRef,
+        ...(a.fingerprint ? { fingerprint: String(a.fingerprint).slice(0, 32) } : {}),
+        ...(a.slotRef ? { slotRef: String(a.slotRef).slice(0, 120) } : {}),
+        ...(a.sourceTool ? { sourceTool: String(a.sourceTool).slice(0, 40) } : {}),
+      };
+      keptAccounts.push(cleaned);
+    }
+
+    // Legacy Muse personal card: disable by default and never keep numeric card
+    const isLegacyMuse = id === "muse" && p.adapter === "muse_app";
+    if (!keptAccounts.length && !PRESET_PROVIDERS.some((x) => x.id === id)) {
+      continue;
+    }
+    const finalAccounts = keptAccounts.length
+      ? keptAccounts
+      : [{ id: `${id}-main`, label: "主账号", plan: "", authType: defaultAuthType(adapter), authRef: `keychain:quota:${id}-main` }];
+    nextProviders.push({
+      ...p,
+      id,
+      adapter,
+      enabled: isLegacyMuse ? false : (keptAccounts.length > 0 ? p.enabled !== false : false),
+      activeAccountId: finalAccounts.some((a) => a.id === p.activeAccountId) ? p.activeAccountId : finalAccounts[0].id,
+      accounts: finalAccounts,
+    });
+  }
+
+  return {
+    migrated: true,
+    config: sanitizeConfig({ ...raw, version: 2, providers: nextProviders }),
+    stats,
   };
 }
 
@@ -155,13 +255,11 @@ export function sanitizeConfig(raw) {
   const providers = [];
   for (const p of raw.providers) {
     const id = String(p?.id || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "");
-    if (!id || seen.has(id)) continue;
+    if (!id || seen.has(id) || NO_QUOTA_TOOL_IDS.has(id)) continue;
     seen.add(id);
-    const adapter = p.adapter === "oauth_quota" && id === "gemini"
-      ? "gemini_existing"
-      : (["gemini_existing", "balance_api", "manual", "muse_app", "opencode_go"].includes(p.adapter) ? p.adapter : "manual");
+    const adapter = resolveAdapterForId(id, p.adapter);
     const accounts = (Array.isArray(p.accounts) ? p.accounts : []).map((a) => {
-      const cal = sanitizeCalibration(a?.calibration);
+      // B3: calibration and authType "manual" are retired
       return {
         id: String(a?.id || `${id}-main`).trim(),
         label: String(a?.label || "主账号").slice(0, 40),
@@ -171,56 +269,47 @@ export function sanitizeConfig(raw) {
         ...(a?.fingerprint ? { fingerprint: String(a.fingerprint).slice(0, 32) } : {}),
         ...(a?.slotRef ? { slotRef: String(a.slotRef).slice(0, 120) } : {}),
         ...(a?.sourceTool ? { sourceTool: String(a.sourceTool).slice(0, 40) } : {}),
-        ...(cal ? { calibration: cal } : {}),
       };
     }).filter((a) => a.id);
     if (!accounts.length) {
       accounts.push({ id: `${id}-main`, label: "主账号", plan: "", authType: defaultAuthType(adapter), authRef: `keychain:quota:${id}-main` });
     }
-    // Migrate legacy Muse placeholder account named "免费版" (a plan tier, not an account):
-    // if user already added a real account, carry over its calibration/plan and drop the placeholder;
-    // otherwise rename the placeholder label to "主账号" while keeping plan = "免费版".
-    let finalAccounts = accounts;
-    if (id === "muse" || adapter === "muse_app") {
-      const placeholderIdx = finalAccounts.findIndex((a) => a.label === "免费版" && (a.id === "muse-main" || finalAccounts.length > 1));
-      if (placeholderIdx >= 0) {
-        if (finalAccounts.length > 1) {
-          const ph = finalAccounts[placeholderIdx];
-          const remaining = finalAccounts.filter((_, i) => i !== placeholderIdx);
-          const target = remaining.find((a) => a.id === p.activeAccountId) || remaining[0];
-          if (target) {
-            if (!target.calibration && ph.calibration) target.calibration = ph.calibration;
-            if (!target.plan && ph.plan) target.plan = ph.plan === "free" ? "免费版" : ph.plan;
-          }
-          finalAccounts = remaining;
-        } else {
-          finalAccounts[0] = {
-            ...finalAccounts[0],
-            label: "主账号",
-            plan: !finalAccounts[0].plan || finalAccounts[0].plan === "free" ? "免费版" : finalAccounts[0].plan,
-          };
-        }
-      }
-    }
     providers.push({
-      id, name: String(p.name || id).slice(0, 30),
+      id,
+      name: String(p.name || id).slice(0, 30),
       adapter,
       baseUrl: String(p.baseUrl || "").slice(0, 200),
       enabled: p.enabled !== false,
       order: Number(p.order) || providers.length + 1,
-      activeAccountId: finalAccounts.some((a) => a.id === p.activeAccountId) ? p.activeAccountId : finalAccounts[0].id,
-      accounts: finalAccounts,
+      activeAccountId: accounts.some((a) => a.id === p.activeAccountId) ? p.activeAccountId : accounts[0].id,
+      accounts,
     });
   }
   if (!providers.length) return base;
   providers.sort((a, b) => a.order - b.order);
-  return { version: 1, activeProviderId: providers.some((p) => p.id === raw.activeProviderId) ? raw.activeProviderId : providers[0].id, providers };
+  return { version: 2, activeProviderId: providers.some((p) => p.id === raw.activeProviderId) ? raw.activeProviderId : providers[0].id, providers };
 }
 function clampPct(v) { const n = Number(v); return Number.isFinite(n) ? Math.min(100, Math.max(0, n)) : 0; }
 
 export function loadProvidersConfig() {
-  try { return sanitizeConfig(JSON.parse(fs.readFileSync(providersConfigPath(), "utf8"))); }
-  catch { return defaultConfig(); }
+  const cfgPath = providersConfigPath();
+  let raw;
+  try {
+    raw = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+  } catch {
+    return defaultConfig();
+  }
+  const res = migrateLegacyProvidersConfig(raw);
+  if (res.migrated) {
+    try {
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+      const backupPath = path.join(dataDir(), `providers.pre-b3-backup-${stamp}.json`);
+      fs.mkdirSync(dataDir(), { recursive: true });
+      fs.writeFileSync(backupPath, JSON.stringify(raw, null, 2), { encoding: "utf8", mode: 0o600 });
+      saveProvidersConfig(res.config);
+    } catch {}
+  }
+  return res.config;
 }
 export function saveProvidersConfig(cfg) {
   const clean = sanitizeConfig(cfg);
@@ -324,19 +413,25 @@ function getAccountSecret(authRef) {
 export const EXTRA_DETECTABLE_PROVIDERS = [
   { id: "kimi-code", name: "Kimi Code", adapter: "balance_api", baseUrl: "https://api.kimi.com/coding/v1" },
   { id: "zai", name: "Z.ai", adapter: "balance_api", baseUrl: "https://api.z.ai" },
-  { id: "bailian-plan", name: "Bailian Plan", adapter: "balance_api", baseUrl: "https://coding.dashscope.aliyuncs.com" },
+  { id: "bailian-plan", name: "Bailian Plan", adapter: "local_auto", baseUrl: "https://coding.dashscope.aliyuncs.com" },
   { id: "minimax", name: "MiniMax", adapter: "balance_api", baseUrl: "https://api.minimax.cn" },
-  { id: "qwen", name: "Qwen 通义", adapter: "balance_api", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode" },
   { id: "openrouter", name: "OpenRouter", adapter: "balance_api", baseUrl: "https://openrouter.ai/api" },
-  { id: "siliconflow", name: "SiliconFlow", adapter: "balance_api", baseUrl: "https://api.siliconflow.cn" },
   { id: "opencode", name: "OpenCode Go", adapter: "opencode_go", baseUrl: "https://opencode.ai/zen/go/v1" },
-  { id: "command-code", name: "Command Code", adapter: "manual", baseUrl: "" },
-  { id: "github-copilot", name: "GitHub Copilot", adapter: "manual", baseUrl: "" },
-  { id: "cursor", name: "Cursor", adapter: "manual", baseUrl: "" },
-  { id: "windsurf", name: "Windsurf", adapter: "manual", baseUrl: "" },
-  { id: "trae", name: "Trae", adapter: "manual", baseUrl: "" },
-  { id: "kiro", name: "Kiro", adapter: "manual", baseUrl: "" },
-  { id: "workbuddy", name: "WorkBuddy AI", adapter: "manual", baseUrl: "" },
+  { id: "muse-code", name: "Muse Code", adapter: "local_auto", baseUrl: "" },
+  { id: "command-code", name: "Command Code", adapter: "local_auto", baseUrl: "" },
+  { id: "github-copilot", name: "GitHub Copilot", adapter: "local_auto", baseUrl: "" },
+  { id: "cursor", name: "Cursor", adapter: "local_auto", baseUrl: "" },
+  { id: "windsurf", name: "Windsurf", adapter: "local_auto", baseUrl: "" },
+  { id: "kiro", name: "Kiro", adapter: "local_auto", baseUrl: "" },
+  { id: "workbuddy", name: "WorkBuddy AI", adapter: "local_auto", baseUrl: "" },
+  // Unavailable-quota providers: 1-line explanation + official deep link only (no numeric card)
+  { id: "muse", name: "Muse（个人版）", adapter: "unavailable", baseUrl: "" },
+  { id: "trae", name: "Trae", adapter: "unavailable", baseUrl: "" },
+  { id: "siliconflow", name: "SiliconFlow", adapter: "unavailable", baseUrl: "https://api.siliconflow.cn" },
+  { id: "qwen", name: "Qwen 通义", adapter: "unavailable", baseUrl: "" },
+  { id: "zed", name: "Zed", adapter: "unavailable", baseUrl: "" },
+  { id: "cherry-cloud", name: "Cherry Cloud", adapter: "unavailable", baseUrl: "" },
+  { id: "lmstudio-cloud", name: "LM Studio 云", adapter: "unavailable", baseUrl: "" },
 ];
 
 function findCliBinaryInPath(binNameOrList, { platform = process.platform, env = process.env, home = homeDir(), systemDirs = null } = {}) {
@@ -406,9 +501,9 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
       id: "anthropic",
       name: "Claude",
       agentId: "claude",
-      adapter: "manual",
+      adapter: "local_auto",
       baseUrl: "https://api.anthropic.com",
-      quotaMode: "本地配置/对话检测 + 校准",
+      quotaMode: "本地登录自动查 5h/周限额",
       checks: isHermetic ? [] : [
         ["~/.claude/settings.json", pathExists(path.join(home, ".claude", "settings.json"))],
         ["~/.claude", pathExists(path.join(home, ".claude"))],
@@ -420,17 +515,15 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
       ],
     },
     {
-      id: "muse",
-      name: "Muse",
-      adapter: "muse_app",
+      id: "muse-code",
+      name: "Muse Code",
+      adapter: "local_auto",
       baseUrl: "",
-      quotaMode: isWin ? "手动校准" : "Muse.app 无感同步",
-      checks: isHermetic ? [] : (isWin
-        ? [["Muse", pathExists(winAppPath("Muse", "Muse.exe")) || pathExists(path.join(appData, "Muse"))]]
-        : [
-            ["Muse.app", pathExists(appPath("Muse.app"))],
-            ["Application Support/Muse", pathExists(path.join(home, "Library", "Application Support", "Muse"))],
-          ]),
+      quotaMode: "官方 CLI 额度",
+      extra: true,
+      checks: isHermetic ? [] : [
+        ["muse CLI", cliHit("muse")],
+      ],
     },
     {
       id: "deepseek",
@@ -525,9 +618,9 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
     {
       id: "siliconflow",
       name: "SiliconFlow",
-      adapter: "balance_api",
+      adapter: "unavailable",
       baseUrl: "https://api.siliconflow.cn",
-      quotaMode: "官方余额 API",
+      quotaMode: "查不到",
       extra: true,
       checks: isHermetic ? [] : [
         ["SILICONFLOW_API_KEY", Boolean(env.SILICONFLOW_API_KEY)],
@@ -539,7 +632,7 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
       name: "Grok",
       adapter: "balance_api",
       baseUrl: "https://api.x.ai",
-      quotaMode: "Key 连通性 + 校准",
+      quotaMode: "官方管理 Key / SuperGrok",
       checks: isHermetic ? [] : [
         ["grok CLI", cliHit("grok")],
         ["~/.xai", pathExists(path.join(home, ".xai")) || pathExists(path.join(home, ".grok"))],
@@ -551,9 +644,9 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
       id: "cursor",
       name: "Cursor",
       agentId: "cursor",
-      adapter: "manual",
+      adapter: "local_auto",
       baseUrl: "",
-      quotaMode: "本机检测 + 订阅校准",
+      quotaMode: "本机登录自动查",
       extra: true,
       checks: isHermetic ? [] : [
         ["cursor-agent CLI", cliHit(["cursor-agent", "cursor"])],
@@ -572,9 +665,9 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
     {
       id: "windsurf",
       name: "Windsurf",
-      adapter: "manual",
+      adapter: "local_auto",
       baseUrl: "",
-      quotaMode: "本机检测 + 订阅校准",
+      quotaMode: "本机缓存只读",
       extra: true,
       checks: isHermetic ? [] : [
         ...(isWin
@@ -586,9 +679,9 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
     {
       id: "trae",
       name: "Trae",
-      adapter: "manual",
+      adapter: "unavailable",
       baseUrl: "",
-      quotaMode: "本机检测 + 订阅校准",
+      quotaMode: "查不到",
       extra: true,
       checks: isHermetic ? [] : [
         ...(isWin
@@ -600,9 +693,9 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
     {
       id: "kiro",
       name: "Kiro",
-      adapter: "manual",
+      adapter: "local_auto",
       baseUrl: "",
-      quotaMode: "本机检测 + 订阅校准",
+      quotaMode: "官方 CLI 额度",
       extra: true,
       checks: isHermetic ? [] : [
         ...(isWin
@@ -614,9 +707,9 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
     {
       id: "workbuddy",
       name: "WorkBuddy AI",
-      adapter: "manual",
+      adapter: "local_auto",
       baseUrl: "",
-      quotaMode: "本机检测 + 订阅校准",
+      quotaMode: "积分接口（国内/国际）",
       extra: true,
       checks: isHermetic ? [] : [
         ...(isWin
@@ -653,9 +746,9 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
       id: "command-code",
       name: "Command Code",
       agentId: "command-code",
-      adapter: "manual",
+      adapter: "local_auto",
       baseUrl: "",
-      quotaMode: "无官方额度接口 · 支持手动校准",
+      quotaMode: "本机登录自动查",
       extra: true,
       checks: isHermetic ? [] : [
         ["command-code CLI", cliHit(["command-code", "commandCode", ...(isWin ? [] : ["cmd"])])],
@@ -667,13 +760,13 @@ export function scanInstalledProviders({ homeOverride = "", appsDirOverride = ""
       id: "github-copilot",
       name: "GitHub Copilot",
       agentId: "copilot",
-      adapter: "manual",
+      adapter: "local_auto",
       baseUrl: "",
-      quotaMode: "本机 CLI 检测 · 支持手动校准",
+      quotaMode: "本机登录自动查",
       extra: true,
       checks: isHermetic ? [] : [
         ["copilot CLI", cliHit("copilot")],
-        ["~/.config/github-copilot", pathExists(path.join(home, ".config", "github-copilot"))],
+        ["~/.config/github-copilot", pathExists(path.join(home, ".config/github-copilot"))],
       ],
     },
   ];
@@ -1784,21 +1877,34 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
     return enriched;
   };
   const base = { providerId: provider.id, accountId: account.id, plan: account.plan || "", windows: [], balance: null, updatedAt: new Date().toISOString() };
+  const pid = String(provider.id || "").trim().toLowerCase();
   if (provider.adapter === "gemini_existing") {
     return { ...base, source: "gemini_existing", note: "Gemini 账号与双周期额度见上方主面板" };
   }
-  const calWins = calibrationWindows(account);
-  const calCredits = sanitizeCredits(account.calibration?.credits) || null;
-  const calNote = account.calibration?.syncedAt
-    ? `手动校准于 ${account.calibration.syncedAt.slice(0, 16).replace("T", " ")}`
-    : "手动校准";
+  // B3: Unavailable providers never call deprecated APIs and never show guessed numbers
+  if (UNAVAILABLE_PROVIDER_IDS.has(pid) || provider.adapter === "unavailable" || provider.adapter === "muse_app") {
+    return {
+      ...base,
+      source: "unavailable",
+      status: "unavailable",
+      note: "这家查不到额度，cooperation 不显示猜测数字。",
+    };
+  }
+  // B3: Bailian Plan API Key cannot query quota (will use official bl CLI in B7)
+  if (pid === "bailian-plan") {
+    return {
+      ...base,
+      source: "unavailable",
+      status: "unavailable",
+      note: "百炼套餐 API Key 无法查询额度，请使用百炼控制台查看。",
+    };
+  }
 
-  if (provider.adapter === "opencode_go" || provider.id === "opencode") {
+  if (provider.adapter === "opencode_go" || pid === "opencode") {
     const vaultKey = getAccountSecret(account.authRef);
     const localHit = vaultKey ? { key: "", path: "" } : readOpenCodeLocalKey();
     const key = vaultKey || localHit.key;
     if (!key) {
-      if (calWins.length) return finalize({ ...base, plan: base.plan || "Go", source: "manual_sync", windows: calWins, note: calNote });
       return { ...base, plan: base.plan || "Go", source: "opencode_go", note: "粘贴 OpenCode Go API Key，或在本地执行 opencode auth login 后自动读取 5h / 7天 / 本月窗口" };
     }
     try {
@@ -1830,59 +1936,8 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
     }
   }
 
-  if (provider.adapter === "muse_app") {
-    const effHooks = hooks === undefined ? createDefaultMuseHooks() : hooks;
-    // Tier 1: cli_json (if a compliant local CLI hook returns structured quota)
-    if (typeof effHooks?.cliJson === "function") {
-      try {
-        const cliData = await effHooks.cliJson(provider, account);
-        if (cliData && Array.isArray(cliData.windows) && cliData.windows.length) {
-          return finalize({
-            ...base,
-            plan: String(cliData.plan || base.plan),
-            windows: cliData.windows.map((w) => ({
-              label: String(w.label || "周限额"),
-              usedPercent: clampPct(w.usedPercent),
-              resetAt: String(w.resetAt || ""),
-            })),
-            source: "cli_json",
-            note: "来自本地 CLI 额度输出",
-          });
-        }
-      } catch {
-        // Fall through to Tier 2
-      }
-    }
-    // Tier 2: local_estimate (expired-window auto-reset & local MCP activity hint)
-    if (typeof effHooks?.localEstimate === "function") {
-      try {
-        const est = await effHooks.localEstimate(provider, account);
-        if (est && Array.isArray(est.windows) && est.windows.length) {
-          return finalize({
-            ...base,
-            windows: est.windows.map((w) => ({
-              label: String(w.label || "周限额"),
-              usedPercent: clampPct(w.usedPercent),
-              resetAt: String(w.resetAt || ""),
-            })),
-            source: "local_estimate",
-            note: String(est.note || "按本地日志估算"),
-          });
-        }
-      } catch {
-        // Fall through to Tier 3
-      }
-    }
-    // Tier 3: native Muse.app AX sync or manual anchor calibration
-    if (!calWins.length) return { ...base, source: "manual", note: "需先下载安装 Muse.app 并登录；打开 Muse 设置自动无感同步，或点「手动同步 Muse」/ 手动校准周限额" };
-    if (account.calibration?.source === "muse_app_ax") {
-      const syncedHm = account.calibration.syncedAt ? account.calibration.syncedAt.slice(0, 16).replace("T", " ") : "";
-      return finalize({ ...base, source: "muse_app_ax", windows: calWins, note: syncedHm ? `已从 Muse.app 设置同步（${syncedHm}）` : "已从 Muse.app 设置同步" });
-    }
-    return finalize({ ...base, source: "manual_sync", windows: calWins, note: calNote });
-  }
-  if (provider.adapter === "manual") {
-    if (provider.id === "workbuddy") {
+  if (provider.adapter === "local_auto" || provider.adapter === "manual") {
+    if (pid === "workbuddy") {
       const wbToken = getAccountSecret(account.authRef);
       const isIntl = /workbuddy\.ai/i.test(String(provider.baseUrl || "")) || /国际|intl/i.test(String(account.plan || ""));
       if (wbToken) {
@@ -1894,7 +1949,7 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
                 usedPercent: clampPct(((wbRes.credits.total - wbRes.credits.remaining) / wbRes.credits.total) * 100),
                 resetAt: wbRes.resetAt || "",
               }]
-            : calWins;
+            : [];
           return finalize({
             ...base,
             plan: base.plan || wbRes.plan || (isIntl ? "国际版" : "国内版"),
@@ -1906,23 +1961,19 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
         }
         return {
           ...base,
-          ...(calCredits ? { credits: calCredits } : {}),
-          windows: calWins,
           source: "workbuddy_api",
           error: wbRes.error,
           note: `WorkBuddy 积分查询失败：${wbRes.error}`,
         };
       }
-      if (!calWins.length && !calCredits) {
-        return {
-          ...base,
-          source: "manual",
-          note: "需 WorkBuddy 登录态凭证才能查积分：点 ⋯ → 编辑粘贴 Access Token（国内/国际版均支持，仅存钥匙串），或展开手动校准录入积分",
-        };
-      }
-      return finalize({ ...base, source: "manual_sync", windows: calWins, ...(calCredits ? { credits: calCredits } : {}), note: calNote });
+      return {
+        ...base,
+        source: "unofficial",
+        status: "not_logged_in",
+        note: "需 WorkBuddy 登录态凭证才能查积分：点 ⋯ → 编辑粘贴 Access Token（国内/国际版均支持，仅存钥匙串）。",
+      };
     }
-    if (provider.id === "anthropic" || provider.id === "claude") {
+    if (pid === "anthropic" || pid === "claude") {
       const claudeLive = await fetchClaudeOAuthQuota(fetchImpl);
       if (claudeLive?.windows?.length) {
         return finalize({
@@ -1934,90 +1985,66 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
         });
       }
       const claudeLocal = probeClaudeLocalQuota();
-      if (claudeLocal) {
-        if (claudeLocal.windows.length && !calWins.length) {
-          return finalize({
-            ...base,
-            plan: base.plan || claudeLocal.plan,
-            windows: claudeLocal.windows,
-            source: "claude_local",
-            note: claudeLocal.note,
-          });
-        }
-        if (calWins.length) {
-          return finalize({
-            ...base,
-            plan: base.plan || claudeLocal.plan,
-            windows: calWins,
-            source: "manual_sync",
-            note: `${calNote} · ${claudeLocal.note}`,
-          });
-        }
-        return {
+      if (claudeLocal?.windows?.length) {
+        return finalize({
           ...base,
           plan: base.plan || claudeLocal.plan,
+          windows: claudeLocal.windows,
           source: "claude_local",
           note: claudeLocal.note,
-        };
+        });
       }
+      return {
+        ...base,
+        plan: base.plan || claudeLocal?.plan || "",
+        source: "claude_local",
+        status: "not_logged_in",
+        note: claudeLocal?.note || "未检测到 Claude Code 有效登录态，请在终端执行 claude login 后自动恢复。",
+      };
     }
-    if (!calWins.length && !calCredits) {
-      const scanned = scanInstalledProviders().find((x) => x.id === provider.id);
-      if (scanned?.detected) {
-        return {
-          ...base,
-          source: "local_detected",
-          note: `已检测到本机配置（${scanned.sources.slice(0, 2).join(" / ")}）；该工具无公开额度接口，可在「编辑」中手动校准百分比或积分`,
-        };
-      }
-      return { ...base, source: "manual", note: "无公开额度接口：点 ⋯ → 编辑，可手动校准百分比或积分" };
-    }
-    return finalize({ ...base, source: "manual_sync", windows: calWins, ...(calCredits ? { credits: calCredits } : {}), note: calNote });
+    return {
+      ...base,
+      source: "unavailable",
+      status: "unavailable",
+      note: "这家查不到额度，cooperation 不显示猜测数字。",
+    };
   }
-  // balance_api (supports official API balance, plan quota APIs, local Codex CLI/wham quota, AND subscription calibration windows)
-  const codexLive = (provider.id === "openai" || provider.id === "codex") ? await fetchCodexWhamQuota(fetchImpl) : null;
-  const codexLocal = (provider.id === "openai" || provider.id === "codex") ? probeCodexLocalQuota() : null;
-  const calSyncedMs = account.calibration?.syncedAt ? Date.parse(account.calibration.syncedAt) : 0;
-  const codexSyncedMs = codexLocal?.syncedAt ? Date.parse(codexLocal.syncedAt) : 0;
-  const preferCodexWindows = Boolean(codexLive?.windows?.length || (codexLocal?.windows?.length && (!calWins.length || codexSyncedMs > calSyncedMs)));
-  const effWindows = codexLive?.windows?.length ? codexLive.windows : (preferCodexWindows ? codexLocal.windows : calWins);
+  // balance_api (supports official API balance, plan quota APIs, and local Codex CLI/wham quota)
+  const codexLive = (pid === "openai" || pid === "codex") ? await fetchCodexWhamQuota(fetchImpl) : null;
+  const codexLocal = (pid === "openai" || pid === "codex") ? probeCodexLocalQuota() : null;
+  const effWindows = codexLive?.windows?.length ? codexLive.windows : (codexLocal?.windows?.length ? codexLocal.windows : []);
   const effPlan = base.plan || codexLive?.plan || codexLocal?.plan || "";
   const key = getAccountSecret(account.authRef);
   if (!key) {
     if (codexLive?.windows?.length) {
       return finalize({ ...base, plan: effPlan, source: "codex_local", windows: codexLive.windows, note: codexLive.note });
     }
-    if (preferCodexWindows) {
-      return finalize({ ...base, plan: effPlan, source: "codex_local", windows: effWindows, note: codexLocal.note });
-    }
-    if (calWins.length || calCredits) {
-      const note = codexLocal?.note ? `${calNote} · ${codexLocal.note}` : `${calNote}（如需同步 API 余额，也可在「编辑」中填独立 Key）`;
-      return finalize({ ...base, plan: effPlan, source: "manual_sync", windows: calWins, ...(calCredits ? { credits: calCredits } : {}), note });
+    if (codexLocal?.windows?.length) {
+      return finalize({ ...base, plan: effPlan, source: "codex_local", windows: codexLocal.windows, note: codexLocal.note });
     }
     if (codexLocal) {
       return { ...base, plan: effPlan, source: "codex_local", windows: [], note: codexLocal.note };
     }
-    return { ...base, source: "balance_api", note: "可填独立 API Key 查余额/套餐窗口，或在下方手动校准订阅额度" };
+    return { ...base, source: "balance_api", status: "not_logged_in", note: "请配置官方 API Key 以查询余额或套餐窗口。" };
   }
   const url = balanceUrl(provider, key);
   try {
     let res = await fetchImpl(url, { headers: { Authorization: `Bearer ${key}`, Accept: "application/json" }, signal: AbortSignal.timeout(10000) });
-    if (!res.ok && (provider.id === "zhipu" || provider.id === "zai") && (res.status === 401 || res.status === 403 || res.status === 404)) {
-      const siblingBase = provider.id === "zhipu" ? "https://api.z.ai" : "https://open.bigmodel.cn";
+    if (!res.ok && (pid === "zhipu" || pid === "zai") && (res.status === 401 || res.status === 403 || res.status === 404)) {
+      const siblingBase = pid === "zhipu" ? "https://api.z.ai" : "https://open.bigmodel.cn";
       const sibRes = await fetchImpl(`${siblingBase}/api/monitor/usage/quota/limit`, {
         headers: { Authorization: `Bearer ${key}`, Accept: "application/json" },
         signal: AbortSignal.timeout(8000),
       }).catch(() => null);
       if (sibRes && sibRes.ok) res = sibRes;
     }
-    if (!res.ok) return { ...base, plan: effPlan, windows: effWindows.map((w) => enrichWindowPace(w)), source: preferCodexWindows ? "codex_local" : "balance_api", error: `HTTP ${res.status}`, note: `查询失败 HTTP ${res.status}` };
+    if (!res.ok) return { ...base, plan: effPlan, windows: effWindows.map((w) => enrichWindowPace(w)), source: effWindows.length ? "codex_local" : "balance_api", error: `HTTP ${res.status}`, note: `查询失败 HTTP ${res.status}` };
     const data = await res.json();
     // Plan-window providers (GLM Coding Plan / Z.ai / Kimi Code / MiniMax Token Plan)
-    if (provider.id === "zhipu" || provider.id === "zai") {
+    if (pid === "zhipu" || pid === "zai") {
       const zPlan = parseZhipuPlanQuota(data);
-      if (zPlan) return finalize({ ...base, plan: effPlan || zPlan.plan, windows: zPlan.windows, source: "balance_api", note: provider.id === "zai" ? "Z.ai 官方套餐接口" : "智谱 GLM 官方套餐接口" });
-      // Auto-retry sibling host (open.bigmodel.cn <-> api.z.ai) if a user pasted domestic vs international key
-      const siblingBase = provider.id === "zhipu" ? "https://api.z.ai" : "https://open.bigmodel.cn";
+      if (zPlan) return finalize({ ...base, plan: effPlan || zPlan.plan, windows: zPlan.windows, source: "balance_api", note: pid === "zai" ? "Z.ai 官方套餐接口" : "智谱 GLM 官方套餐接口" });
+      const siblingBase = pid === "zhipu" ? "https://api.z.ai" : "https://open.bigmodel.cn";
       if (!String(provider.baseUrl || "").includes(siblingBase.replace("https://", ""))) {
         try {
           const sibRes = await fetchImpl(`${siblingBase}/api/monitor/usage/quota/limit`, {
@@ -2040,27 +2067,25 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
         } catch {}
       }
     }
-    if (provider.id === "kimi-code") {
+    if (pid === "kimi-code") {
       const kPlan = parseKimiCodeQuota(data);
       if (kPlan) return finalize({ ...base, plan: effPlan || kPlan.plan, windows: kPlan.windows, source: "balance_api", note: "Kimi Code 官方窗口接口" });
     }
-    if (provider.id === "minimax" && key.startsWith("sk-cp-")) {
+    if (pid === "minimax" && key.startsWith("sk-cp-")) {
       const mPlan = parseMiniMaxPlanQuota(data);
       if (mPlan) return finalize({ ...base, plan: effPlan || mPlan.plan, windows: mPlan.windows, source: "balance_api", note: "MiniMax Token Plan 官方接口" });
     }
-    const bal = parseBalance(provider.id, data);
+    const bal = parseBalance(pid, data);
     const note = bal.raw
-      ? (preferCodexWindows
+      ? (effWindows.length
           ? `${codexLocal?.note || ""} · Key 有效`
-          : ((calWins.length || calCredits)
-              ? `${calNote} · Key 有效`
-              : (provider.id === "zhipu" || provider.id === "zai")
-                ? "Key 可用（非 Coding Plan 订阅无窗口额度，开放平台无公开按量余额接口，可在「编辑」中手动校准）"
-                : "Key 可用；该厂商无公开余额接口，可在「编辑」中手动校准百分比或积分"))
-      : (calWins.length ? `官方余额接口 · ${calNote}` : "官方余额接口");
-    return finalize({ ...base, plan: effPlan, windows: effWindows, source: preferCodexWindows ? "codex_local" : "balance_api", balance: bal, ...(calCredits ? { credits: calCredits } : {}), note });
+          : (pid === "zhipu" || pid === "zai")
+            ? "Key 可用（仅 Coding Plan 订阅可查窗口额度，按量余额无公开接口）"
+            : "这家查不到额度，cooperation 不显示猜测数字。")
+      : "官方余额接口";
+    return finalize({ ...base, plan: effPlan, windows: effWindows, source: effWindows.length ? "codex_local" : "balance_api", balance: bal, note });
   } catch (e) {
-    return { ...base, plan: effPlan, windows: effWindows.map((w) => enrichWindowPace(w)), source: preferCodexWindows ? "codex_local" : "balance_api", error: String(e?.message || e).slice(0, 80), note: `查询失败：${String(e?.message || e).slice(0, 80)}` };
+    return { ...base, plan: effPlan, windows: effWindows.map((w) => enrichWindowPace(w)), source: effWindows.length ? "codex_local" : "balance_api", error: String(e?.message || e).slice(0, 80), note: `查询失败：${String(e?.message || e).slice(0, 80)}` };
   }
 }
 function balanceUrl(p, key = "") {
@@ -2071,8 +2096,7 @@ function balanceUrl(p, key = "") {
   if (p.id === "zhipu" || p.id === "zai") return `${b}/api/monitor/usage/quota/limit`;
   if (p.id === "minimax") return key.startsWith("sk-cp-") ? `${b}/v1/token_plan/remains` : `${b}/account/query_balance`;
   if (p.id === "openrouter") return `${b}/v1/credits`;
-  if (p.id === "siliconflow") return `${b}/v1/user/info`;
-  return `${b}/v1/models`; // connectivity check for Qwen / Grok / OpenAI API / custom
+  return `${b}/v1/models`; // connectivity check for OpenAI / xAI / custom
 }
 function parseBalance(id, data) {
   if (id === "deepseek" && Array.isArray(data?.balance_infos)) {
@@ -2088,10 +2112,6 @@ function parseBalance(id, data) {
     const total = Number(data.data.total_credits ?? 0);
     const used = Number(data.data.total_usage ?? 0);
     if (Number.isFinite(total)) return { amount: (Math.max(0, total - used)).toFixed(2), currency: "USD" };
-  }
-  if (id === "siliconflow" && data?.data) {
-    const amt = data.data.totalBalance ?? data.data.balance ?? null;
-    if (amt !== null && amt !== undefined) return { amount: amt, currency: "CNY" };
   }
   return { amount: null, currency: "", raw: "接口可达，该厂商无公开余额字段" };
 }

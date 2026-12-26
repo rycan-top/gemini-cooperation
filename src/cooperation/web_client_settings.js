@@ -3348,25 +3348,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       const actions = [];
       if (item.card_kind === "ai_studio") {
         actions.push('<button class="btn xs ghost" type="button" data-ai-studio-refresh="1" title="0-Token 检测 API Key 连通性">探测</button>');
-        actions.push('<button class="btn xs ghost" type="button" data-ai-studio-config="1">配置/校准</button>');
+        actions.push('<button class="btn xs ghost" type="button" data-ai-studio-config="1">配置</button>');
         if (item.url) actions.push('<a class="btn xs ghost" href="' + esc(item.url) + '" target="_blank" rel="noopener">账单 ↗</a>');
         if (item.usage_url) actions.push('<a class="btn xs ghost" href="' + esc(item.usage_url) + '" target="_blank" rel="noopener">用量 ↗</a>');
       } else {
-        if (item.trackable) {
-          actions.push(
-            '<button class="btn xs ghost" type="button" data-track-ent="' + esc(item.key) + '"' +
-              ' data-ent-title="' + esc(item.title || item.key) + '"' +
-              ' data-ent-unit="' + esc(item.unit || "") + '"' +
-              ' data-ent-period="' + esc(item.period || "month") + '"' +
-              ' data-ent-cap="' + esc(item.cap ?? "") + '"' +
-              ' data-ent-used="' + esc(item.used ?? "") + '"' +
-              ' data-ent-rem="' + esc(item.remaining ?? "") + '"' +
-              ' data-ent-reset="' + esc(item.reset_custom || "") + '"' +
-              ' data-ent-url="' + esc(item.url || "") + '"' +
-              ' data-ent-mode="' + esc(item.data_mode || "reference") + '"' +
-              '>校准</button>'
-          );
-        }
         if (item.url) actions.push('<a class="btn xs ghost" href="' + esc(item.url) + '" target="_blank" rel="noopener">官网 ↗</a>');
       }
       const rawPrimary = String(item.primary || "").replace(/^套餐参考[:：]\s*/, "");
@@ -3867,43 +3852,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       };
     }
 
-    const openGcpDialog = () => {
-      const dlg = document.getElementById("gcpBudgetDialog");
-      if (!dlg) return;
-      const cfg = latestQuotaData?.quota_config || data.quota_config || {};
-      const budInp = document.getElementById("qcfGcpBudget");
-      const usedInp = document.getElementById("qcfGcpUsed");
-      const billInp = document.getElementById("qcfGcpBillingId");
-      if (budInp) budInp.value = cfg.paid_api_monthly_usd > 0 ? String(cfg.paid_api_monthly_usd) : "";
-      if (usedInp) usedInp.value = cfg.paid_api_external_used_usd > 0 ? String(cfg.paid_api_external_used_usd) : "";
-      if (billInp) billInp.value = cfg.gcp_billing_account_id || "";
-      dlg.showModal();
-      budInp?.focus();
-    };
-    const openGcpBtn = document.getElementById("btnOpenGcpBudget");
-    if (openGcpBtn) openGcpBtn.onclick = openGcpDialog;
-    root.querySelectorAll("[data-gcp-config]").forEach((btn) => { btn.onclick = openGcpDialog; });
-
-    const runGcpSyncAction = async (btn) => {
-      const origText = btn ? btn.textContent : "";
-      if (btn) { btn.disabled = true; btn.textContent = "同步中…"; }
-      try {
-        const res = await api("/api/cooperation/quota/sync-gcp", { method: "POST", body: JSON.stringify({}) });
-        if (res?.quota) {
-          latestQuotaData = res.quota;
-          renderQuotaDashboard(res.quota);
-        }
-        toast(res?.message || (res?.ok ? "GCP 赠金账单已同步" : "未能自动同步结算账户，请点「校准」手动设置"));
-      } catch (err) {
-        toast("GCP 同步失败：" + err.message);
-      } finally {
-        if (btn) { btn.disabled = false; btn.textContent = origText; }
-      }
-    };
-    root.querySelectorAll("[data-gcp-sync]").forEach((btn) => {
-      btn.onclick = () => runGcpSyncAction(btn);
-    });
-
     const openAiStudioDialog = () => {
       const dlg = document.getElementById("aiStudioConfigDialog");
       if (!dlg) return;
@@ -3911,12 +3859,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       const hintEl = document.getElementById("aiStudioKeyStatusHint");
       const keyInp = document.getElementById("qcfAiStudioKey");
       const projInp = document.getElementById("qcfGcpProjectId");
-      const monInp = document.getElementById("qcfAiStudioMonthlyUsd");
-      const usedInp = document.getElementById("qcfAiStudioUsedUsd");
       const clrChk = document.getElementById("qcfClearAiStudioKey");
       if (hintEl) {
         hintEl.textContent = cfg.gemini_api_key_configured
-          ? ("当前 Key 来源：" + (cfg.gemini_api_key_source_label || "本地已配置") + (cfg.gemini_api_key_hint ? ("（" + cfg.gemini_api_key_hint + "）") : "") + "。纯 API Key 可做 0-Token 连通探测；查询项目请求数需 gcloud + Project ID，支出预算可在此手动校准。")
+          ? ("当前 Key 来源：" + (cfg.gemini_api_key_source_label || "本地已配置") + (cfg.gemini_api_key_hint ? ("（" + cfg.gemini_api_key_hint + "）") : "") + "。纯 API Key 可做 0-Token 连通探测；查询项目请求数需 gcloud + Project ID。")
           : "暂未检测到本地 Gemini API Key。输入 Key 后仅存 macOS 钥匙串，用于 0-Token 连通性检测，绝不消耗模型额度。";
       }
       if (keyInp) {
@@ -3924,8 +3870,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         keyInp.placeholder = cfg.gemini_api_key_bound ? "已保存独立 Key（留空保持不变）" : "留空则自动复用 gemini-api 钥匙串，或填新 Key";
       }
       if (projInp) projInp.value = cfg.gcp_project_id || "";
-      if (monInp) monInp.value = cfg.ai_studio_monthly_usd > 0 ? String(cfg.ai_studio_monthly_usd) : "";
-      if (usedInp) usedInp.value = cfg.ai_studio_used_usd > 0 ? String(cfg.ai_studio_used_usd) : "";
       if (clrChk) clrChk.checked = false;
       dlg.showModal();
     };
@@ -4283,66 +4227,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
         }
       };
     }
-
-    root.querySelectorAll("[data-track-ent]").forEach((btn) => {
-      btn.onclick = () => {
-        const dlg = document.getElementById("entitlementCalibrateDialog");
-        if (!dlg) return;
-        const key = btn.dataset.trackEnt || "";
-        const title = btn.dataset.entTitle || key;
-        const unit = btn.dataset.entUnit || "";
-        const period = btn.dataset.entPeriod || "month";
-        const capRaw = btn.dataset.entCap || "";
-        const usedRaw = btn.dataset.entUsed || "";
-        const remRaw = btn.dataset.entRem || "";
-        const resetRaw = btn.dataset.entReset || "";
-        const url = btn.dataset.entUrl || "";
-        const mode = btn.dataset.entMode || "reference";
-        const periodLabel = period === "day" ? "今日" : (period === "static" ? "当前" : "当前周期");
-        const unitSuffix = unit ? ("（" + unit + "）") : "";
-
-        const titleEl = document.getElementById("entCalTitle");
-        const urlEl = document.getElementById("entCalUrl");
-        const descEl = document.getElementById("entCalDesc");
-        const keyInp = document.getElementById("entCalKey");
-        const periodInp = document.getElementById("entCalPeriod");
-        const acctInp = document.getElementById("entCalAccountId");
-        const remLbl = document.getElementById("entCalRemLabel");
-        const usedLbl = document.getElementById("entCalUsedLabel");
-        const capLbl = document.getElementById("entCalCapLabel");
-        const remInp = document.getElementById("entCalRemaining");
-        const usedInp = document.getElementById("entCalUsed");
-        const capInp = document.getElementById("entCalCap");
-        const resetRow = document.getElementById("entCalResetRow");
-        const resetInp = document.getElementById("entCalResetText");
-        const clrBtn = document.getElementById("btnEntCalClear");
-
-        if (titleEl) titleEl.textContent = "校准 · " + title;
-        if (urlEl) {
-          if (url) { urlEl.href = url; urlEl.style.display = ""; }
-          else { urlEl.style.display = "none"; }
-        }
-        if (descEl) {
-          descEl.textContent = "填「" + periodLabel + "剩余」或「" + periodLabel + "已用」任一项即可，系统按上限自动换算。" + (period === "day" ? "跨日自动重置。" : (period === "month" ? "按订阅账单日重置，可顺手填官网显示的重置时间。" : ""));
-        }
-        if (keyInp) keyInp.value = key;
-        if (periodInp) periodInp.value = period;
-        if (acctInp) acctInp.value = acct.id || "";
-        if (remLbl) remLbl.textContent = periodLabel + "剩余" + unitSuffix;
-        if (usedLbl) usedLbl.textContent = periodLabel + "已用" + unitSuffix;
-        if (capLbl) capLbl.textContent = "周期上限" + unitSuffix;
-        if (capInp) capInp.value = capRaw;
-        if (remInp) remInp.value = remRaw;
-        if (usedInp) usedInp.value = usedRaw;
-        if (resetRow) resetRow.style.display = period === "static" ? "none" : "";
-        if (resetInp) resetInp.value = resetRaw;
-        if (clrBtn) clrBtn.style.display = mode === "manual" ? "" : "none";
-
-        dlg.showModal();
-        if (key === "google_one_storage") usedInp?.focus();
-        else remInp?.focus();
-      };
-    });
   }
 
   const quotaAccountForm = document.getElementById("quotaAccountForm");
@@ -4468,14 +4352,10 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       e.preventDefault();
       const keyVal = document.getElementById("qcfAiStudioKey")?.value?.trim() || "";
       const projVal = document.getElementById("qcfGcpProjectId")?.value?.trim() || "";
-      const monRaw = document.getElementById("qcfAiStudioMonthlyUsd")?.value?.trim() || "";
-      const usedRaw = document.getElementById("qcfAiStudioUsedUsd")?.value?.trim() || "";
       const clearKey = Boolean(document.getElementById("qcfClearAiStudioKey")?.checked);
       const body = {
         clear_gemini_api_key: clearKey,
         gcp_project_id: projVal,
-        ai_studio_monthly_usd: monRaw === "" ? "" : Number(monRaw),
-        ai_studio_used_usd: usedRaw === "" ? "" : Number(usedRaw),
       };
       if (keyVal && !clearKey) body.gemini_api_key = keyVal;
       try {
@@ -4539,76 +4419,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     });
   }
 
-  const entitlementCalibrateForm = document.getElementById("entitlementCalibrateForm");
-  if (entitlementCalibrateForm) {
-    entitlementCalibrateForm.onsubmit = async (e) => {
-      e.preventDefault();
-      const key = document.getElementById("entCalKey")?.value || "";
-      const period = document.getElementById("entCalPeriod")?.value || "month";
-      const account_id = document.getElementById("entCalAccountId")?.value || "";
-      const remRaw = document.getElementById("entCalRemaining")?.value?.trim() || "";
-      const usedRaw = document.getElementById("entCalUsed")?.value?.trim() || "";
-      const capRaw = document.getElementById("entCalCap")?.value?.trim() || "";
-      const resetRaw = document.getElementById("entCalResetText")?.value?.trim() || "";
-      if (!key) return;
-      const capNum = capRaw !== "" && Number.isFinite(Number(capRaw)) && Number(capRaw) > 0 ? Number(capRaw) : null;
-      if (remRaw === "" && usedRaw === "" && capNum === null) {
-        toast("请填写当前剩余、已用或周期上限");
-        return;
-      }
-      const payload = { key, period, account_id };
-      if (capNum !== null) payload.cap = capNum;
-      if (resetRaw !== "") payload.reset_text = resetRaw;
-      if (remRaw !== "") payload.remaining = Number(remRaw);
-      else if (usedRaw === "" && capNum !== null) {
-        payload.remaining = capNum;
-        payload.used = 0;
-      }
-      if (usedRaw !== "") payload.used = Number(usedRaw);
-      try {
-        const res = await api("/api/cooperation/quota/track", {
-          method: "POST",
-          body: JSON.stringify(payload),
-        });
-        document.getElementById("entitlementCalibrateDialog")?.close();
-        if (res?.quota) {
-          latestQuotaData = res.quota;
-          renderQuotaDashboard(res.quota);
-        } else {
-          await refreshQuotaPill(false);
-        }
-        toast("已保存手动校准");
-      } catch (err) {
-        toast("保存校准失败：" + err.message);
-      }
-    };
-  }
-
-  const btnEntCalClear = document.getElementById("btnEntCalClear");
-  if (btnEntCalClear) {
-    btnEntCalClear.onclick = async () => {
-      const key = document.getElementById("entCalKey")?.value || "";
-      const period = document.getElementById("entCalPeriod")?.value || "month";
-      const account_id = document.getElementById("entCalAccountId")?.value || "";
-      if (!key) return;
-      try {
-        const res = await api("/api/cooperation/quota/track", {
-          method: "POST",
-          body: JSON.stringify({ key, period, account_id, clear: true }),
-        });
-        document.getElementById("entitlementCalibrateDialog")?.close();
-        if (res?.quota) {
-          latestQuotaData = res.quota;
-          renderQuotaDashboard(res.quota);
-        } else {
-          await refreshQuotaPill(false);
-        }
-        toast("已清除该项手动校准");
-      } catch (err) {
-        toast("清除失败：" + err.message);
-      }
-    };
-  }
+  // B3: Entitlement manual calibration dialog & handlers removed (automatic channels only).
 
   const quotaPillBtn = document.getElementById("quotaPill");
   const quotaPopoverEl = document.getElementById("quotaPopover");

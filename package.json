@@ -1,6 +1,6 @@
 {
   "name": "gemini-cooperation",
-  "version": "1.5.23",
+  "version": "1.5.24",
   "description": "Cross-platform (macOS & Windows) Gemini Cooperation (Song & Ink-Wash UI, Quota Monitor, 44-Source AI News, Prompt/Session/Queue Manager) with optional local MCP Server",
   "license": "MIT",
   "repository": {

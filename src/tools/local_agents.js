@@ -119,7 +119,7 @@ export const AGENT_DICTIONARY = [
   },
   {
     id: "qwen", label: "Qwen Code CLI", kind: "cli", channel: "cli",
-    binNames: ["qwen"], providerId: "qwen", timeoutMs: 300_000,
+    binNames: ["qwen"], providerId: null, timeoutMs: 300_000,
     buildArgs: (prompt, model) => ["-p", prompt, ...(model ? ["-m", model] : [])],
   },
   {
@@ -201,7 +201,7 @@ export const AGENT_DICTIONARY = [
   {
     id: "trae", label: "Trae", kind: "desktop", channel: "none",
     bundleNames: ["Trae.app"], winExePaths: ["Trae/Trae.exe"],
-    providerId: "trae", timeoutMs: 300_000,
+    providerId: null, timeoutMs: 300_000,
     channelNote: "无公开派单通道，仅检测安装",
   },
   {
@@ -219,8 +219,8 @@ export const AGENT_DICTIONARY = [
   {
     id: "muse", label: "Muse", kind: "desktop", channel: "none",
     bundleNames: ["Muse.app"], winExePaths: ["Muse/Muse.exe"],
-    providerId: "muse", timeoutMs: 300_000,
-    channelNote: "无公开派单通道，仅检测安装",
+    providerId: null, timeoutMs: 300_000,
+    channelNote: "云端发起入口，非派单目标",
   },
   {
     id: "deepseek-desktop", label: "DeepSeek 桌面版", kind: "desktop", channel: "none",
@@ -249,7 +249,7 @@ export const AGENT_DICTIONARY = [
   {
     id: "qoder", label: "Qoder", kind: "desktop", channel: "none",
     bundleNames: ["Qoder.app"], winExePaths: ["Qoder/Qoder.exe"],
-    providerId: "qwen", timeoutMs: 300_000,
+    providerId: "qoder", timeoutMs: 300_000,
     channelNote: "无公开派单通道，仅检测安装",
   },
   {
@@ -400,25 +400,7 @@ async function loadQuotaByProvider() {
       }
     }
 
-    // Legacy fallback during B2 coexistence (removed in B3)
-    for (const p of cfg.providers || []) {
-      if (out[p.id]) continue;
-      const a = (p.accounts || []).find((x) => x.id === p.activeAccountId) || (p.accounts || [])[0];
-      if (!a) continue;
-      const c = a.calibration;
-      const windows = [];
-      if (c && Number.isFinite(Number(c.usedPercent))) {
-        windows.push({ label: c.label || "周限额", usedPercent: Number(c.usedPercent), resetAt: c.resetAt || null });
-        if (c.secondaryWindow && Number.isFinite(Number(c.secondaryWindow.usedPercent))) {
-          windows.push({
-            label: c.secondaryWindow.label || "5h 窗口",
-            usedPercent: Number(c.secondaryWindow.usedPercent),
-            resetAt: c.secondaryWindow.resetAt || null,
-          });
-        }
-      }
-      out[p.id] = { plan: a.plan || null, windows };
-    }
+    // B3: Removed calibration-based & log-estimate fallback; dispatch reads unified records only.
     return out;
   } catch {
     return {};

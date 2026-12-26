@@ -150,7 +150,7 @@ function inferProviderFromBaseUrl(baseUrl) {
   if (u.includes("dashscope")) return { id: "qwen", name: "通义千问", adapter: "balance_api", baseUrl: "https://dashscope.aliyuncs.com" };
   if (u.includes("x.ai")) return { id: "xai", name: "Grok", adapter: "balance_api", baseUrl: "https://api.x.ai" };
   if (u.includes("opencode.ai")) return { id: "opencode", name: "OpenCode Go", adapter: "opencode_go", baseUrl: "https://opencode.ai" };
-  if (u.includes("anthropic.com")) return { id: "anthropic", name: "Claude", adapter: "manual", baseUrl: "https://api.anthropic.com" };
+  if (u.includes("anthropic.com")) return { id: "anthropic", name: "Claude", adapter: "local_auto", baseUrl: "https://api.anthropic.com" };
   if (u.includes("openai.com")) return { id: "openai", name: "GPT", adapter: "manual", baseUrl: "https://api.openai.com" };
   return null;
 }
@@ -304,7 +304,7 @@ export function discoverLocalAccounts({
         sourceTool: "Claude Code",
         identityLabel,
         plan: `代理 (${proxyHost})`,
-        authKind: "manual",
+        authKind: "session_ref",
         slotRef,
         status: "proxy",
         statusNote: `检测到 ~/.claude/settings.json 指向 ${proxyHost}（非 Anthropic 官方订阅），可点击「导入配置」直接导入该 Key 查余额`,
@@ -639,7 +639,7 @@ export function autoSyncDiscoveredAccounts({
       prov = {
         id: cand.providerId,
         name: cand.providerName || cand.providerId,
-        adapter: cand.providerId === "opencode" ? "opencode_go" : "manual",
+        adapter: cand.providerId === "opencode" ? "opencode_go" : "local_auto",
         baseUrl: "",
         enabled: true,
         order: cfg.providers.length + 1,
@@ -669,7 +669,7 @@ export function autoSyncDiscoveredAccounts({
         id: aid,
         label: cand.identityLabel.slice(0, 40),
         plan: String(cand.plan || "").slice(0, 20),
-        authType: cand.authKind === "cli_slot" ? "oauth_cli" : "manual",
+        authType: cand.authKind === "cli_slot" ? "oauth_cli" : "session_ref",
         authRef: `keychain:quota:${aid}`,
         fingerprint: cand.candidateId,
         slotRef: cand.slotRef,
@@ -721,7 +721,7 @@ export async function confirmDiscoveredAccounts(
       prov = {
         id: cand.providerId,
         name: cand.providerName || cand.providerId,
-        adapter: cand.providerId === "opencode" ? "opencode_go" : "manual",
+        adapter: cand.providerId === "opencode" ? "opencode_go" : "local_auto",
         baseUrl: "",
         enabled: true,
         order: cfg.providers.length + 1,
@@ -754,7 +754,7 @@ export async function confirmDiscoveredAccounts(
         id: aid,
         label: cand.identityLabel.slice(0, 40),
         plan: String(cand.plan || "").slice(0, 20),
-        authType: cand.authKind === "cli_slot" ? "oauth_cli" : "manual",
+        authType: cand.authKind === "cli_slot" ? "oauth_cli" : "session_ref",
         authRef: `keychain:quota:${aid}`,
         fingerprint: cand.candidateId,
         slotRef: cand.slotRef,
@@ -834,7 +834,7 @@ function scanImportableKeyConfigsInternal({ homeOverride = "", envOverride = nul
     const baseUrl = String(e.ANTHROPIC_BASE_URL || "").trim();
     const model = String(e.ANTHROPIC_MODEL || e.ANTHROPIC_DEFAULT_SONNET_MODEL || "").trim();
     if (token) {
-      const inferred = inferProviderFromBaseUrl(baseUrl) || { id: "anthropic", name: "Claude", adapter: "manual", baseUrl: "https://api.anthropic.com" };
+      const inferred = inferProviderFromBaseUrl(baseUrl) || { id: "anthropic", name: "Claude", adapter: "local_auto", baseUrl: "https://api.anthropic.com" };
       pushEntry({
         sourceTool: "Claude Code",
         sourceFile: "~/.claude/settings.json",
@@ -859,7 +859,7 @@ function scanImportableKeyConfigsInternal({ homeOverride = "", envOverride = nul
         sourceFile: "~/.codex/auth.json",
         providerId: "openai",
         providerName: "GPT",
-        adapter: "manual",
+        adapter: "local_auto",
         baseUrl: "https://api.openai.com",
         model: "",
         rawKey: apiKey,

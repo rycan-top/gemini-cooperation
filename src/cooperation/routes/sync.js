@@ -336,20 +336,16 @@ export async function handleSyncRoutes(req, res, pathname, url, ctx) {
   if (pathname === "/api/cooperation/quota/track" && req.method === "POST") {
     if (!ctx.verifyMutationAuth(req, res)) return true;
     const body = await readJsonBody(req);
-    const saved = body.tier_override !== undefined
-      ? setQuotaTierOverride(body.tier_override, body.account_id || "")
-      : updateManualEntitlementUsage({
-          key: body.key,
-          used: body.used,
-          remaining: body.remaining,
-          cap: body.cap,
-          reset_text: body.reset_text,
-          clear: Boolean(body.clear),
-          period: body.period || "month",
-          account_id: body.account_id || "",
-        });
-    const refreshed = await getCooperationQuota({ force: false });
-    sendJson(res, 200, { ...saved, quota: refreshed });
+    if (body?.tier_override !== undefined) {
+      const saved = setQuotaTierOverride(body.tier_override, body.account_id || "");
+      const refreshed = await getCooperationQuota({ force: false });
+      sendJson(res, 200, { ...saved, quota: refreshed });
+      return true;
+    }
+    sendJson(res, 410, {
+      ok: false,
+      error: "手动权益校准入口已在 B3 移除，仅保留官方接口与网页自动同步。",
+    });
     return true;
   }
 

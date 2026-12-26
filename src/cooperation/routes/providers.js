@@ -244,84 +244,10 @@ export async function handleProvidersRoutes(req, res, pathname, url, ctx = {}) {
     sendJson(res, 200, { ok: true, config: publicProvidersView() });
     return true;
   }
-  if (pathname === "/api/cooperation/providers/calibrate") {
-    const cfg = loadProvidersConfig();
-    const p = cfg.providers.find((x) => x.id === body.providerId);
-    const a = p?.accounts.find((x) => x.id === body.accountId);
-    if (!a) { sendJson(res, 404, { ok: false, error: "账号不存在" }); return true; }
-    if (body.clear) {
-      delete a.calibration;
-    } else {
-      const hasSecondary = body.secondaryUsedPercent !== undefined && body.secondaryUsedPercent !== "" && body.secondaryUsedPercent !== null;
-      const hasCredits = body.creditsRemaining !== undefined && body.creditsRemaining !== "" && body.creditsRemaining !== null && Number.isFinite(Number(body.creditsRemaining));
-      const cRem = hasCredits ? Math.max(0, Number(body.creditsRemaining)) : null;
-      const cTotRaw = body.creditsTotal !== undefined && body.creditsTotal !== "" && body.creditsTotal !== null ? Number(body.creditsTotal) : null;
-      const cTot = cTotRaw !== null && Number.isFinite(cTotRaw) && cTotRaw > 0 ? cTotRaw : null;
-      const cUnit = String(body.creditsUnit || "积分").trim().slice(0, 12) || "积分";
-      const hasExplicitPct = body.usedPercent !== undefined && body.usedPercent !== "" && body.usedPercent !== null && Number.isFinite(Number(body.usedPercent));
-      const effUsedPct = hasExplicitPct
-        ? Number(body.usedPercent)
-        : (hasCredits && cTot ? Math.min(100, Math.max(0, Math.round(((cTot - cRem) / cTot) * 1000) / 10)) : 0);
-      a.calibration = {
-        label: String(body.label || a.calibration?.label || "周限额").trim().slice(0, 24) || "周限额",
-        usedPercent: effUsedPct,
-        resetAt: String(body.resetAt || ""),
-        syncedAt: new Date().toISOString(),
-        ...(hasCredits ? { credits: { remaining: cRem, total: cTot, unit: cUnit } } : {}),
-        ...(hasSecondary ? {
-          secondaryWindow: {
-            label: String(body.secondaryLabel || "5h 窗口").trim().slice(0, 24) || "5h 窗口",
-            usedPercent: Number(body.secondaryUsedPercent) || 0,
-            resetAt: String(body.secondaryResetAt || ""),
-          },
-        } : {}),
-      };
-      if (body.plan !== undefined) a.plan = String(body.plan || "").slice(0, 20);
-    }
-    saveProvidersConfig(cfg);
-    const snapshot = await fetchQuota(p, a);
-    const alertRes = await evaluateProviderAlertIfEnabled(p, a, snapshot);
-    sendJson(res, 200, {
-      ok: true,
-      config: publicProvidersView(),
-      snapshot,
-      low_alerts: alertRes.active,
-      quota_notifications: alertRes.notifications,
-      quota_notification_deliveries: alertRes.deliveries,
-    });
-    return true;
-  }
-  if (pathname === "/api/cooperation/providers/muse-sync") {
-    const cfg = loadProvidersConfig();
-    const p = cfg.providers.find((x) => x.id === "muse" || x.adapter === "muse_app");
-    if (!p) { sendJson(res, 404, { ok: false, error: "未找到 Muse 配置" }); return true; }
-    const a = p.accounts.find((x) => x.id === (body.accountId || p.activeAccountId)) || p.accounts[0];
-    if (!a) { sendJson(res, 404, { ok: false, error: "未找到 Muse 账号" }); return true; }
-    const resetLabel = String(body.resetLabel || body.reset_label || "").trim().slice(0, 60);
-    const resetAt = String(body.resetAt || body.reset_at || "") || parseResetLabelToIso(resetLabel);
-    const usedRaw = body.usedPercent !== undefined ? body.usedPercent : body.used_pct;
-    a.calibration = {
-      label: "周限额",
-      usedPercent: Number(usedRaw) || 0,
-      resetAt,
-      resetLabel,
-      source: "muse_app_ax",
-      syncedAt: new Date().toISOString(),
-    };
-    if (body.plan && String(body.plan).trim()) {
-      a.plan = String(body.plan).trim().slice(0, 20);
-    }
-    saveProvidersConfig(cfg);
-    const snapshot = await fetchQuota(p, a);
-    const alertRes = await evaluateProviderAlertIfEnabled(p, a, snapshot);
-    sendJson(res, 200, {
-      ok: true,
-      config: publicProvidersView(),
-      snapshot,
-      history: getQuotaHistory(p.id, a.id, 30),
-      low_alerts: alertRes.active,
-      quota_notifications: alertRes.notifications,
-      quota_notification_deliveries: alertRes.deliveries,
+  if (pathname === "/api/cooperation/providers/calibrate" || pathname === "/api/cooperation/providers/muse-sync") {
+    sendJson(res, 410, {
+      ok: false,
+      error: "手动校准与 Muse 消费版同步入口已在 B3 退役，请使用自动额度通道。",
     });
     return true;
   }

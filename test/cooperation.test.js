@@ -565,17 +565,15 @@ async function runTests() {
       body: JSON.stringify({ tier_override: "auto" }),
     });
 
-    // Manual Pro entitlement usage tracking persists and updates quota snapshot
+    // B3: Manual Pro entitlement calibration tracking is retired (410 Gone)
     const trackRes = await fetch(`${baseUrl}/api/cooperation/quota/track`, {
       method: "POST",
       headers: authHeaders,
       body: JSON.stringify({ key: "flow_credits", used: 250, period: "month" }),
     });
-    assert.equal(trackRes.status, 200);
+    assert.equal(trackRes.status, 410);
     const trackData = await trackRes.json();
-    assert.equal(trackData.ok, true);
-    const trackedFlow = trackData.quota.pro_entitlements.find((e) => e.key === "flow_credits");
-    assert.equal(trackedFlow.used, 250);
+    assert.equal(trackData.ok, false);
 
     // Official Gemini.app dual-window quota sync persists current/weekly used% and reset strings
     const gemSyncRes = await fetch(`${baseUrl}/api/cooperation/quota/gemini-app`, {

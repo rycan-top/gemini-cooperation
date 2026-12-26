@@ -1539,7 +1539,7 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
   const { store, activeRec, isLiveAccount, liveId, gemRec = activeRec, isGemLive = isLiveAccount } = accountContext;
   const rawPools = isLiveAccount && Array.isArray(rawData?.pools) ? rawData.pools : [];
   const clocks = computeResetClocks();
-  const manualMap = activeRec?.manual_usage && typeof activeRec.manual_usage === "object" ? activeRec.manual_usage : {};
+  const manualMap = {}; // B3: manual_usage calibration removed; only automatic web/official channels remain
   const geminiStats = readGeminiAppUsageStats();
 
   const detectedTierName = String(activeRec?.detected_tier || "").trim();
@@ -1772,35 +1772,18 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
     || String(gcpRaw?.detail || "官网 AI Studio 账单页可查精确余量；支持 gcloud 同步结算账户或点「校准」记录");
 
   const aiStudioConfigured = Boolean(secretsSummary.gemini_api_key_configured || aiStudioProbe?.configured);
-  const aiStudioBudgetUsd = Number(secretsSummary.ai_studio_monthly_usd || gcpBudget || 0);
-  const aiStudioUsedUsd = Number(secretsSummary.ai_studio_monthly_usd > 0 ? secretsSummary.ai_studio_used_usd : (gcpBudget > 0 ? gcpTotalUsed : 0));
-  const aiStudioHasBudget = aiStudioBudgetUsd > 0;
-  const aiStudioRemUsd = aiStudioHasBudget ? Math.max(0, Math.round((aiStudioBudgetUsd - aiStudioUsedUsd) * 100) / 100) : null;
-  const aiStudioPct = aiStudioHasBudget
-    ? Math.max(0, Math.min(100, Math.round((aiStudioRemUsd / aiStudioBudgetUsd) * 1000) / 10))
-    : null;
   const aiStudioMonSynced = Boolean(aiStudioProbe?.monitoring_synced);
   const aiStudioKeyValid = Boolean(aiStudioProbe?.key_valid);
-  const aiStudioMode = (aiStudioMonSynced || gcpLiveSynced)
-    ? "live"
-    : (aiStudioHasBudget ? "manual" : (aiStudioKeyValid ? "live" : "reference"));
+  const aiStudioMode = (aiStudioMonSynced || gcpLiveSynced || aiStudioKeyValid) ? "live" : "reference";
   let aiStudioPrimary = aiStudioDefaultCreditUsd > 0
     ? `套餐参考：$${aiStudioDefaultCreditUsd} 赠金 / 月`
     : "未绑定 API Key";
   let aiStudioBadge = "⚪ 套餐参考 · 官网可查";
-  let aiStudioDetail = "官网 AI Studio 账单页可看精确赠金余量；点「配置」可绑 Key（0-Token 探测）或录入本月已用";
+  let aiStudioDetail = "官网 AI Studio 账单页可看精确赠金余量；点「配置」可绑 Key（0-Token 探测）或配合 gcloud 读取请求数";
   if (aiStudioMonSynced) {
-    aiStudioPrimary = `今日 ${Number(aiStudioProbe.requests_today || 0).toLocaleString()} 次 · 本月 ${Number(aiStudioProbe.requests_month || 0).toLocaleString()} 次`
-      + (aiStudioHasBudget ? ` · 剩余 $${aiStudioRemUsd.toFixed(2)}` : "");
+    aiStudioPrimary = `今日 ${Number(aiStudioProbe.requests_today || 0).toLocaleString()} 次 · 本月 ${Number(aiStudioProbe.requests_month || 0).toLocaleString()} 次`;
     aiStudioBadge = "🟢 Cloud Monitoring 实测";
     aiStudioDetail = `项目 ${aiStudioProbe.project_id}${aiStudioProbe.model_count != null ? ` · Key 可用（${aiStudioProbe.model_count} 模型）` : ""} · 太平洋午夜重置`;
-  } else if (aiStudioHasBudget) {
-    aiStudioPrimary = `剩余 $${aiStudioRemUsd.toFixed(2)} / $${aiStudioBudgetUsd.toFixed(2)}`
-      + (aiStudioUsedUsd > 0 ? `（已用 $${aiStudioUsedUsd.toFixed(2)}）` : "");
-    aiStudioBadge = aiStudioKeyValid ? "🟢 Key 已连通 · 已校准余额" : "🔵 手动校准";
-    aiStudioDetail = aiStudioConfigured
-      ? `${secretsSummary.gemini_api_key_source_label || "已绑定 Key"}${secretsSummary.gemini_api_key_hint ? `（${secretsSummary.gemini_api_key_hint}）` : ""}${aiStudioProbe?.model_count != null ? ` · ${aiStudioProbe.model_count} 个可用模型` : ""}`
-      : "已按 AI Studio 账单页手动校准，可点「账单 ↗」随时核对";
   } else if (aiStudioConfigured) {
     if (aiStudioProbe?.rate_limited) {
       aiStudioPrimary = "API Key 触发限流（HTTP 429）";
@@ -1813,7 +1796,7 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
     } else if (aiStudioKeyValid) {
       aiStudioPrimary = (aiStudioDefaultCreditUsd > 0 ? `$${aiStudioDefaultCreditUsd} 赠金/月 · ` : "") + `Key 已连通（${aiStudioProbe.model_count ?? 0} 模型）`;
       aiStudioBadge = "🟢 Key 已连通";
-      aiStudioDetail = `${secretsSummary.gemini_api_key_source_label}（${secretsSummary.gemini_api_key_hint}）· 赠金余量点「账单 ↗」查看后可点「配置」校准`;
+      aiStudioDetail = `${secretsSummary.gemini_api_key_source_label}（${secretsSummary.gemini_api_key_hint}）· 点「账单 ↗」前往官网查看赠金余量`;
     } else {
       aiStudioPrimary = (aiStudioDefaultCreditUsd > 0 ? `套餐参考：$${aiStudioDefaultCreditUsd} 赠金/月 · ` : "") + `已检出 Key（${secretsSummary.gemini_api_key_hint || "本地"}）`;
       aiStudioBadge = "🟡 待探测";
@@ -1832,15 +1815,15 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
       category: "API 账单",
       unit: "USD",
       period: "month",
-      cap: aiStudioHasBudget ? aiStudioBudgetUsd : (aiStudioDefaultCreditUsd || null),
-      used: aiStudioHasBudget ? aiStudioUsedUsd : null,
-      remaining: aiStudioRemUsd,
-      pct: aiStudioPct,
-      primary: rawStudio?.primary && !aiStudioConfigured && !aiStudioHasBudget ? String(rawStudio.primary) : aiStudioPrimary,
+      cap: aiStudioDefaultCreditUsd || null,
+      used: null,
+      remaining: null,
+      pct: null,
+      primary: rawStudio?.primary && !aiStudioConfigured ? String(rawStudio.primary) : aiStudioPrimary,
       badge: aiStudioBadge,
       reset: aiStudioMonSynced ? "太平洋午夜重置 · 账单按结算周期刷新" : "按订阅 / 结算周期刷新（以账单页为准）",
       detail: aiStudioDetail,
-      trackable: true,
+      trackable: Boolean(aiStudioMonSynced || aiStudioKeyValid),
       configurable: true,
       url: "https://aistudio.google.com/billing",
       usage_url: "https://aistudio.google.com/usage",
@@ -1858,8 +1841,6 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
         monitoring_synced: aiStudioMonSynced,
         requests_today: aiStudioProbe?.requests_today ?? null,
         requests_month: aiStudioProbe?.requests_month ?? null,
-        monthly_usd: aiStudioBudgetUsd,
-        used_usd: aiStudioUsedUsd,
         checked_at: aiStudioProbe?.checked_at || "",
         error: aiStudioProbe?.error || "",
       },
@@ -1881,23 +1862,14 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
         ? flowWeb.primary
         : (rawFlow?.pct != null && rawFlow?.primary
             ? String(rawFlow.primary)
-            : (flowManual
-                ? fmtRemainingCap(flowRem, flowEffCap, "积分")
-                : `套餐参考：${flowEffCap.toLocaleString()} 积分 / 月`)),
+            : `套餐参考：${flowEffCap.toLocaleString()} 积分 / 月`),
       badge: flowWeb
         ? "🟢 网页自动同步"
-        : (rawFlow?.pct != null
-            ? "🟢 官方直连"
-            : (flowManual
-                ? `🔵 手动校准${flowManual.updated_at ? ` · ${formatShortCalibratedTime(flowManual.updated_at)}` : ""}`
-                : "⚪ 官网可看余量")),
-      reset: flowWeb?.reset_text || flowManual?.reset_text || "按订阅账单日每月重置（以 Flow 官网显示为准）",
-      reset_custom: flowWeb?.reset_text || flowManual?.reset_text || "",
-      detail: flowWeb?.detail
-        || (flowManual
-            ? "已按 Flow 官网剩余积分校准（按订阅账单日重置）"
-            : "Flow 官网可查剩余积分与重置时间，查完后点「校准」记录"),
-      trackable: true,
+        : (rawFlow?.pct != null ? "🟢 官方直连" : "⚪ 官网可看余量"),
+      reset: flowWeb?.reset_text || "按订阅账单日每月重置（以 Flow 官网显示为准）",
+      reset_custom: flowWeb?.reset_text || "",
+      detail: flowWeb?.detail || "前往 Flow 官网查看剩余积分，开启网页扩展后自动同步",
+      trackable: Boolean(flowWeb || rawFlow?.pct != null),
       url: "https://labs.google/fx/tools/flow",
     },
     {
@@ -1917,25 +1889,16 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
         ? colabWeb.primary
         : (rawColab?.pct != null && rawColab?.primary
             ? String(rawColab.primary)
-            : (colabManual
-                ? fmtRemainingCap(colabRem ?? 0, colabEffCap || colabRem || 200, "CU")
-                : (colabEffCap === 0
-                    ? "套餐参考：免费基础 T4（无月度 CU）"
-                    : `套餐参考：${colabEffCap} 单元 / 月`))),
+            : (colabEffCap === 0
+                ? "套餐参考：免费基础 T4（无月度 CU）"
+                : `套餐参考：${colabEffCap} 单元 / 月`)),
       badge: colabWeb
         ? "🟢 网页自动同步"
-        : (rawColab?.pct != null
-            ? "🟢 官方直连"
-            : (colabManual
-                ? `🔵 手动校准${colabManual.updated_at ? ` · ${formatShortCalibratedTime(colabManual.updated_at)}` : ""}`
-                : "⚪ 官网可看余量")),
-      reset: colabWeb?.reset_text || colabManual?.reset_text || "按订阅账单日发放（以 Colab 余额页为准）",
-      reset_custom: colabWeb?.reset_text || colabManual?.reset_text || "",
-      detail: colabWeb?.detail
-        || (colabManual
-            ? "已按 Colab 余额页剩余 Compute Units 校准"
-            : "Colab 余额页可查剩余单元与发放周期，查完后点「校准」记录"),
-      trackable: true,
+        : (rawColab?.pct != null ? "🟢 官方直连" : "⚪ 官网可看余量"),
+      reset: colabWeb?.reset_text || "按订阅账单日发放（以 Colab 余额页为准）",
+      reset_custom: colabWeb?.reset_text || "",
+      detail: colabWeb?.detail || "前往 Colab 官网查看剩余算力单元，开启网页扩展后自动同步",
+      trackable: Boolean(colabWeb || rawColab?.pct != null),
       url: "https://colab.research.google.com/",
     },
     {
@@ -1953,17 +1916,11 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
       pct: storagePct,
       primary: storageWeb?.primary
         ? storageWeb.primary
-        : (storageUsedGb !== null
-            ? `已用 ${storageUsedGb} GB / ${storageCapLabel}（剩 ${Math.max(0, Math.round((storageEffCap - storageUsedGb) * 10) / 10)} GB）`
-            : `套餐参考：${storageCapLabel} 云存储`),
-      badge: storageWeb
-        ? "🟢 网页自动同步"
-        : (storageManual
-            ? `🔵 手动校准${storageManual.updated_at ? ` · ${formatShortCalibratedTime(storageManual.updated_at)}` : ""}`
-            : "⚪ 官网可看已用"),
+        : `套餐参考：${storageCapLabel} 云存储`,
+      badge: storageWeb ? "🟢 网页自动同步" : "⚪ 官网可看已用",
       reset: isFree ? "基础云空间" : "Drive / Gmail / 相册共享 · 含 Workspace AI",
-      detail: storageWeb?.detail || "one.google.com 可看精确已用空间，查完后点「校准」记录",
-      trackable: true,
+      detail: storageWeb?.detail || "前往 one.google.com 查看已用空间，开启网页扩展后自动同步",
+      trackable: Boolean(storageWeb),
       url: "https://one.google.com/storage",
     },
     // --- Other plan benefits (official site does not expose exact remaining counts; shown as compact summary list) ---
