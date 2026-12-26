@@ -54,8 +54,11 @@ try {
   assert.ok(allProviderIds.has("muse") && allProviderIds.has("muse-code"), "Muse must be split into Muse (personal) and Muse Code");
   assert.equal(EXTRA_DETECTABLE_PROVIDERS.find((p) => p.id === "muse")?.adapter, "unavailable");
   assert.equal(EXTRA_DETECTABLE_PROVIDERS.find((p) => p.id === "muse-code")?.adapter, "local_auto");
-  for (const unavailId of ["trae", "siliconflow", "qwen", "zed", "cherry-cloud", "lmstudio-cloud"]) {
+  for (const unavailId of ["muse", "trae", "siliconflow", "qwen"]) {
     assert.equal(EXTRA_DETECTABLE_PROVIDERS.find((p) => p.id === unavailId)?.adapter, "unavailable", `${unavailId} must be unavailable`);
+  }
+  for (const removedId of ["zed", "cherry-cloud", "lmstudio-cloud"]) {
+    assert.equal(allProviderIds.has(removedId), false, `${removedId} must be removed from quota providers`);
   }
 
   // ===== 3. DEPRECATED ENDPOINTS & DISPATCH DICTIONARY CLEANUP =====

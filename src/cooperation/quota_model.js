@@ -990,11 +990,24 @@ export function legacySnapshotToUnifiedRecord(provider, account, snapshot, { pre
   let status = "ok";
   let errorCode = null;
   if (!hasData) {
-    if (source === "unavailable" || snapshot?.balance?.raw) {
+    if (source === "unavailable" || snapshot?.balance?.raw || snapshot?.status === "unavailable") {
       status = "unavailable";
       errorCode = "unavailable";
       source = "unavailable";
-    } else if (rawSource === "balance_api" || rawSource === "opencode_go" || rawSource === "claude_local" || rawSource === "codex_local") {
+    } else if (snapshot?.status === "not_installed") {
+      status = "not_installed";
+      errorCode = "not_installed";
+    } else if (
+      snapshot?.status === "not_logged_in" ||
+      rawSource === "balance_api" ||
+      rawSource === "opencode_go" ||
+      rawSource === "claude_local" ||
+      rawSource === "codex_local" ||
+      rawSource === "workbuddy_api" ||
+      rawSource === "unofficial" ||
+      rawSource === "official" ||
+      rawSource === "local_cache"
+    ) {
       status = "not_logged_in";
       errorCode = "not_logged_in";
     } else {

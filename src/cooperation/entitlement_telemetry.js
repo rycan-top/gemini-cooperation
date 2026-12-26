@@ -587,8 +587,8 @@ export async function probeGcpBillingLive({
 
   if (!token) {
     out.message = gcloudBin
-      ? "检测到 gcloud 但未登录 ADC，可运行 gcloud auth application-default login，或直接点「设预算/校准」手动记录赠金余量"
-      : "本机未安装 gcloud CLI；Google 赠金余量不支持纯 API Key 查询，请点「账单 ↗」查看后点「设预算/校准」记录";
+      ? "检测到 gcloud 但未登录 ADC，可运行 gcloud auth application-default login 自动同步结算账户"
+      : "本机未安装 gcloud CLI；Google 赠金余量不支持纯 API Key 查询，请前往官网账单页查看";
     gcpBillingCache = { data: out, cachedAtMs: now };
     return out;
   }
@@ -599,7 +599,7 @@ export async function probeGcpBillingLive({
       signal: AbortSignal.timeout(5000),
     });
     if (!accRes.ok) {
-      out.message = `Cloud Billing 接口返回 HTTP ${accRes.status}（需 billing.accounts.list 权限，或手动校准）`;
+      out.message = `Cloud Billing 接口返回 HTTP ${accRes.status}（需 billing.accounts.list 权限）`;
       gcpBillingCache = { data: out, cachedAtMs: now };
       return out;
     }

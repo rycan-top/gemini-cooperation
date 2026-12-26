@@ -30,6 +30,11 @@ export function renderCooperationBody() {
       <svg class="refresh-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
       <span class="btn-label">立即刷新</span>
     </button>
+    <button id="btnHeaderCheckUpdate" class="header-action-btn header-update-btn" type="button" title="检查应用更新（热更新 / 新版本）" aria-label="检查应用更新">
+      <svg class="update-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+      <span class="btn-label">更新</span>
+      <span id="headerUpdateDot" class="update-blue-dot header-upd-dot" style="display:none;" aria-hidden="true"></span>
+    </button>
     <button id="btnQuickStyle" class="style-quick-btn" type="button" title="切换美学风格：宋代美学 / 水墨风" aria-label="切换美学风格">
       <span class="style-quick-dot" aria-hidden="true"></span>
       <span id="quickStyleLabel">宋韵</span>
@@ -562,11 +567,11 @@ flowchart LR
     <div style="font-size:12px; font-weight:600; margin-bottom:8px;">添加 / 更新账号档案</div>
     <div class="field">
       <label>Google 邮箱 *</label>
-      <input id="qafEmail" type="email" placeholder="如 alt@gmail.com" required />
+      <input id="qafEmail" type="email" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" placeholder="如 alt@gmail.com" required />
     </div>
     <div class="field">
       <label>备注别名（可选）</label>
-      <input id="qafLabel" type="text" placeholder="如 主号 / Ultra 副号 / 公司号" />
+      <input id="qafLabel" type="text" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" placeholder="如 主号 / Ultra 副号 / 公司号" />
     </div>
     <div class="field">
       <label>订阅方案</label>

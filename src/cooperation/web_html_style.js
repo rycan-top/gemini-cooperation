@@ -495,9 +495,35 @@ export const COOPERATION_STYLE = `  :root {
     opacity: 0.62;
     cursor: default;
   }
-  .header-action-btn .refresh-ico {
+  .header-action-btn .refresh-ico,
+  .header-action-btn .update-ico {
     flex-shrink: 0;
     transition: transform 200ms ease;
+  }
+  .header-update-btn {
+    position: relative;
+  }
+  .header-update-btn.has-update {
+    border-color: color-mix(in srgb, #007AFF 45%, var(--border-strong));
+    background: color-mix(in srgb, #007AFF 10%, var(--panel));
+    color: #0066D6;
+  }
+  :root[data-theme="dark"] .header-update-btn.has-update {
+    border-color: color-mix(in srgb, #0A84FF 48%, var(--border-strong));
+    background: color-mix(in srgb, #0A84FF 16%, var(--panel));
+    color: #64B5FF;
+  }
+  .header-update-btn .header-upd-dot {
+    width: 6px;
+    height: 6px;
+    margin-left: 1px;
+  }
+  @keyframes headerUpdatePulse {
+    0%, 100% { transform: translateY(0); opacity: 1; }
+    50% { transform: translateY(1.5px); opacity: 0.55; }
+  }
+  .header-update-btn.is-checking .update-ico {
+    animation: headerUpdatePulse 0.9s ease-in-out infinite;
   }
   @keyframes headerRefreshSpin {
     from { transform: rotate(0deg); }
@@ -561,6 +587,7 @@ export const COOPERATION_STYLE = `  :root {
   }
   @media (prefers-reduced-motion: reduce) {
     .header-action-btn.is-spinning .refresh-ico,
+    .header-update-btn.is-checking .update-ico,
     .quota-float-refresh.is-spinning .refresh-ico { animation: none; }
     .quota-float-refresh { transition: opacity 120ms ease; transform: none; }
     .quota-float-refresh.visible { transform: none; }

@@ -1767,9 +1767,9 @@ function buildProEntitlementsAndGeminiApp(rawData, structuredPools, accountConte
             : (aiStudioDefaultCreditUsd > 0 ? `套餐参考：$${aiStudioDefaultCreditUsd} 赠金 / 月` : "未校准赠金余量")));
   const gcpCardBadge = gcpLiveSynced
     ? (gcpBudget > 0 ? "🟢 结算账户已连 · 已设预算" : "🟢 结算账户已连")
-    : (gcpBudget > 0 ? "🔵 手动校准" : "⚪ 套餐参考 · 可校准");
+    : "⚪ 套餐参考 · 官网可查";
   const gcpCardDetail = gcpBillingProbe?.message
-    || String(gcpRaw?.detail || "官网 AI Studio 账单页可查精确余量；支持 gcloud 同步结算账户或点「校准」记录");
+    || String(gcpRaw?.detail || "官网 AI Studio 账单页可查精确余量；支持 gcloud 自动同步结算账户");
 
   const aiStudioConfigured = Boolean(secretsSummary.gemini_api_key_configured || aiStudioProbe?.configured);
   const aiStudioMonSynced = Boolean(aiStudioProbe?.monitoring_synced);

@@ -352,6 +352,7 @@ final class MenubarStatusPopoverViewController: NSViewController {
     private let basePortProvider: () -> Int
     private let onOpenApp: (_ tab: String?) -> Void
     private let onOpenSettings: () -> Void
+    private let onCheckUpdates: () -> Void
 
     private let scrollView = NSScrollView()
     private let documentView = PopoverFlippedView()
@@ -367,9 +368,13 @@ final class MenubarStatusPopoverViewController: NSViewController {
     private var serverTitleLabel: NSTextField?
     private var serverActionBtn: NSButton?
     private var openLinkBtn: NSButton?
+    private var updateIconBtn: NSButton?
+    private var updateBadgeDot: NSView?
     private var openMainIconBtn: NSButton?
     private var settingsIconBtn: NSButton?
     private var isEnglish = false
+    private var hasPendingUpdate = false
+    private var pendingUpdateTooltip: String?
     private let updatedLabel = NSTextField(labelWithString: "")
     private let refreshBtn = NSButton()
     private var isRefreshing = false
@@ -390,16 +395,34 @@ final class MenubarStatusPopoverViewController: NSViewController {
         refreshBtn.toolTip = tr("刷新额度与远程服务器", "Refresh quotas & servers")
         openMainIconBtn?.toolTip = tr("打开主窗口", "Open main window")
         settingsIconBtn?.toolTip = tr("打开设置", "Open Settings")
+        applyUpdateButtonIndicator()
+    }
+
+    private func applyUpdateButtonIndicator() {
+        updateBadgeDot?.isHidden = !hasPendingUpdate
+        if isViewLoaded {
+            view.effectiveAppearance.performAsCurrentDrawingAppearance {
+                updateBadgeDot?.layer?.backgroundColor = PopoverPalette.blue.cgColor
+            }
+        }
+        updateIconBtn?.contentTintColor = hasPendingUpdate ? PopoverPalette.blue : PopoverPalette.secondaryText
+        if let tip = pendingUpdateTooltip, !tip.isEmpty, hasPendingUpdate {
+            updateIconBtn?.toolTip = tip
+        } else {
+            updateIconBtn?.toolTip = tr("检查应用更新", "Check for Updates")
+        }
     }
 
     init(
         basePortProvider: @escaping () -> Int,
         onOpenApp: @escaping (_ tab: String?) -> Void,
-        onOpenSettings: @escaping () -> Void
+        onOpenSettings: @escaping () -> Void,
+        onCheckUpdates: @escaping () -> Void = {}
     ) {
         self.basePortProvider = basePortProvider
         self.onOpenApp = onOpenApp
         self.onOpenSettings = onOpenSettings
+        self.onCheckUpdates = onCheckUpdates
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -471,6 +494,24 @@ final class MenubarStatusPopoverViewController: NSViewController {
 
         configureIconButton(refreshBtn, symbol: "arrow.clockwise", fallback: "↻", toolTip: "刷新额度与远程服务器", action: #selector(handleRefreshClick))
 
+        let updateBtn = NSButton()
+        configureIconButton(updateBtn, symbol: "arrow.down.circle", fallback: "↓", toolTip: "检查应用更新", action: #selector(handleCheckUpdates))
+        let updDot = NSView()
+        updDot.wantsLayer = true
+        updDot.layer?.cornerRadius = 3
+        updDot.layer?.backgroundColor = PopoverPalette.blue.cgColor
+        updDot.translatesAutoresizingMaskIntoConstraints = false
+        updDot.isHidden = true
+        updateBtn.addSubview(updDot)
+        NSLayoutConstraint.activate([
+            updDot.widthAnchor.constraint(equalToConstant: 6),
+            updDot.heightAnchor.constraint(equalToConstant: 6),
+            updDot.topAnchor.constraint(equalTo: updateBtn.topAnchor, constant: 1),
+            updDot.trailingAnchor.constraint(equalTo: updateBtn.trailingAnchor, constant: -1),
+        ])
+        updateIconBtn = updateBtn
+        updateBadgeDot = updDot
+
         let openMainBtn = NSButton()
         configureIconButton(openMainBtn, symbol: "arrow.up.forward.square", fallback: "↗", toolTip: "打开主窗口", action: #selector(handleOpenMainWindow))
         openMainIconBtn = openMainBtn
@@ -483,6 +524,7 @@ final class MenubarStatusPopoverViewController: NSViewController {
         headerRow.addArrangedSubview(titleLabel)
         headerRow.addArrangedSubview(spacer)
         headerRow.addArrangedSubview(refreshBtn)
+        headerRow.addArrangedSubview(updateBtn)
         headerRow.addArrangedSubview(openMainBtn)
         headerRow.addArrangedSubview(settingsBtn)
         rootStack.addArrangedSubview(headerRow)
@@ -651,6 +693,10 @@ final class MenubarStatusPopoverViewController: NSViewController {
         refreshData(forceProbeRemoteHosts: true)
     }
 
+    @objc private func handleCheckUpdates() {
+        onCheckUpdates()
+    }
+
     @objc private func handleOpenMainWindow() {
         onOpenApp(nil)
     }
@@ -685,8 +731,20 @@ final class MenubarStatusPopoverViewController: NSViewController {
             var uiLang = "zh"
             var schemaNeedsResync = false
             var tunnelAlertMsg: String?
+            var hasAppUpdate = false
+            var updateKind = "none"
+            var updateLatestVer = ""
 
             // 1. Check whether MCP / Hosts features are enabled + lightweight schema & tunnel health probes
+            group.enter()
+            self.fetchJSON(urlString: "http://127.0.0.1:\(port)/api/cooperation/updates/status", timeout: 1.2) { obj in
+                if let dict = obj {
+                    hasAppUpdate = (dict["has_update"] as? Bool) == true
+                    updateKind = (dict["kind"] as? String) ?? "none"
+                    updateLatestVer = (dict["latest_version"] as? String) ?? ""
+                }
+                group.leave()
+            }
             group.enter()
             self.fetchJSON(urlString: "http://127.0.0.1:\(port)/api/cooperation/settings", timeout: 1.8) { obj in
                 if let dict = obj {
@@ -807,6 +865,18 @@ final class MenubarStatusPopoverViewController: NSViewController {
                 self.isRefreshing = false
                 self.refreshBtn.isEnabled = true
                 self.isEnglish = uiLang.hasPrefix("en")
+                self.hasPendingUpdate = hasAppUpdate
+                if hasAppUpdate {
+                    if updateKind == "shell" && !updateLatestVer.isEmpty {
+                        self.pendingUpdateTooltip = self.tr("发现新版本 v\(updateLatestVer)，点击更新", "Update v\(updateLatestVer) available — click to update")
+                    } else if updateKind == "hot" {
+                        self.pendingUpdateTooltip = self.tr("发现可用热更新，点击立即更新", "Hot update available — click to update")
+                    } else {
+                        self.pendingUpdateTooltip = self.tr("发现可用更新，点击查看", "Update available — click to check")
+                    }
+                } else {
+                    self.pendingUpdateTooltip = nil
+                }
                 self.applyStaticLanguageLabels()
 
                 let fmt = DateFormatter()

@@ -1,7 +1,7 @@
 import { readJsonBody, sendJson } from "./helpers.js";
 import {
   loadProvidersConfig, saveProvidersConfig, publicProvidersView,
-  setAccountSecret, fetchQuota, parseResetLabelToIso, scanInstalledProviders,
+  setAccountSecret, hasAccountSecret, fetchQuota, parseResetLabelToIso, scanInstalledProviders,
   getQuotaHistory, detectLocalProviderPlan, bindCliAuthSlot, activateCliAuthSlot,
   PRESET_PROVIDERS, EXTRA_DETECTABLE_PROVIDERS,
 } from "../providers.js";
@@ -163,7 +163,7 @@ export async function handleProvidersRoutes(req, res, pathname, url, ctx = {}) {
     const keyLast4 = rawKey.length >= 4 ? rawKey.slice(-4) : rawKey;
     const label = String(body.label || "").trim().slice(0, 40) || `${p.name} ···${keyLast4}`;
     let acct = null;
-    if (p.accounts.length === 1 && p.accounts[0].label === "主账号" && !p.accounts[0].calibration) {
+    if (p.accounts.length === 1 && p.accounts[0].label === "主账号" && !hasAccountSecret(p.accounts[0].authRef)) {
       acct = p.accounts[0];
       acct.label = label;
       acct.authType = "api_key";

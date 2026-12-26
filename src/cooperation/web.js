@@ -92,7 +92,7 @@ import { handleResearchBridgeRoutes } from "./routes/research_bridge.js";
 import { handleProvidersRoutes } from "./routes/providers.js";
 import { handleHostsRoutes } from "./routes/hosts.js";
 import { handleAgentsRoutes } from "./routes/agents.js";
-import { checkForUpdates, checkForHotUpdate, getCurrentAppVersion, getHotUpdateRuntimeInfo } from "./updater.js";
+import { checkForUpdates, checkForHotUpdate, getCachedUpdateStatus, getCurrentAppVersion, getHotUpdateRuntimeInfo } from "./updater.js";
 import {
   expandTilde,
   isPortListening,
@@ -194,6 +194,9 @@ const sseClients = new Set();
 const nativeSseClients = new Set();
 let versionPollTimer = null;
 let lastObservedDataVersion = null;
+let hotUpdatePollTimer = null;
+let hotUpdatePollInFlight = false;
+let lastBroadcastUpdateSig = "";
 
 setNativeNotificationHandler(({ title, body, sound } = {}) => {
   if (!nativeSseClients.size) return { ok: false, reason: "no_native_client" };
@@ -411,6 +414,46 @@ function ensureVersionPolling() {
   versionPollTimer.unref?.();
 }
 
+function ensureHotUpdatePolling() {
+  if (hotUpdatePollTimer || process.env.COOPERATION_DISABLE_HOT_POLL === "1") return;
+  const intervalMs = Math.max(15000, Number(process.env.COOPERATION_HOT_POLL_MS) || 90000);
+  hotUpdatePollTimer = setInterval(async () => {
+    if (sseClients.size === 0) {
+      clearInterval(hotUpdatePollTimer);
+      hotUpdatePollTimer = null;
+      return;
+    }
+    if (hotUpdatePollInFlight) return;
+    try {
+      const settings = getAllSettings();
+      if (settings.auto_check_updates === false) return;
+    } catch {
+      // keep polling on transient settings read error
+    }
+    hotUpdatePollInFlight = true;
+    try {
+      const hotRes = await checkForHotUpdate();
+      if (hotRes?.has_hot_update || hotRes?.needs_shell_upgrade) {
+        const kind = hotRes.needs_shell_upgrade ? "shell" : "hot";
+        const sig = `${kind}:${hotRes.latest_build || ""}:${hotRes.sha256 || ""}:${hotRes.min_shell_version || ""}`;
+        if (sig !== lastBroadcastUpdateSig) {
+          lastBroadcastUpdateSig = sig;
+          broadcastSse("update_available", {
+            kind,
+            hot: hotRes,
+            ts: new Date().toISOString(),
+          });
+        }
+      }
+    } catch {
+      // ignore transient network failure during background hot-update poll
+    } finally {
+      hotUpdatePollInFlight = false;
+    }
+  }, intervalMs);
+  hotUpdatePollTimer.unref?.();
+}
+
 function renderManifest() {
   return JSON.stringify(
     {
@@ -561,6 +604,7 @@ export async function handleCooperationRequest(req, res, pathname, url) {
     sseClients.add(res);
     if (isNativeClient) nativeSseClients.add(res);
     ensureVersionPolling();
+    ensureHotUpdatePolling();
     const heartbeat = setInterval(() => {
       try {
         res.write(": ping\n\n");
@@ -846,6 +890,26 @@ export async function handleCooperationRequest(req, res, pathname, url) {
         has_hot_update: false,
         ...getHotUpdateRuntimeInfo(),
         message: err?.message || "检查热更新失败",
+      });
+    }
+    return true;
+  }
+
+  if (pathname === "/api/cooperation/updates/status" && req.method === "GET") {
+    try {
+      if (url?.searchParams?.get("refresh") === "1") {
+        await checkForHotUpdate();
+        if (url?.searchParams?.get("full") === "1") {
+          await checkForUpdates();
+        }
+      }
+      sendJson(res, 200, getCachedUpdateStatus());
+    } catch (err) {
+      sendJson(res, 500, {
+        ok: false,
+        has_update: false,
+        ...getHotUpdateRuntimeInfo(),
+        message: err?.message || "读取更新状态失败",
       });
     }
     return true;

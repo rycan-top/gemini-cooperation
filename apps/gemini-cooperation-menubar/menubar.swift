@@ -138,6 +138,11 @@ extension AppDelegate {
                 guard let self else { return }
                 self.statusPopover?.performClose(nil)
                 self.openAppSettingsAction()
+            },
+            onCheckUpdates: { [weak self] in
+                guard let self else { return }
+                self.statusPopover?.performClose(nil)
+                self.checkForUpdatesAction()
             }
         )
         let pop = NSPopover()

@@ -155,6 +155,7 @@ async function fetchWithTimeout(url, opts = {}, timeoutMs = 6000) {
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     return await fetch(url, {
+      cache: "no-store",
       ...opts,
       signal: ctrl.signal,
       headers: {
@@ -165,6 +166,60 @@ async function fetchWithTimeout(url, opts = {}, timeoutMs = 6000) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+const _lastUpdateSnapshot = {
+  app: null,
+  hot: null,
+  updated_at: "",
+};
+
+/**
+ * Return cached update status from the latest shell/hot check (re-evaluated against live runtime/disk meta
+ * so applied updates clear stale flags immediately without waiting for another network fetch).
+ * @param {{ hotMetaPath?: string }} [options]
+ * @returns {Record<string, any>}
+ */
+export function getCachedUpdateStatus({ hotMetaPath } = {}) {
+  const runtime = getHotUpdateRuntimeInfo({ hotMetaPath });
+  const app = _lastUpdateSnapshot.app;
+  const hot = _lastUpdateSnapshot.hot;
+
+  const latestShellVer = String(app?.latest_version || "").replace(/^v/i, "").trim();
+  const shellFromApp = Boolean(app?.has_update) && Boolean(latestShellVer) && compareSemver(latestShellVer, runtime.shell_version) > 0;
+  const minShell = String(hot?.min_shell_version || "").replace(/^v/i, "").trim();
+  const needsShellUpgrade = Boolean(hot?.needs_shell_upgrade) && Boolean(minShell) && compareSemver(minShell, runtime.shell_version) > 0;
+  const hasShell = shellFromApp || needsShellUpgrade;
+
+  const effectiveBuild = runtime.effective_build || runtime.hot_build || runtime.bundled_build;
+  const hotBuild = String(hot?.latest_build || "").trim();
+  const hotSha = String(hot?.sha256 || "").trim().toLowerCase();
+  const sameShaAlreadyApplied = Boolean(runtime.hot_sha256) && Boolean(hotSha) && runtime.hot_sha256 === hotSha;
+  const buildNewer = Boolean(hotBuild) && (
+    effectiveBuild ? hotBuild > effectiveBuild : hotBuild !== runtime.hot_build
+  );
+  const hasHot = !needsShellUpgrade && Boolean(hot?.has_hot_update) && !sameShaAlreadyApplied && buildNewer;
+
+  const kind = hasShell ? "shell" : (hasHot ? "hot" : "none");
+  return {
+    ok: true,
+    ...runtime,
+    has_update: hasShell || hasHot,
+    has_shell_update: hasShell,
+    has_hot_update: hasHot,
+    needs_shell_upgrade: needsShellUpgrade,
+    kind,
+    latest_version: hasShell
+      ? (latestShellVer || String(hot?.latest_version || "").replace(/^v/i, "").trim())
+      : "",
+    latest_build: hasHot ? hotBuild : "",
+    message: hasShell
+      ? String(app?.message || hot?.message || "发现新版本")
+      : hasHot
+        ? String(hot?.message || "发现可用热更新")
+        : String(app?.message || hot?.message || ""),
+    checked_at: _lastUpdateSnapshot.updated_at || "",
+  };
 }
 
 async function fetchWithRetry(url, opts = {}, timeoutMs = 6000, retries = 0) {
@@ -311,7 +366,7 @@ export async function checkForUpdates({
   // Release assets are macOS .dmg installers; on Windows/Linux the update
   // route is `git pull` + restart, so never hand out a .dmg download URL.
   const dmgOnly = process.platform !== "darwin";
-  return {
+  const result = {
     ok: true,
     platform: process.platform,
     current_version: shellVersion,
@@ -342,6 +397,9 @@ export async function checkForUpdates({
     releases_url: releasesPageUrl,
     checked_at: checkedAt,
   };
+  _lastUpdateSnapshot.app = result;
+  _lastUpdateSnapshot.updated_at = checkedAt;
+  return result;
 }
 
 const DEFAULT_HOT_MANIFEST_URL = `https://github.com/${DEFAULT_REPO}/releases/download/hot-latest/hot-manifest.json`;
@@ -482,7 +540,7 @@ export async function checkForHotUpdate({ manifestUrl, repo, hotMetaPath } = {})
     );
     const hasHotUpdate = !needsShellUpgrade && !sameShaAlreadyApplied && buildNewer;
 
-    return {
+    const hotResult = {
       ok: true,
       ...runtime,
       latest_version: latestVersion,
@@ -510,6 +568,9 @@ export async function checkForHotUpdate({ manifestUrl, repo, hotMetaPath } = {})
       releases_url: `https://github.com/${effectiveRepo}/releases/latest`,
       checked_at: checkedAt,
     };
+    _lastUpdateSnapshot.hot = hotResult;
+    _lastUpdateSnapshot.updated_at = checkedAt;
+    return hotResult;
   } catch (err) {
     return {
       ok: true,

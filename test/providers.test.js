@@ -5,7 +5,7 @@ import path from "node:path";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gc-providers-"));
 process.env.GC_PROVIDERS_DIR = dir;
-const { loadProvidersConfig, saveProvidersConfig, publicProvidersView, setAccountSecret, fetchQuota, sanitizeConfig, probeCodexLocalQuota, probeClaudeLocalQuota, detectLocalProviderPlan, scanInstalledProviders, enrichWindowPace, getQuotaHistory, fetchOpenCodeGoQuota, parseZhipuPlanQuota, parseKimiCodeQuota, parseMiniMaxPlanQuota } =
+const { loadProvidersConfig, saveProvidersConfig, publicProvidersView, setAccountSecret, fetchQuota, sanitizeConfig, probeCodexLocalQuota, probeClaudeLocalQuota, detectLocalProviderPlan, scanInstalledProviders, enrichWindowPace, getQuotaHistory, fetchOpenCodeGoQuota, parseZhipuPlanQuota, parseKimiCodeQuota, parseMiniMaxPlanQuota, bindCliAuthSlot, readOpenCodeLocalKey, readKimiCodeLocalToken, parseGitHubCopilotQuota, parseCursorUsageQuota } =
   await import("../src/cooperation/providers.js");
 
 // defaults: only gemini enabled by default (B3: Muse personal card retired)
@@ -32,7 +32,7 @@ const ds = cfg.providers.find(p => p.id === "deepseek");
 let snap = await fetchQuota(ds, ds.accounts[0], async () => ({ ok: true, json: async () => ({ balance_infos: [{ total_balance: "12.34", currency: "CNY" }] }) }));
 assert.equal(snap.balance.amount, "12.34");
 
-// sanitize drops junk/dupes, retires muse_app -> unavailable and strips calibration
+// sanitize drops junk/dupes, migrates muse_app to unavailable and strips manual calibration (B3)
 assert.equal(sanitizeConfig({ providers: [{ id: "a" }, { id: "a" }, {}] }).providers.length, 1);
 const aliasCfg = sanitizeConfig({
   providers: [
@@ -129,6 +129,7 @@ fs.writeFileSync(path.join(scanHome, ".local", "bin", "command-code"), "#!/bin/s
 fs.chmodSync(path.join(scanHome, ".local", "bin", "command-code"), 0o755);
 fs.writeFileSync(path.join(scanHome, ".local", "bin", "muse"), "#!/bin/sh\necho ok\n");
 fs.chmodSync(path.join(scanHome, ".local", "bin", "muse"), 0o755);
+fs.mkdirSync(path.join(scanApps, "Muse.app"), { recursive: true });
 const scanned = scanInstalledProviders({ homeOverride: scanHome, appsDirOverride: scanApps, skipEnv: true, platformOverride: "darwin" });
 assert.equal(scanned.find(x => x.id === "openai")?.detected, true);
 assert.equal(scanned.find(x => x.id === "cursor")?.detected, true);
@@ -270,9 +271,171 @@ assert.equal(mmPlan.windows[1].usedPercent, 35);
 
     // 6. Add-account form no longer asks user to manually type plan
     const clientSrc = fs.readFileSync("src/cooperation/web_client_providers.js", "utf8");
+    const cssSrc = fs.readFileSync("src/cooperation/hud/hud.css", "utf8");
     assert.ok(!clientSrc.includes("data-prov-new-acct-plan"), "add-account form must not have manual plan input");
+
+    // 7. Regression guards for quota render crash, account click-to-edit, autocapitalize=off, and no danger-zone header
+    assert.ok(!clientSrc.includes("!calOpen"), "collapsed card branch must not reference deleted calOpen variable");
+    assert.ok(!clientSrc.includes("危险操作"), "edit modal must not render '危险操作' banner/title");
+    assert.ok(!clientSrc.includes("prov-edit-sec is-danger"), "edit modal must not wrap buttons in red danger box");
+    assert.ok(clientSrc.includes('id="provEditDelAcctBtn"') && clientSrc.includes('id="provEditHideBtn"'), "edit modal must still render delete/hide buttons directly");
+    assert.ok(clientSrc.includes('data-prov-open-edit="') && clientSrc.includes('class="prov-acct-pill is-active is-clickable"'), "active account pill must be a clickable button that opens edit modal");
+    assert.ok(clientSrc.includes('id="provEditRenameAcctInput"') && clientSrc.includes('id="provEditRenameAcctBtn"'), "edit modal must allow editing current account name directly");
+    assert.ok(clientSrc.includes('id="provEditNewAcctLabel" type="text" maxlength="40" placeholder="新增账号名称（如 个人号）" autocapitalize="off" autocorrect="off"'), "new account input must disable autocapitalize/autocorrect");
+    assert.ok(clientSrc.includes('"muse-code": "muse.png"'), "Muse Code must use the Muse brand icon");
+    assert.ok(clientSrc.includes('root.querySelectorAll("[data-prov-open-url]")'), "card external URL buttons (去官网查看) must be bound on root");
+    assert.ok(cssSrc.includes(".prov-acct-pill.is-active::selection"), "active account pill must override ::selection so text never disappears on click");
   } finally {
     fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+}
+
+// 8. Live OAuth/CLI & multi-provider quota fetchers (Codex wham, Claude OAuth, Copilot, Cursor, WorkBuddy cross-region, Moonshot cross-domain, Kimi Code/OpenCode local token)
+{
+  const liveHome = fs.mkdtempSync(path.join(os.tmpdir(), "gc-live-quota-"));
+  try {
+    // 8a. Codex wham/usage via bound CLI slot (must not crash on undefined `estimated`)
+    const codexDir = path.join(liveHome, ".codex");
+    fs.mkdirSync(codexDir, { recursive: true });
+    fs.writeFileSync(path.join(codexDir, "auth.json"), JSON.stringify({
+      auth_mode: "chatgpt",
+      tokens: { access_token: "codex-slot-tok", account_id: "acct_123" },
+    }));
+    const bindCodex = bindCliAuthSlot("openai", "openai-slot-1", { home: liveHome, env: { CODEX_HOME: codexDir } });
+    assert.equal(bindCodex.ok, true);
+    let seenCodexHeaders = null;
+    const codexSnap = await fetchQuota(
+      { id: "openai", name: "GPT / Codex", adapter: "balance_api", baseUrl: "https://api.openai.com" },
+      { id: "openai-slot-1", label: "codex@example.com", authRef: "keychain:quota:openai-slot-1" },
+      async (url, opts) => {
+        if (String(url).includes("/wham/usage")) {
+          seenCodexHeaders = opts.headers;
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              plan_type: "plus",
+              rate_limit: {
+                primary_window: { used_percent: 18, limit_window_seconds: 18000, reset_at: Math.floor((Date.now() + 7200e3) / 1000) },
+                secondary_window: { used_percent: 33, limit_window_seconds: 604800, reset_at: Math.floor((Date.now() + 3 * 86400e3) / 1000) },
+              },
+            }),
+          };
+        }
+        return { ok: false, status: 404 };
+      },
+    );
+    assert.equal(codexSnap.windows.length, 2, "Codex wham/usage must return 5h and 7d windows");
+    assert.equal(codexSnap.windows[0].usedPercent, 18);
+    assert.equal(codexSnap.windows[1].usedPercent, 33);
+    assert.equal(seenCodexHeaders?.["ChatGPT-Account-Id"], "acct_123");
+
+    // 8b. Claude OAuth /api/oauth/usage via bound CLI slot (must not crash on undefined `estimated`)
+    const claudeDir = path.join(liveHome, ".claude");
+    fs.mkdirSync(claudeDir, { recursive: true });
+    fs.writeFileSync(path.join(claudeDir, ".credentials.json"), JSON.stringify({
+      claudeAiOauth: { accessToken: "claude-slot-tok", subscriptionType: "max" },
+    }));
+    const bindClaude = bindCliAuthSlot("anthropic", "anthropic-slot-1", { home: liveHome, env: { CLAUDE_CONFIG_DIR: claudeDir } });
+    assert.equal(bindClaude.ok, true);
+    const claudeSnap = await fetchQuota(
+      { id: "anthropic", name: "Claude", adapter: "local_auto", baseUrl: "https://api.anthropic.com" },
+      { id: "anthropic-slot-1", label: "claude@example.com", authRef: "keychain:quota:anthropic-slot-1" },
+      async (url) => {
+        if (String(url).includes("/api/oauth/usage")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              five_hour: { utilization: 0.25, resets_at: new Date(Date.now() + 3600e3).toISOString() },
+              seven_day: { utilization: 0.4, resets_at: new Date(Date.now() + 4 * 86400e3).toISOString() },
+            }),
+          };
+        }
+        return { ok: false, status: 404 };
+      },
+    );
+    assert.equal(claudeSnap.windows.length, 2, "Claude OAuth must return 5h and 7d windows");
+    assert.equal(claudeSnap.windows[0].usedPercent, 25);
+    assert.equal(claudeSnap.windows[1].usedPercent, 40);
+
+    // 8c. GitHub Copilot & Cursor parsers + fetchQuota
+    setAccountSecret("keychain:quota:gh-1", "gho_test_token_123456");
+    const ghSnap = await fetchQuota(
+      { id: "github-copilot", name: "GitHub Copilot", adapter: "local_auto", baseUrl: "" },
+      { id: "gh-1", label: "octocat", authRef: "keychain:quota:gh-1" },
+      async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          copilot_plan: "individual_pro",
+          quota_reset_date_utc: "2027-01-01T00:00:00Z",
+          quota_snapshots: { premium_interactions: { percent_remaining: 72, remaining: 216, entitlement: 300 } },
+        }),
+      }),
+    );
+    assert.equal(ghSnap.windows.length, 1);
+    assert.equal(ghSnap.windows[0].usedPercent, 28);
+    assert.equal(ghSnap.credits?.remaining, 216);
+
+    setAccountSecret("keychain:quota:cur-1", "cursor_test_token_123456");
+    const curSnap = await fetchQuota(
+      { id: "cursor", name: "Cursor", adapter: "local_auto", baseUrl: "" },
+      { id: "cur-1", label: "dev@example.com", authRef: "keychain:quota:cur-1" },
+      async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          membershipType: "pro",
+          billingCycleEnd: "2027-01-01T00:00:00Z",
+          individualUsage: { plan: { used: 120, limit: 500 } },
+        }),
+      }),
+    );
+    assert.equal(curSnap.windows.length, 1);
+    assert.equal(curSnap.windows[0].usedPercent, 24);
+    assert.ok(parseGitHubCopilotQuota({ quota_snapshots: { premium_interactions: { remaining: 50, entitlement: 100 } } }));
+    assert.ok(parseCursorUsageQuota({ "gpt-4": { numRequests: 100, maxRequestUsage: 500 } }));
+
+    // 8d. WorkBuddy auto cross-region retry (CN fails 401 -> Intl succeeds)
+    setAccountSecret("keychain:quota:wb-auto", "wb-intl-token-12345");
+    const wbAutoSnap = await fetchQuota(
+      { id: "workbuddy", name: "WorkBuddy AI", adapter: "local_auto", baseUrl: "" },
+      { id: "wb-auto", label: "intl-user", authRef: "keychain:quota:wb-auto" },
+      async (url) => {
+        if (String(url).includes("codebuddy.cn")) return { ok: false, status: 401 };
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ data: { Accounts: [{ PackageName: "Monthly Plan", CycleCapacityRemain: 80, CycleCapacitySize: 100 }] } }),
+        };
+      },
+    );
+    assert.equal(wbAutoSnap.credits?.remaining, 80);
+
+    // 8e. Moonshot cross-domain retry (.cn 401 -> .ai succeeds)
+    setAccountSecret("keychain:quota:ms-intl", "sk-moonshot-intl-12345");
+    const msSnap = await fetchQuota(
+      { id: "moonshot", name: "Kimi", adapter: "balance_api", baseUrl: "https://api.moonshot.cn" },
+      { id: "ms-intl", label: "intl", authRef: "keychain:quota:ms-intl" },
+      async (url) => {
+        if (String(url).includes("moonshot.cn")) return { ok: false, status: 401 };
+        return { ok: true, status: 200, json: async () => ({ data: { available_balance: 19.5 } }) };
+      },
+    );
+    assert.equal(msSnap.balance?.amount, 19.5);
+
+    // 8f. OpenCode local key reads OAuth `access` field & Kimi Code local token reader works
+    const ocDir = path.join(liveHome, ".opencode");
+    fs.mkdirSync(ocDir, { recursive: true });
+    fs.writeFileSync(path.join(ocDir, "auth.json"), JSON.stringify({ "opencode-go": { access: "oc-access-tok" } }));
+    assert.equal(readOpenCodeLocalKey({ homeOverride: liveHome, envOverride: {} }).key, "oc-access-tok");
+    const kimiDir = path.join(liveHome, ".kimi");
+    fs.mkdirSync(kimiDir, { recursive: true });
+    fs.writeFileSync(path.join(kimiDir, "credentials.json"), JSON.stringify({ access_token: "kimi-oauth-tok" }));
+    assert.equal(readKimiCodeLocalToken({ homeOverride: liveHome, envOverride: {} }).token, "kimi-oauth-tok");
+  } finally {
+    fs.rmSync(liveHome, { recursive: true, force: true });
   }
 }
 

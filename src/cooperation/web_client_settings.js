@@ -837,7 +837,9 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
   };
   let availableUpdateState = null;
   let lastUnifiedUpdateCheckAt = 0;
+  let lastHotUpdateCheckAt = 0;
   let unifiedUpdateInFlight = false;
+  let hotUpdateCheckInFlight = false;
   const HOME_UPDATE_DISMISS_KEY = "gc_dismissed_update_sig_v1";
 
   const HOT_NOTES_SEEN_KEY = "gc_hot_notes_seen_sig_v1";
@@ -881,6 +883,8 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     // When both hot update and shell update trigger simultaneously, suppress the redundant dots.
     const gearDot = document.getElementById("gearUpdateDot");
     const settingsDot = document.getElementById("settingsUpdateDot");
+    const headerDot = document.getElementById("headerUpdateDot");
+    const headerBtn = document.getElementById("btnHeaderCheckUpdate");
     const checkBtn = document.getElementById("btnCheckAppUpdates");
     const homeBanner = document.getElementById("homeUpdateBanner");
     const homeText = document.getElementById("homeUpdateBannerText");
@@ -888,9 +892,26 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
 
     if (gearDot) gearDot.style.display = (!suppressDots && (hasShell || hasHot)) ? "inline-block" : "none";
     if (settingsDot) settingsDot.style.display = (!suppressDots && (hasShell || hasHot)) ? "inline-block" : "none";
+    if (headerDot) headerDot.style.display = (!suppressDots && (hasShell || hasHot)) ? "inline-block" : "none";
+
+    const cleanVer = String(avail?.version || "").replace(/^v/, "");
+    const hasPendingAction = hasShell || Boolean(hasHot && avail?.pending);
+    if (headerBtn) {
+      headerBtn.classList.toggle("has-update", hasPendingAction);
+      if (!headerBtn.disabled) {
+        const lbl = headerBtn.querySelector(".btn-label");
+        if (lbl) {
+          lbl.textContent = hasShell
+            ? (cleanVer ? ("更新 v" + cleanVer) : "立即更新")
+            : (hasHot && avail?.pending ? "有更新" : "更新");
+        }
+        headerBtn.title = hasShell
+          ? ("发现新版本" + (cleanVer ? (" v" + cleanVer) : "") + "，点击即可原地更新")
+          : (hasHot && avail?.pending ? "发现可用热更新，点击立即应用" : "检查应用更新（热更新 / 新版本）");
+      }
+    }
 
     if (checkBtn && !checkBtn.disabled) {
-      const cleanVer = String(avail?.version || "").replace(/^v/, "");
       checkBtn.textContent = hasShell
         ? (cleanVer ? ("立即更新 v" + cleanVer) : "立即更新")
         : "检查更新";
@@ -923,6 +944,7 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
   function setUpdateButtonsBusy(busy, label) {
     const checkBtn = document.getElementById("btnCheckAppUpdates");
     const homeBtn = document.getElementById("btnHomeApplyUpdate");
+    const headerBtn = document.getElementById("btnHeaderCheckUpdate");
     if (checkBtn) {
       checkBtn.disabled = busy;
       if (busy && label) checkBtn.textContent = label;
@@ -931,6 +953,12 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       homeBtn.disabled = busy;
       if (busy && label) homeBtn.textContent = label;
       else if (!busy) homeBtn.textContent = "立即更新";
+    }
+    if (headerBtn) {
+      headerBtn.disabled = busy;
+      headerBtn.classList.toggle("is-checking", busy);
+      const lbl = headerBtn.querySelector(".btn-label");
+      if (lbl && busy && label) lbl.textContent = label;
     }
     if (!busy) {
       updateAvailableIndicators(availableUpdateState);
@@ -1166,8 +1194,13 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     if (stageLabel) {
       const checkBtn = document.getElementById("btnCheckAppUpdates");
       const homeBtn = document.getElementById("btnHomeApplyUpdate");
+      const headerBtn = document.getElementById("btnHeaderCheckUpdate");
       if (checkBtn && checkBtn.disabled) checkBtn.textContent = stageLabel;
       if (homeBtn && homeBtn.disabled) homeBtn.textContent = stageLabel;
+      if (headerBtn && headerBtn.disabled) {
+        const lbl = headerBtn.querySelector(".btn-label");
+        if (lbl) lbl.textContent = stageLabel;
+      }
     }
   };
 
@@ -1628,10 +1661,46 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     }
   }
 
+  async function checkHotUpdateFast({ autoApplyHot = true } = {}) {
+    if (hotUpdateCheckInFlight || unifiedUpdateInFlight) return null;
+    const allowAutoHot = !state?.settings || (state.settings.auto_check_updates !== false && state.settings.auto_hot_update !== false);
+    if (!allowAutoHot) return null;
+    hotUpdateCheckInFlight = true;
+    lastHotUpdateCheckAt = Date.now();
+    try {
+      const hotRes = await api("/api/cooperation/updates/hot");
+      if (!hotRes || hotRes.ok === false || hotRes.status === "offline") return null;
+      if (hotRes.needs_shell_upgrade) {
+        checkUnifiedUpdates({ silent: true, autoApplyHot: true }).catch(() => {});
+        return hotRes;
+      }
+      if (hotRes.has_hot_update) {
+        const canNativeHot = Boolean(window.webkit?.messageHandlers?.applyHotUpdate);
+        if (autoApplyHot && canNativeHot) {
+          applyHotUpdateNow(hotRes, { silent: true }).catch(() => {});
+        } else if (!availableUpdateState || availableUpdateState.kind !== "shell") {
+          updateAvailableIndicators({
+            kind: "hot",
+            build: getHotSig(hotRes),
+            notes: String(hotRes.notes || "").trim(),
+            pending: true,
+          });
+        }
+      }
+      return hotRes;
+    } catch {
+      return null;
+    } finally {
+      hotUpdateCheckInFlight = false;
+    }
+  }
+
   async function checkUnifiedUpdates({ silent = false, autoApplyHot = true } = {}) {
     if (unifiedUpdateInFlight) return null;
     unifiedUpdateInFlight = true;
-    lastUnifiedUpdateCheckAt = Date.now();
+    const now = Date.now();
+    lastUnifiedUpdateCheckAt = now;
+    lastHotUpdateCheckAt = now;
     if (!silent) setUpdateButtonsBusy(true, "检查中…");
     try {
       const [appSettled, hotSettled] = await Promise.allSettled([
@@ -2135,6 +2204,13 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
   document.getElementById("btnCheckAppUpdates")?.addEventListener("click", () => {
     if (availableUpdateState) applyAvailableUpdate();
     else runCheckAppUpdates();
+  });
+  document.getElementById("btnHeaderCheckUpdate")?.addEventListener("click", () => {
+    if (availableUpdateState && (availableUpdateState.kind === "shell" || availableUpdateState.pending)) {
+      applyAvailableUpdate();
+    } else {
+      runCheckAppUpdates();
+    }
   });
   document.getElementById("btnHomeApplyUpdate")?.addEventListener("click", () => {
     applyAvailableUpdate();
@@ -3788,14 +3864,19 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       });
     };
 
-    const openAccountManager = () => {
+    const openAccountManager = (editAcctId = "") => {
       const dlg = document.getElementById("quotaAccountDialog");
       if (!dlg) return;
       renderAccountManagerList();
-      document.getElementById("qafEmail").value = "";
-      document.getElementById("qafLabel").value = "";
-      document.getElementById("qafTier").value = "auto";
+      const list = Array.isArray(latestQuotaData?.accounts_summary) ? latestQuotaData.accounts_summary : accountsSummary;
+      const target = editAcctId ? list.find((x) => x.id === editAcctId) : null;
+      document.getElementById("qafEmail").value = target?.email || "";
+      document.getElementById("qafLabel").value = target?.label || "";
+      document.getElementById("qafTier").value = target?.tier_override || "auto";
       dlg.showModal();
+      if (target) {
+        requestAnimationFrame(() => document.getElementById("qafLabel")?.focus());
+      }
     };
 
     window.__gcSwitchQuotaAccount = doSwitchAccount;
@@ -4605,6 +4686,29 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
     es.addEventListener("quota_updated", () => {
       refreshQuotaPill(false);
     });
+    es.addEventListener("update_available", (e) => {
+      try {
+        const payload = JSON.parse(e.data || "{}");
+        const kind = String(payload?.kind || "");
+        const hot = payload?.hot || null;
+        if (kind === "hot" && hot?.has_hot_update && !hot?.needs_shell_upgrade) {
+          const canNativeHot = Boolean(window.webkit?.messageHandlers?.applyHotUpdate);
+          const allowAutoHot = !state?.settings || (state.settings.auto_check_updates !== false && state.settings.auto_hot_update !== false);
+          if (allowAutoHot && canNativeHot) {
+            applyHotUpdateNow(hot, { silent: true }).catch(() => {});
+          } else if (!availableUpdateState || availableUpdateState.kind !== "shell") {
+            updateAvailableIndicators({
+              kind: "hot",
+              build: getHotSig(hot),
+              notes: String(hot.notes || "").trim(),
+              pending: true,
+            });
+          }
+          return;
+        }
+        checkUnifiedUpdates({ silent: true, autoApplyHot: true }).catch(() => {});
+      } catch {}
+    });
     es.addEventListener("sync_gemini_quota_request", async (e) => {
       if (!window.webkit?.messageHandlers?.syncGeminiAppQuota) return;
       let data = {};
@@ -4645,9 +4749,6 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
           body: JSON.stringify({ sync_req_id: reqId, sync_failed: true, hint: err?.message || "同步失败" }),
         }).catch(() => {});
       }
-    });
-    es.addEventListener("quota_updated", () => {
-      refreshQuotaPill(false);
     });
     es.addEventListener("quota_wakeup_update", (e) => {
       try {
@@ -4707,15 +4808,27 @@ export const CLIENT_SCRIPT_PART = `  // ===== SYNC / TAKEOUT / EXPORT DIR SETTIN
       applyAutoUpdateSettingUi(state.settings.auto_check_updates !== false);
       // Startup update check after settings load: auto-applies hot updates only; shell updates show dots/banner only.
       checkUnifiedUpdates({ silent: true, autoApplyHot: true }).catch(() => {});
-      // Periodic 30-minute auto-update check (plus resume-from-hidden check after 15m)
+      // Fast hot-update client fallback every 2 min (server also polls hot-manifest every 90s and pushes SSE update_available).
+      setInterval(() => {
+        if ((Date.now() - lastHotUpdateCheckAt) >= 90 * 1000) {
+          checkHotUpdateFast({ autoApplyHot: true }).catch(() => {});
+        }
+      }, 2 * 60 * 1000);
+      // Periodic 15-minute full shell + hot check (down from 30 min)
       setInterval(() => {
         checkUnifiedUpdates({ silent: true, autoApplyHot: true }).catch(() => {});
-      }, 30 * 60 * 1000);
-      document.addEventListener("visibilitychange", () => {
-        if (!document.hidden && (Date.now() - lastUnifiedUpdateCheckAt) >= 15 * 60 * 1000) {
+      }, 15 * 60 * 1000);
+      const onPageWakeCheckUpdates = () => {
+        if (document.hidden) return;
+        const now = Date.now();
+        if ((now - lastUnifiedUpdateCheckAt) >= 15 * 60 * 1000) {
           checkUnifiedUpdates({ silent: true, autoApplyHot: true }).catch(() => {});
+        } else if ((now - lastHotUpdateCheckAt) >= 30 * 1000) {
+          checkHotUpdateFast({ autoApplyHot: true }).catch(() => {});
         }
-      });
+      };
+      document.addEventListener("visibilitychange", onPageWakeCheckUpdates);
+      window.addEventListener("focus", onPageWakeCheckUpdates);
       if (!onbAutoPromptChecked && !state.settings.onboarding_completed && window.webkit?.messageHandlers?.getPermissionsStatus) {
         onbAutoPromptChecked = true;
         setTimeout(() => openOnboardingWizard(1), 550);

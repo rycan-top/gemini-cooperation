@@ -423,16 +423,16 @@ extension AppDelegate {
                 hotSession.finishTasksAndInvalidate()
                 DispatchQueue.main.async {
                     self.hotUpdateInProgress = false
-                    self.notifyShellUpdateProgress(stage: "relaunching", message: "热更新已就绪 · 3 秒后自动刷新…", countdownSeconds: 3, mode: "hot")
+                    self.notifyShellUpdateProgress(stage: "relaunching", message: "热更新已就绪 · 1 秒后自动刷新…", countdownSeconds: 1, mode: "hot")
                     reply([
                         "ok": true,
                         "applied": true,
-                        "countdown_seconds": 3,
+                        "countdown_seconds": 1,
                         "version": version,
                         "build": build,
-                        "message": "热更新已就绪，将在 3 秒后自动刷新…",
+                        "message": "热更新已就绪，将在 1 秒后自动刷新…",
                     ])
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 3.2) { [weak self] in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
                         guard let self, !self.isTerminatingApp else { return }
                         self.serverRestartAttempts = 0
                         self.stopEmbeddedServer()

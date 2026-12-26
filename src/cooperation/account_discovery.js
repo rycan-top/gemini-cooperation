@@ -143,7 +143,7 @@ function inferProviderFromBaseUrl(baseUrl) {
   }
   if (u.includes("api.z.ai") || u.includes("//z.ai")) return { id: "zai", name: "Z.ai", adapter: "balance_api", baseUrl: "https://api.z.ai" };
   if (u.includes("bigmodel.cn") || u.includes("zhipu")) return { id: "zhipu", name: "智谱 GLM", adapter: "balance_api", baseUrl: "https://open.bigmodel.cn" };
-  if (u.includes("minimax") || u.includes("minimaxi")) return { id: "minimax", name: "MiniMax", adapter: "balance_api", baseUrl: "https://api.minimax.chat" };
+  if (u.includes("minimax") || u.includes("minimaxi")) return { id: "minimax", name: "MiniMax", adapter: "balance_api", baseUrl: "https://api.minimax.cn" };
   if (u.includes("openrouter.ai")) return { id: "openrouter", name: "OpenRouter", adapter: "balance_api", baseUrl: "https://openrouter.ai/api" };
   if (u.includes("siliconflow")) return { id: "siliconflow", name: "硅基流动", adapter: "balance_api", baseUrl: "https://api.siliconflow.cn" };
   if (u.includes("coding.dashscope")) return { id: "bailian-plan", name: "Bailian Plan", adapter: "balance_api", baseUrl: "https://coding.dashscope.aliyuncs.com" };
@@ -406,7 +406,7 @@ export function discoverLocalAccounts({
         authKind: "cli_slot",
         slotRef,
         status: "ok",
-        statusNote: `来自本机 ${slotRef}（仅读用户名，不含令牌）；Copilot 无公开额度接口，可在卡片内手动校准`,
+        statusNote: `来自本机 ${slotRef}（仅读用户名，不含令牌）；确认后通过非官方通道自动读取 Copilot 额度`,
       });
       break;
     }
@@ -437,7 +437,7 @@ export function discoverLocalAccounts({
         authKind: "cli_slot",
         slotRef,
         status: "ok",
-        statusNote: `来自本机 ${slotRef}，确认后可配合 Key 或校准查看额度`,
+        statusNote: `来自本机 ${slotRef}，确认后自动读取 5h 窗口额度`,
       });
       break;
     }
@@ -492,7 +492,7 @@ export function discoverLocalAccounts({
         authKind: "cli_slot",
         slotRef,
         status: "ok",
-        statusNote: `来自本机 ${slotRef}；Cursor 无公开额度接口，可在卡片内手动校准`,
+        statusNote: `来自本机 ${slotRef}；确认后通过非官方通道自动读取 Cursor 额度`,
       });
       break;
     }

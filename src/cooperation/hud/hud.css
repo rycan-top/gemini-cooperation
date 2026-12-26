@@ -2999,9 +2999,22 @@ button.mcp-layer-chip:focus-visible {
   font: inherit; font-size: 11.5px;
   border: 1px solid var(--border); background: var(--panel-2); color: var(--text-2, var(--muted));
   padding: 2px 9px; border-radius: 999px; cursor: pointer;
+  user-select: none; -webkit-user-select: none;
 }
 .prov-acct-pill.is-active {
   background: var(--text); color: var(--panel-solid, #fff); border-color: var(--text);
+}
+.prov-acct-pill.is-active::selection,
+.prov-acct-pill.is-active *::selection {
+  background: rgba(255, 255, 255, 0.28);
+  color: var(--panel-solid, #fff);
+}
+.prov-acct-pill.is-active.is-clickable {
+  cursor: pointer;
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+.prov-acct-pill.is-active.is-clickable:hover {
+  opacity: 0.88;
 }
 .prov-acct-pill.is-add {
   border-style: dashed; background: transparent; color: var(--muted);
@@ -3283,6 +3296,9 @@ button.mcp-layer-chip:focus-visible {
 }
 .prov-edit-danger-row {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.prov-edit-actions-row {
+  padding-top: 2px;
 }
 .prov-add-head {
   display: flex; align-items: center; justify-content: space-between;
