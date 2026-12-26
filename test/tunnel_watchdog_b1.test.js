@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import {
   DEFAULT_PUBLIC_PROBE_INTERVAL_MS,
   NGROK_QUOTA_EXHAUSTED_MSG,
@@ -6,6 +10,7 @@ import {
   buildNgrokUsageSummary,
   classifyNgrokError,
   mergeNgrokUsageSamples,
+  restoreSavedTunnelIfNeeded,
   runTunnelWatchdogTick,
 } from "../src/tunnel.js";
 
@@ -209,4 +214,82 @@ import {
   assert.equal(quotaLayers.public_endpoint.detail, NGROK_QUOTA_EXHAUSTED_MSG);
 }
 
-console.log("PASS: tunnel_watchdog_b1.test.js (24h probe cap, kill-process heal, ERR_NGROK_727/725, estimator, 3-layer health)");
+// 7. Watchdog monitors cloudflare & tailscale locally without skipping or silently rotating Quick Tunnel URL
+{
+  let cfUpdate = null;
+  const cfWd = { consecutiveFailures: 0, lastHealAtMs: 0, backoffMs: 15_000, healing: false, lastPublicProbeAtMs: 1000, pendingPublicVerify: false, publicProbeCount: 1 };
+  const cfDown = await runTunnelWatchdogTick({
+    alreadyServingMcpPort: true,
+    state: cfWd,
+    nowMs: 31_000,
+    loadStateFn: () => ({ active_provider: "cloudflare", public_url: "https://demo.trycloudflare.com", user_disabled: false }),
+    probeTunnelProcessFn: async () => ({ running: false }),
+    probePublicHealthFn: async () => { throw new Error("must not hit public URL when cloudflared process is dead"); },
+    onUpdate: (snap) => { cfUpdate = snap; },
+  });
+  assert.equal(cfDown.action, "process_down");
+  assert.equal(cfUpdate?.health_layers?.tunnel_process?.state, "down");
+  assert.equal(cfUpdate?.health_layers?.local_mcp?.state, "ok");
+
+  let tsPublicCalls = 0;
+  const tsWd = { consecutiveFailures: 0, lastHealAtMs: 0, backoffMs: 15_000, healing: false, lastPublicProbeAtMs: 1000, pendingPublicVerify: false, publicProbeCount: 1 };
+  const tsLocalOk = await runTunnelWatchdogTick({
+    alreadyServingMcpPort: true,
+    state: tsWd,
+    nowMs: 31_000,
+    loadStateFn: () => ({ active_provider: "tailscale", public_url: "https://mac.tail.ts.net", user_disabled: false }),
+    probeTunnelProcessFn: async () => ({ running: true, public_url: "https://mac.tail.ts.net" }),
+    probePublicHealthFn: async () => { tsPublicCalls += 1; return { ok: true, status: 200 }; },
+  });
+  assert.equal(tsLocalOk.action, "healthy_local");
+  assert.equal(tsPublicCalls, 0, "tailscale should also skip public probes between hourly ticks");
+}
+
+// 8. exhaustedSnap preserves local_mcp ok state
+{
+  let snap = null;
+  const r = await runTunnelWatchdogTick({
+    alreadyServingMcpPort: true,
+    state: { consecutiveFailures: 0, lastHealAtMs: 0, backoffMs: 15_000, healing: false, lastPublicProbeAtMs: 0, pendingPublicVerify: false, publicProbeCount: 0 },
+    nowMs: 1000,
+    loadStateFn: () => ({ active_provider: "ngrok", ngrok_domain: "demo.ngrok-free.dev", user_disabled: false }),
+    probeTunnelProcessFn: async () => ({ running: true }),
+    probePublicHealthFn: async () => ({ ok: false, status: 403, error: "ERR_NGROK_727", error_code: "ngrok_quota_exhausted", ngrok_error_code: "ERR_NGROK_727" }),
+    onUpdate: (s) => { snap = s; },
+  });
+  assert.equal(r.action, "quota_exhausted");
+  assert.equal(snap?.health_layers?.local_mcp?.state, "ok");
+  assert.equal(snap?.connectivity?.status, "quota_exhausted");
+}
+
+// 9. restoreSavedTunnelIfNeeded never hijacks cloudflare back to ngrok and never restarts exhausted ngrok
+{
+  const tmpRun = await fsp.mkdtemp(path.join(os.tmpdir(), "gc-b1-restore-"));
+  const prevRunDir = process.env.MAC_MCP_RUN_DIR;
+  try {
+    process.env.MAC_MCP_RUN_DIR = tmpRun;
+    await fsp.writeFile(
+      path.join(tmpRun, "tunnel-state.json"),
+      JSON.stringify({ active_provider: "cloudflare", ngrok_domain: "demo.ngrok-free.dev", user_disabled: false }),
+      "utf8",
+    );
+    const rCf = await restoreSavedTunnelIfNeeded({ alreadyServingMcpPort: true });
+    assert.equal(rCf.restored, false);
+    assert.equal(rCf.provider, "cloudflare", "must NOT override active cloudflare back to ngrok on reload");
+
+    await fsp.writeFile(
+      path.join(tmpRun, "tunnel-state.json"),
+      JSON.stringify({ active_provider: "ngrok", ngrok_domain: "demo.ngrok-free.dev", error_code: "ngrok_quota_exhausted", user_disabled: false }),
+      "utf8",
+    );
+    const rEx = await restoreSavedTunnelIfNeeded({ alreadyServingMcpPort: true });
+    assert.equal(rEx.restored, false);
+    assert.equal(rEx.reason, "ngrok_quota_exhausted", "must NOT auto-restart quota-exhausted ngrok");
+  } finally {
+    if (prevRunDir === undefined) delete process.env.MAC_MCP_RUN_DIR;
+    else process.env.MAC_MCP_RUN_DIR = prevRunDir;
+    fs.rmSync(tmpRun, { recursive: true, force: true });
+  }
+}
+
+console.log("PASS: tunnel_watchdog_b1.test.js (24h probe cap, kill-process heal, ERR_NGROK_727/725, estimator, 3-layer health, cf/ts & restore guards)");

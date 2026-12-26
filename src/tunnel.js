@@ -249,6 +249,15 @@ function markNgrokQuotaExhausted(ngrokCode = null, nowMs = Date.now()) {
   return summary;
 }
 
+function clearNgrokQuotaExhausted(nowMs = Date.now()) {
+  const store = loadNgrokUsageStore(nowMs);
+  if (!store.quota_exhausted) return;
+  store.quota_exhausted = false;
+  store.quota_error_code = null;
+  store.updated_at = new Date(nowMs).toISOString();
+  try { saveNgrokUsageStore(store); } catch {}
+}
+
 function getEffectiveCloudflareProtocol() {
   const raw = String(process.env.MAC_MCP_CF_PROTOCOL || "http2").trim().toLowerCase();
   return raw || "http2";
@@ -644,12 +653,13 @@ function safeNormalizeNgrokDomain(raw) {
   }
 }
 
-async function probePublicTunnelHealth(publicUrl, { force = false, timeoutMs = 4500 } = {}) {
+async function probePublicTunnelHealth(publicUrl, { force = false, timeoutMs = 4500, ttlMs = null } = {}) {
   const clean = String(publicUrl || "").trim().replace(/\/+$/, "");
   if (!clean || !/^https?:\/\//i.test(clean)) return null;
   const now = Date.now();
+  const effectiveTtlMs = ttlMs !== null ? Number(ttlMs) : getEffectivePublicProbeIntervalMs();
   const cached = publicProbeCache.get(clean);
-  if (!force && cached && now - cached.checkedAt < PUBLIC_PROBE_TTL_MS) {
+  if (!force && cached && now - cached.checkedAt < effectiveTtlMs) {
     return cached.result;
   }
   const healthUrl = `${clean}/health`;
@@ -666,12 +676,13 @@ async function probePublicTunnelHealth(publicUrl, { force = false, timeoutMs = 4
     if (res.ok) {
       const json = await res.json().catch(() => null);
       bodyOk = json?.ok === true;
+      if (bodyOk) clearNgrokQuotaExhausted(now);
     } else {
       const headerErr = res.headers?.get?.("ngrok-error-code") || "";
       const bodySnippet = await res.text().then((t) => String(t || "").slice(0, 2048)).catch(() => "");
       classified = classifyNgrokError(res.status, `${headerErr}\n${bodySnippet}`);
       if (classified?.exhausted) {
-        markNgrokQuotaExhausted(classified.ngrok_code);
+        markNgrokQuotaExhausted(classified.ngrok_code, now);
       }
     }
     result = {
@@ -686,6 +697,10 @@ async function probePublicTunnelHealth(publicUrl, { force = false, timeoutMs = 4
   } catch (err) {
     const curlFallback = await probePublicViaCurl(healthUrl, Math.max(2, Math.round(timeoutMs / 1000)));
     if (curlFallback) {
+      if (curlFallback.ok) clearNgrokQuotaExhausted(now);
+      else if (curlFallback.error_code === "ngrok_quota_exhausted") {
+        markNgrokQuotaExhausted(curlFallback.ngrok_error_code, now);
+      }
       result = curlFallback;
     } else {
       result = {
@@ -992,7 +1007,9 @@ export async function getTunnelStatus({
   const ngrokUsage = ngrok.installed || activeProvider === "ngrok"
     ? await sampleNgrokLocalUsage()
     : null;
-  const savedErrorCode = saved.error_code || (ngrokUsage?.quota_exhausted && activeProvider === "ngrok" ? "ngrok_quota_exhausted" : null);
+  const savedErrorCode = publicProbe?.ok
+    ? null
+    : (publicProbe?.error_code || saved.error_code || (ngrokUsage?.quota_exhausted && activeProvider === "ngrok" ? "ngrok_quota_exhausted" : null));
   const tunnelLayer = buildTunnelLayer({
     activeProvider,
     publicUrl: activePublicUrl,
@@ -1191,8 +1208,10 @@ async function waitForNgrokReady(pid, logFile, { maxWaitMs = 12_000, seq = null 
     if (seq !== null && seq !== switchSeq) return { cancelled: true };
     if (!isPidAlive(pid)) {
       const detail = tailFileSafe(logFile, 280);
-      if (/ERR_NGROK_9009|http_proxy/i.test(detail)) {
-        return { ok: false, error: "ngrok 免费版不支持通过 http_proxy 代理连接（ERR_NGROK_9009）。请关闭系统 HTTP 代理或开启 TUN 模式，也可改用 Cloudflare Tunnel / Tailscale。" };
+      const classified = classifyNgrokError(null, detail);
+      if (classified) {
+        if (classified.exhausted) markNgrokQuotaExhausted(classified.ngrok_code);
+        return { ok: false, error: classified.message, error_code: classified.code };
       }
       return { ok: false, error: `ngrok 提前退出${detail ? "：" + detail : `，请检查 ${logFile}`}` };
     }
@@ -1670,17 +1689,21 @@ export async function restoreSavedTunnelIfNeeded({
     safeNormalizeNgrokDomain(process.env.MAC_MCP_NGROK_DOMAIN) ||
     "";
 
-  // Respect explicit user "off"; otherwise recover fixed-domain ngrok automatically
-  // on app boot, hot-reload, or reinstall (even if an older failure cleared active_provider).
+  // Respect explicit user "off" AND explicit switches to cloudflare/tailscale;
+  // never hijack cloudflare/tailscale back to ngrok on reload!
   const provider = userDisabled
     ? "off"
-    : (rawProvider === "ngrok" || rawProvider === "custom"
+    : (rawProvider === "ngrok" || rawProvider === "custom" || rawProvider === "cloudflare" || rawProvider === "tailscale"
         ? rawProvider
         : (fixedDomain && findBinary(tunnelBinaryCandidates("ngrok")) ? "ngrok" : rawProvider));
 
   if (provider === "ngrok") {
     if (!fixedDomain) {
       return { restored: false, skipped: true, reason: "no_fixed_ngrok_domain" };
+    }
+    const usageStore = loadNgrokUsageStore();
+    if (saved.error_code === "ngrok_quota_exhausted" || usageStore.quota_exhausted) {
+      return { restored: false, skipped: true, reason: "ngrok_quota_exhausted", provider: "ngrok" };
     }
     const expectedUrl = `https://${fixedDomain.toLowerCase()}`;
     if (!alreadyServingMcpPort) {
@@ -1800,16 +1823,24 @@ export async function runTunnelWatchdogTick({
     return { action: "disabled", state: wd };
   }
   const provider = String(saved.active_provider || "").trim().toLowerCase();
+  if (!provider || provider === "off") {
+    wd.consecutiveFailures = 0;
+    wd.pendingPublicVerify = false;
+    return { action: "skip_no_fixed_tunnel", state: wd };
+  }
   const fixedDomain =
     safeNormalizeNgrokDomain(saved.ngrok_domain) ||
     safeNormalizeNgrokDomain(process.env.MAC_MCP_NGROK_DOMAIN) ||
     "";
-  const publicBase =
+  const savedPublicUrl = typeof saved.public_url === "string" ? saved.public_url.trim().replace(/\/+$/, "") : "";
+  let publicBase =
     provider === "ngrok" && fixedDomain
       ? `https://${fixedDomain.toLowerCase()}`
-      : (provider === "custom" && typeof saved.custom_public_url === "string" ? saved.custom_public_url.trim().replace(/\/+$/, "") : "");
+      : (provider === "custom" && typeof saved.custom_public_url === "string"
+          ? saved.custom_public_url.trim().replace(/\/+$/, "")
+          : (provider === "cloudflare" || provider === "tailscale" ? savedPublicUrl : ""));
 
-  if (!publicBase) {
+  if (!publicBase && provider !== "cloudflare" && provider !== "tailscale") {
     wd.consecutiveFailures = 0;
     wd.pendingPublicVerify = false;
     return { action: "skip_no_fixed_tunnel", state: wd };
@@ -1829,8 +1860,10 @@ export async function runTunnelWatchdogTick({
 
   // 1. Check local :3847 MCP server health first (loopback only)
   let localOk = alreadyServingMcpPort;
+  let localSnap = alreadyServingMcpPort ? { port, healthy: true } : null;
   if (!alreadyServingMcpPort) {
-    const localRes = await probeLocalFn(port).catch(() => ({ healthy: false }));
+    const localRes = await probeLocalFn(port).catch(() => ({ port, healthy: false }));
+    localSnap = localRes;
     localOk = Boolean(localRes?.healthy);
     if (!localOk) {
       wd.pendingPublicVerify = true;
@@ -1856,6 +1889,9 @@ export async function runTunnelWatchdogTick({
     } else {
       processInfo = { running: true, external: true };
     }
+    if (!publicBase && processInfo?.public_url) {
+      publicBase = String(processInfo.public_url).trim().replace(/\/+$/, "");
+    }
     if (provider !== "custom") {
       processOk = Boolean(processInfo?.running);
       if (!processOk) {
@@ -1871,6 +1907,7 @@ export async function runTunnelWatchdogTick({
   if (!shouldProbePublic) {
     return {
       action: "healthy_local",
+      provider,
       localOk,
       processOk,
       publicProbeSkipped: true,
@@ -1878,35 +1915,63 @@ export async function runTunnelWatchdogTick({
     };
   }
 
-  // 4. If the tunnel process itself is dead, heal immediately without wasting a public request
-  if (!processOk && provider === "ngrok" && fixedDomain) {
-    wd.consecutiveFailures += 1;
-    if (wd.lastHealAtMs > 0 && nowMs - wd.lastHealAtMs < wd.backoffMs) {
-      return { action: "backoff_wait", consecutiveFailures: wd.consecutiveFailures, publicProbeSkipped: true, state: wd };
+  // 4. If the tunnel process itself is dead, act without wasting a public request
+  if (!processOk) {
+    // Cloudflare Quick Tunnel has a random URL per restart — never rotate silently!
+    if (provider === "cloudflare") {
+      const downSnap = buildFastStatusSnapshot({
+        activeProvider: "cloudflare",
+        publicUrl: "",
+        mcpUrl: "",
+        ngrokDomain: fixedDomain,
+        customPublicUrl: typeof saved.custom_public_url === "string" ? saved.custom_public_url : "",
+        localMcp: localSnap,
+        lastError: "Cloudflare Tunnel 进程已退出，请手动重新连接（Quick 地址重连后会变化）",
+        updatedAt: new Date(nowMs).toISOString(),
+      });
+      downSnap.health_layers.tunnel_process = {
+        ok: false,
+        state: "down",
+        label: "隧道进程",
+        detail: "Cloudflare Tunnel 进程未运行",
+      };
+      downSnap.connectivity = buildConnectivitySummary(localSnap, downSnap.tunnel_layer, downSnap.health_layers);
+      onUpdate?.(downSnap);
+      return { action: "process_down", provider: "cloudflare", localOk, processOk: false, publicProbeSkipped: true, state: wd };
     }
-    wd.healing = true;
-    wd.lastHealAtMs = nowMs;
-    wd.backoffMs = Math.min(120_000, wd.backoffMs * 2);
-    try {
-      const doHeal = healTunnelFn || (async () =>
-        switchTunnel({
-          provider: "ngrok",
-          port,
-          ngrokDomain: fixedDomain,
-          forceRestart: true,
-          waitForReady: true,
-          onUpdate,
-        }));
-      const snap = await doHeal();
-      onUpdate?.(snap);
-      wd.consecutiveFailures = 0;
-      wd.pendingPublicVerify = true; // Verify public endpoint once after reconnect
-      return { action: "healed", reason: "process_down", provider, publicProbeSkipped: true, state: wd };
-    } catch (err) {
-      return { action: "heal_failed", reason: "process_down", error: err?.message || String(err), state: wd };
-    } finally {
-      wd.healing = false;
+    if ((provider === "ngrok" && fixedDomain) || provider === "tailscale") {
+      wd.consecutiveFailures += 1;
+      if (wd.lastHealAtMs > 0 && nowMs - wd.lastHealAtMs < wd.backoffMs) {
+        return { action: "backoff_wait", consecutiveFailures: wd.consecutiveFailures, publicProbeSkipped: true, state: wd };
+      }
+      wd.healing = true;
+      wd.lastHealAtMs = nowMs;
+      wd.backoffMs = Math.min(120_000, wd.backoffMs * 2);
+      try {
+        const doHeal = healTunnelFn || (async () =>
+          switchTunnel({
+            provider,
+            port,
+            ...(provider === "ngrok" ? { ngrokDomain: fixedDomain } : {}),
+            forceRestart: true,
+            waitForReady: true,
+            onUpdate,
+          }));
+        const snap = await doHeal();
+        onUpdate?.(snap);
+        wd.consecutiveFailures = 0;
+        wd.pendingPublicVerify = true; // Verify public endpoint once after reconnect
+        return { action: "healed", reason: "process_down", provider, publicProbeSkipped: true, state: wd };
+      } catch (err) {
+        return { action: "heal_failed", reason: "process_down", error: err?.message || String(err), state: wd };
+      } finally {
+        wd.healing = false;
+      }
     }
+  }
+
+  if (!publicBase) {
+    return { action: "healthy_local", provider, localOk, processOk, publicProbeSkipped: true, state: wd };
   }
 
   // 5. Run public /health probe (hourly or exception/post-heal verification)
@@ -1948,6 +2013,7 @@ export async function runTunnelWatchdogTick({
       mcpUrl: saved.mcp_url || `${publicBase}/mcp`,
       ngrokDomain: fixedDomain,
       customPublicUrl: typeof saved.custom_public_url === "string" ? saved.custom_public_url : "",
+      localMcp: localSnap,
       lastError: NGROK_QUOTA_EXHAUSTED_MSG,
       updatedAt: new Date(nowMs).toISOString(),
     });
@@ -1958,7 +2024,7 @@ export async function runTunnelWatchdogTick({
       label: "对外地址",
       detail: NGROK_QUOTA_EXHAUSTED_MSG,
     };
-    exhaustedSnap.connectivity = buildConnectivitySummary(null, exhaustedSnap.tunnel_layer, exhaustedSnap.health_layers);
+    exhaustedSnap.connectivity = buildConnectivitySummary(localSnap, exhaustedSnap.tunnel_layer, exhaustedSnap.health_layers);
     onUpdate?.(exhaustedSnap);
     return {
       action: "quota_exhausted",

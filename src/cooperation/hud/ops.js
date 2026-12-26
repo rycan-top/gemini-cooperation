@@ -311,13 +311,13 @@
 
     let quotaAlertHtml = "";
     if (isNgrokQuotaExhausted) {
+      const switchBtns =
+        (active !== "cloudflare" ? '<button type="button" class="btn xs primary" data-tunnel-quick-switch="cloudflare">切到 Cloudflare</button>' : "") +
+        (providers.tailscale?.installed && active !== "tailscale" ? '<button type="button" class="btn xs" data-tunnel-quick-switch="tailscale">切到 Tailscale</button>' : "");
       quotaAlertHtml =
         '<div class="ops-tunnel-alert is-err">' +
           '<div class="ops-tunnel-alert-title">ngrok 本月额度已用完，下月 1 日恢复</div>' +
-          '<div class="ops-tunnel-alert-actions">' +
-            '<button type="button" class="btn xs primary" data-tunnel-quick-switch="cloudflare">切到 Cloudflare</button>' +
-            (providers.tailscale?.installed ? '<button type="button" class="btn xs" data-tunnel-quick-switch="tailscale">切到 Tailscale</button>' : "") +
-          '</div>' +
+          (switchBtns ? '<div class="ops-tunnel-alert-actions">' + switchBtns + '</div>' : "") +
         '</div>';
     } else if (panelMode === "ngrok" && tunnelState.ngrok_usage) {
       const u = tunnelState.ngrok_usage;
@@ -525,6 +525,11 @@
       tunnelInfo = { state: "connected", stateClass: "is-ok", label: `已连通${tunnelLatency}`, providerLabel: layer.label, detail: layer.mcp_url || layer.public_url };
     } else if (layer.state === "connecting") {
       tunnelInfo = { state: "connecting", stateClass: "is-warn", label: "连接中…", providerLabel: layer.label, detail: layer.mcp_url || "等待分配公网地址" };
+    } else if (layer.error_code === "ngrok_quota_exhausted") {
+      pillClass = "is-local-only";
+      pillText = "ngrok 额度已用完";
+      metaText = `本地 MCP 服务 · ${layer.label} 额度已用完`;
+      hint = "ngrok 本月额度已用完，下月 1 日恢复，请切换 Cloudflare 或 Tailscale。";
     } else if (layer.state === "disconnected") {
       tunnelInfo = { state: "disconnected", stateClass: "is-err", label: layer.probe_error || "未连通", providerLabel: layer.label, detail: layer.mcp_url || layer.public_url };
     } else if (layer.state === "unknown") {
@@ -554,6 +559,11 @@
       pillText = "仅本地 · 连接中";
       metaText = `本地 MCP 服务 · ${layer.label} 连接中`;
       hint = `本地 :${localPort} 已就绪，正在等待 ${layer.label} 建立公网转发…`;
+    } else if (layer.error_code === "ngrok_quota_exhausted") {
+      pillClass = "is-local-only";
+      pillText = "ngrok 额度已用完";
+      metaText = `本地 MCP 服务 · ${layer.label} 额度已用完`;
+      hint = "ngrok 本月额度已用完，下月 1 日恢复，请切换 Cloudflare 或 Tailscale。";
     } else if (layer.state === "disconnected") {
       pillClass = "is-local-only";
       pillText = "仅本地 · 隧道未通";
@@ -597,11 +607,14 @@
     }
     const tunnelSummaryEl = document.getElementById("mcpTunnelSummaryMeta");
     if (tunnelSummaryEl) {
+      const isExhausted = tunnelState?.tunnel_layer?.error_code === "ngrok_quota_exhausted";
       tunnelSummaryEl.textContent = m.tunnel.state === "off"
         ? "未开启"
-        : (m.tunnel.state === "connected"
-            ? (m.tunnel.providerLabel + " · 已连通")
-            : (m.tunnel.providerLabel + " · " + (m.tunnel.state === "connecting" ? "连接中" : (m.tunnel.state === "unknown" || m.tunnel.state === "checking" ? "检测中" : "未连通"))));
+        : (isExhausted
+            ? (m.tunnel.providerLabel + " · 额度已用完")
+            : (m.tunnel.state === "connected"
+                ? (m.tunnel.providerLabel + " · 已连通")
+                : (m.tunnel.providerLabel + " · " + (m.tunnel.state === "connecting" ? "连接中" : (m.tunnel.state === "unknown" || m.tunnel.state === "checking" ? "检测中" : "未连通")))));
       tunnelSummaryEl.style.color = m.tunnel.state === "connected" ? "var(--ok, #1f7a53)" : "";
     }
 
@@ -738,6 +751,13 @@
         return;
       }
 
+      // 2b. Monthly ngrok quota exhausted: open config fold to switch instead of restarting ngrok
+      if (st.tunnel_layer?.error_code === "ngrok_quota_exhausted" || st.connectivity?.status === "quota_exhausted") {
+        openTunnelConfigFold(false);
+        toast("ngrok 本月额度已用完，请切换其他连接方式");
+        return;
+      }
+
       // 3. Filled but disconnected/failed: try auto-reconnect; only pop open if still failed
       toast("公网隧道未连通，正在自动重连…");
       if ((activeProv === "custom" || (!ngrokDom && customUrl)) && customUrl) {
@@ -774,16 +794,18 @@
       tunnelState = await api("/api/cooperation/tunnel/status" + qs);
       renderTunnelSelector();
       renderMcpStatusPill();
-      // Auto-apply safety net after startup/reinstall: if a fixed ngrok domain is saved,
-      // user did not explicitly disable the tunnel, local MCP is healthy, yet tunnel is still
-      // disconnected, automatically trigger one silent apply/reconnect.
+      // Auto-apply safety net after startup/reinstall: only when ngrok is the active
+      // (or unset) provider and NOT in monthly quota_exhausted state!
       if (
         !autoTunnelApplyAttempted &&
         tunnelState &&
         !tunnelState.starting &&
         !tunnelState.user_disabled &&
         tunnelState.local_mcp?.healthy === true &&
-        tunnelState.tunnel_layer?.state === "disconnected"
+        tunnelState.tunnel_layer?.state === "disconnected" &&
+        tunnelState.tunnel_layer?.error_code !== "ngrok_quota_exhausted" &&
+        tunnelState.connectivity?.status !== "quota_exhausted" &&
+        (!tunnelState.active_provider || tunnelState.active_provider === "ngrok")
       ) {
         const savedNgrok = String(tunnelState.ngrok_domain || "").trim();
         if (savedNgrok && tunnelState.providers?.ngrok?.installed !== false) {
