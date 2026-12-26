@@ -83,7 +83,16 @@ function sanitizeCredits(cred) {
   const totRaw = cred.total !== undefined && cred.total !== "" && cred.total !== null ? Number(cred.total) : null;
   const total = totRaw !== null && Number.isFinite(totRaw) && totRaw > 0 ? totRaw : null;
   const unit = String(cred.unit || "积分").trim().slice(0, 12) || "积分";
-  return { remaining: rem, total, unit };
+  const out = { remaining: rem, total, unit };
+  if (cred.breakdown && typeof cred.breakdown === "object") {
+    const b = {};
+    for (const k of ["plan", "addon", "reward"]) {
+      const v = Number(cred.breakdown[k]);
+      if (Number.isFinite(v) && v >= 0) b[k] = v;
+    }
+    if (Object.keys(b).length) out.breakdown = b;
+  }
+  return out;
 }
 
 function sanitizeCalibration(cal) {
@@ -1348,8 +1357,16 @@ export function parseZhipuPlanQuota(data) {
   const windows = [];
   for (const l of data.data.limits) {
     if (!l || typeof l !== "object") continue;
-    const pct = Number(l.percentage);
-    if (!Number.isFinite(pct)) continue;
+    let pct = Number(l.percentage);
+    if (!Number.isFinite(pct)) {
+      const cur = Number(l.currentValue ?? l.used ?? NaN);
+      const tot = Number(l.usage ?? l.total ?? NaN);
+      if (Number.isFinite(cur) && Number.isFinite(tot) && tot > 0) {
+        pct = (cur / tot) * 100;
+      } else {
+        continue;
+      }
+    }
     const resetAt = l.nextResetTime > 0 ? normalizeResetEpochToIso(l.nextResetTime) : "";
     let label = "周期限额";
     let spanMs = 0;
@@ -1558,6 +1575,144 @@ async function fetchClaudeOAuthQuota(fetchImpl = fetch) {
 // --- Quota Adapters: fetchQuota(provider, account) -> QuotaSnapshot ---
 // Snapshot: { providerId, accountId, plan, windows:[{label,usedPercent,resetAt}], balance, updatedAt, source, note }
 // Muse adapter 3-tier fallback: cli_json -> local_estimate -> manual_sync (no risky traffic sniffing).
+export const WORKBUDDY_ENDPOINTS = {
+  cn: "https://www.codebuddy.cn",
+  intl: "https://www.workbuddy.ai",
+};
+
+function wbNum(v) {
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+export function parseWorkBuddySummary(data) {
+  if (!data || typeof data !== "object") return null;
+  const root = (data.data && typeof data.data === "object") ? data.data : data;
+  const plan = wbNum(root.packageRemain ?? root.planRemain ?? root.PackageRemain ?? root.CycleCapacityRemain ?? root.baseRemain ?? root.basicRemain);
+  const addon = wbNum(root.addonRemain ?? root.addOnRemain ?? root.extraRemain ?? root.ExtraRemain ?? root.purchaseRemain);
+  const reward = wbNum(root.rewardRemain ?? root.bonusRemain ?? root.BonusRemain ?? root.giftRemain);
+  const directRem = wbNum(root.totalRemain ?? root.TotalRemain ?? root.remaining ?? root.availableCredits ?? root.available ?? root.remain);
+  const sumParts = (plan ?? 0) + (addon ?? 0) + (reward ?? 0);
+  const hasParts = plan !== null || addon !== null || reward !== null;
+  const remaining = directRem !== null ? directRem : (hasParts ? sumParts : null);
+  if (remaining === null) return null;
+  const totalRaw = wbNum(root.totalCapacity ?? root.total ?? root.packageTotal ?? root.CycleCapacitySize);
+  const total = totalRaw !== null && totalRaw > 0 ? totalRaw : null;
+  const resetAt = root.nextResetTime || root.resetAt || root.expireTime
+    ? normalizeResetEpochToIso(root.nextResetTime || root.resetAt || root.expireTime)
+    : "";
+  const credits = {
+    remaining,
+    total,
+    unit: "积分",
+    ...(hasParts ? {
+      breakdown: {
+        ...(plan !== null ? { plan } : {}),
+        ...(addon !== null ? { addon } : {}),
+        ...(reward !== null ? { reward } : {}),
+      },
+    } : {}),
+  };
+  return {
+    plan: String(root.packageName || root.planName || root.level || "").trim(),
+    credits,
+    resetAt,
+  };
+}
+
+export function parseWorkBuddyResources(data) {
+  if (!data || typeof data !== "object") return null;
+  const root = (data.data && typeof data.data === "object") ? data.data : data;
+  const arr = Array.isArray(root.Accounts)
+    ? root.Accounts
+    : Array.isArray(root.accounts)
+      ? root.accounts
+      : Array.isArray(root.list)
+        ? root.list
+        : Array.isArray(root.resources)
+          ? root.resources
+          : Array.isArray(root.Resources)
+            ? root.Resources
+            : [];
+  if (!arr.length) return null;
+  let remaining = 0;
+  let total = 0;
+  let planRem = 0;
+  let addonRem = 0;
+  let rewardRem = 0;
+  let resetAt = "";
+  let matched = 0;
+  for (const item of arr) {
+    if (!item || typeof item !== "object") continue;
+    const isCycle = item.CycleCapacityRemain !== undefined && item.CycleCapacityRemain !== null && item.CycleCapacityRemain !== "";
+    const rem = isCycle
+      ? wbNum(item.CycleCapacityRemain)
+      : wbNum(item.CapacityRemain ?? item.remain ?? item.remaining);
+    if (rem === null) continue;
+    matched += 1;
+    remaining += rem;
+    const cap = isCycle
+      ? wbNum(item.CycleCapacitySize ?? item.CapacitySize)
+      : wbNum(item.CapacitySize ?? item.total);
+    if (cap !== null) total += cap;
+    const typeHint = String(item.PackageName || item.ResourceType || item.type || item.name || "").toLowerCase();
+    if (/reward|bonus|gift|奖励|赠送/.test(typeHint)) rewardRem += rem;
+    else if (/addon|add-on|extra|purchase|加购|补充/.test(typeHint)) addonRem += rem;
+    else planRem += rem;
+    const itemReset = item.CycleEndTime || item.ExpireTime || item.nextResetTime || "";
+    if (!resetAt && itemReset) {
+      const iso = normalizeResetEpochToIso(itemReset);
+      if (iso) resetAt = iso;
+    }
+  }
+  if (!matched) return null;
+  return {
+    plan: "WorkBuddy",
+    credits: {
+      remaining,
+      total: total > 0 ? total : null,
+      unit: "积分",
+      breakdown: { plan: planRem, addon: addonRem, reward: rewardRem },
+    },
+    resetAt,
+  };
+}
+
+export async function fetchWorkBuddyCredits(token, { region = "cn", baseUrl = "", fetchImpl = fetch } = {}) {
+  const cleanTok = String(token || "").trim();
+  if (!cleanTok) return { ok: false, error: "缺少 WorkBuddy 登录凭证" };
+  const isIntl = region === "intl" || /workbuddy\.ai/i.test(String(baseUrl || ""));
+  const endpoint = String(baseUrl || "").trim().replace(/\/+$/, "") || (isIntl ? WORKBUDDY_ENDPOINTS.intl : WORKBUDDY_ENDPOINTS.cn);
+  const url = isIntl
+    ? `${endpoint}/v2/billing/meter/get-user-resource`
+    : `${endpoint}/billing/meter/get-user-resource-summary`;
+  const reqBody = isIntl
+    ? { PageNumber: 1, PageSize: 100, ProductCode: "p_tcaca", Status: [0, 3] }
+    : {};
+  try {
+    const res = await fetchImpl(url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${cleanTok}`,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify(reqBody),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (res.status === 401 || res.status === 403) {
+      return { ok: false, error: "登录态已过期或无权限（HTTP " + res.status + "），请重新粘贴 WorkBuddy Access Token" };
+    }
+    if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+    const data = await res.json();
+    const parsed = isIntl ? parseWorkBuddyResources(data) : parseWorkBuddySummary(data);
+    if (!parsed) return { ok: false, error: "接口已连通，但未解析出积分字段" };
+    return { ok: true, region: isIntl ? "intl" : "cn", ...parsed };
+  } catch (e) {
+    return { ok: false, error: String(e?.message || e).slice(0, 80) };
+  }
+}
+
 export async function fetchQuota(provider, account, fetchImpl = fetch, hooks = undefined) {
   const finalize = (snap) => {
     const enriched = {
@@ -1666,6 +1821,46 @@ export async function fetchQuota(provider, account, fetchImpl = fetch, hooks = u
     return finalize({ ...base, source: "manual_sync", windows: calWins, note: calNote });
   }
   if (provider.adapter === "manual") {
+    if (provider.id === "workbuddy") {
+      const wbToken = getAccountSecret(account.authRef);
+      const isIntl = /workbuddy\.ai/i.test(String(provider.baseUrl || "")) || /国际|intl/i.test(String(account.plan || ""));
+      if (wbToken) {
+        const wbRes = await fetchWorkBuddyCredits(wbToken, { region: isIntl ? "intl" : "cn", baseUrl: provider.baseUrl, fetchImpl });
+        if (wbRes.ok) {
+          const wins = wbRes.credits?.total
+            ? [{
+                label: "套餐积分",
+                usedPercent: clampPct(((wbRes.credits.total - wbRes.credits.remaining) / wbRes.credits.total) * 100),
+                resetAt: wbRes.resetAt || "",
+              }]
+            : calWins;
+          return finalize({
+            ...base,
+            plan: base.plan || wbRes.plan || (isIntl ? "国际版" : "国内版"),
+            windows: wins,
+            credits: wbRes.credits,
+            source: "workbuddy_api",
+            note: wbRes.region === "intl" ? "WorkBuddy 国际版计费接口" : "WorkBuddy 国内版计费接口",
+          });
+        }
+        return {
+          ...base,
+          ...(calCredits ? { credits: calCredits } : {}),
+          windows: calWins,
+          source: "workbuddy_api",
+          error: wbRes.error,
+          note: `WorkBuddy 积分查询失败：${wbRes.error}`,
+        };
+      }
+      if (!calWins.length && !calCredits) {
+        return {
+          ...base,
+          source: "manual",
+          note: "需 WorkBuddy 登录态凭证才能查积分：点 ⋯ → 编辑粘贴 Access Token（国内/国际版均支持，仅存钥匙串），或展开手动校准录入积分",
+        };
+      }
+      return finalize({ ...base, source: "manual_sync", windows: calWins, ...(calCredits ? { credits: calCredits } : {}), note: calNote });
+    }
     if (provider.id === "anthropic" || provider.id === "claude") {
       const claudeLive = await fetchClaudeOAuthQuota(fetchImpl);
       if (claudeLive?.windows?.length) {
@@ -1745,13 +1940,44 @@ export async function fetchQuota(provider, account, fetchImpl = fetch, hooks = u
   }
   const url = balanceUrl(provider, key);
   try {
-    const res = await fetchImpl(url, { headers: { Authorization: `Bearer ${key}`, Accept: "application/json" }, signal: AbortSignal.timeout(10000) });
+    let res = await fetchImpl(url, { headers: { Authorization: `Bearer ${key}`, Accept: "application/json" }, signal: AbortSignal.timeout(10000) });
+    if (!res.ok && (provider.id === "zhipu" || provider.id === "zai") && (res.status === 401 || res.status === 403 || res.status === 404)) {
+      const siblingBase = provider.id === "zhipu" ? "https://api.z.ai" : "https://open.bigmodel.cn";
+      const sibRes = await fetchImpl(`${siblingBase}/api/monitor/usage/quota/limit`, {
+        headers: { Authorization: `Bearer ${key}`, Accept: "application/json" },
+        signal: AbortSignal.timeout(8000),
+      }).catch(() => null);
+      if (sibRes && sibRes.ok) res = sibRes;
+    }
     if (!res.ok) return { ...base, plan: effPlan, windows: effWindows.map((w) => enrichWindowPace(w)), source: preferCodexWindows ? "codex_local" : "balance_api", error: `HTTP ${res.status}`, note: `查询失败 HTTP ${res.status}` };
     const data = await res.json();
     // Plan-window providers (GLM Coding Plan / Z.ai / Kimi Code / MiniMax Token Plan)
     if (provider.id === "zhipu" || provider.id === "zai") {
       const zPlan = parseZhipuPlanQuota(data);
       if (zPlan) return finalize({ ...base, plan: effPlan || zPlan.plan, windows: zPlan.windows, source: "balance_api", note: provider.id === "zai" ? "Z.ai 官方套餐接口" : "智谱 GLM 官方套餐接口" });
+      // Auto-retry sibling host (open.bigmodel.cn <-> api.z.ai) if a user pasted domestic vs international key
+      const siblingBase = provider.id === "zhipu" ? "https://api.z.ai" : "https://open.bigmodel.cn";
+      if (!String(provider.baseUrl || "").includes(siblingBase.replace("https://", ""))) {
+        try {
+          const sibRes = await fetchImpl(`${siblingBase}/api/monitor/usage/quota/limit`, {
+            headers: { Authorization: `Bearer ${key}`, Accept: "application/json" },
+            signal: AbortSignal.timeout(8000),
+          });
+          if (sibRes.ok) {
+            const sibData = await sibRes.json();
+            const sibPlan = parseZhipuPlanQuota(sibData);
+            if (sibPlan) {
+              return finalize({
+                ...base,
+                plan: effPlan || sibPlan.plan,
+                windows: sibPlan.windows,
+                source: "balance_api",
+                note: siblingBase.includes("z.ai") ? "Z.ai 官方套餐接口" : "智谱 GLM 官方套餐接口",
+              });
+            }
+          }
+        } catch {}
+      }
     }
     if (provider.id === "kimi-code") {
       const kPlan = parseKimiCodeQuota(data);
@@ -1763,7 +1989,13 @@ export async function fetchQuota(provider, account, fetchImpl = fetch, hooks = u
     }
     const bal = parseBalance(provider.id, data);
     const note = bal.raw
-      ? (preferCodexWindows ? `${codexLocal?.note || ""} · Key 有效` : ((calWins.length || calCredits) ? `${calNote} · Key 有效` : "Key 可用；该厂商无公开余额接口，可在「编辑」中手动校准百分比或积分"))
+      ? (preferCodexWindows
+          ? `${codexLocal?.note || ""} · Key 有效`
+          : ((calWins.length || calCredits)
+              ? `${calNote} · Key 有效`
+              : (provider.id === "zhipu" || provider.id === "zai")
+                ? "Key 可用（非 Coding Plan 订阅无窗口额度，开放平台无公开按量余额接口，可在「编辑」中手动校准）"
+                : "Key 可用；该厂商无公开余额接口，可在「编辑」中手动校准百分比或积分"))
       : (calWins.length ? `官方余额接口 · ${calNote}` : "官方余额接口");
     return finalize({ ...base, plan: effPlan, windows: effWindows, source: preferCodexWindows ? "codex_local" : "balance_api", balance: bal, ...(calCredits ? { credits: calCredits } : {}), note });
   } catch (e) {
