@@ -59,7 +59,7 @@ function resolveAdapterForId(id, rawAdapter) {
     id === "bailian-plan" || id === "anthropic" || id === "claude" || id === "muse-code" ||
     id === "workbuddy" || id === "cursor" || id === "github-copilot" || id === "windsurf" ||
     id === "kiro" || id === "command-code" || id === "qoder" || id === "amp" ||
-    id === "factory-droid" || id === "ollama-cloud" || id === "supergrok"
+    id === "factory-droid" || id === "ollama-cloud" || id === "supergrok" || id === "opencode-zen"
   ) {
     return "local_auto";
   }
@@ -436,6 +436,7 @@ export const EXTRA_DETECTABLE_PROVIDERS = [
   { id: "factory-droid", name: "Factory Droid", adapter: "local_auto", baseUrl: "https://api.factory.ai" },
   { id: "ollama-cloud", name: "Ollama Cloud", adapter: "local_auto", baseUrl: "https://ollama.com" },
   { id: "supergrok", name: "SuperGrok", adapter: "local_auto", baseUrl: "" },
+  { id: "opencode-zen", name: "OpenCode Zen", adapter: "local_auto", baseUrl: "https://opencode.ai" },
   // Unavailable-quota providers: 1-line explanation + official deep link only (no numeric card)
   { id: "muse", name: "Muse（个人版）", adapter: "unavailable", baseUrl: "" },
   { id: "trae", name: "Trae", adapter: "unavailable", baseUrl: "" },
@@ -2524,6 +2525,81 @@ export function parseSuperGrokQuota(data) {
   };
 }
 
+export function readOpenCodeZenLocalAuth({ dbPath = "", homeOverride = "", envOverride = null } = {}) {
+  const isHermetic = !dbPath && !homeOverride && Boolean(process.env.GC_PROVIDERS_DIR);
+  if (isHermetic) return { token: "", orgId: "", email: "", path: "" };
+  const env = envOverride || process.env;
+  const h = homeOverride || homeDir({ env });
+  const xdgData = String(env.XDG_DATA_HOME || path.join(h, ".local", "share"));
+  const candidate = dbPath || path.join(xdgData, "opencode", "opencode.db");
+  if (!candidate || !fs.existsSync(candidate)) return { token: "", orgId: "", email: "", path: "" };
+  let db = null;
+  try {
+    db = new DatabaseSync(candidate, { readOnly: true });
+    let orgId = "";
+    let token = "";
+    let email = "";
+    try {
+      const st = db.prepare("SELECT active_account_id, active_org_id FROM account_state LIMIT 1").get();
+      if (st?.active_org_id) orgId = String(st.active_org_id).trim();
+      if (st?.active_account_id) {
+        const acct = db.prepare("SELECT email, access_token FROM account WHERE id = ? LIMIT 1").get(st.active_account_id);
+        if (acct?.access_token) token = String(acct.access_token).trim();
+        if (acct?.email) email = String(acct.email).trim();
+      }
+    } catch {}
+    if (!token) {
+      try {
+        const ca = db.prepare("SELECT email, access_token FROM control_account WHERE active = 1 ORDER BY time_updated DESC LIMIT 1").get();
+        if (ca?.access_token) token = String(ca.access_token).trim();
+        if (!email && ca?.email) email = String(ca.email).trim();
+      } catch {}
+    }
+    if (!token) {
+      try {
+        const cred = db.prepare("SELECT value FROM credential WHERE (active = 1 OR active IS NULL) ORDER BY time_updated DESC LIMIT 5").all();
+        for (const row of cred) {
+          const val = String(row?.value || "").trim();
+          if (!val) continue;
+          if (val.startsWith("{")) {
+            try {
+              const j = JSON.parse(val);
+              const t = String(j?.access_token || j?.accessToken || j?.token || "").trim();
+              if (t) {
+                token = t;
+                if (!orgId && (j?.orgId || j?.org_id)) orgId = String(j.orgId || j.org_id).trim();
+                break;
+              }
+            } catch {}
+          } else if (val.length >= 16) {
+            token = val;
+            break;
+          }
+        }
+      } catch {}
+    }
+    return { token, orgId, email, path: candidate };
+  } catch {
+    return { token: "", orgId: "", email: "", path: "" };
+  } finally {
+    try { db?.close(); } catch {}
+  }
+}
+
+export function parseOpenCodeZenBilling(data) {
+  if (!data || typeof data !== "object") return null;
+  const root = (data.data && typeof data.data === "object") ? data.data : data;
+  // B8 spec: strictly balanceMicroCents / 1e8 = USD; NEVER substitute availableMicroCents
+  if (root.balanceMicroCents === undefined || root.balanceMicroCents === null) return null;
+  const micro = Number(root.balanceMicroCents);
+  if (!Number.isFinite(micro)) return null;
+  const usd = Math.max(0, micro / 1e8);
+  return {
+    plan: String(root.plan || "OpenCode Zen").trim(),
+    balance: { amount: usd.toFixed(2), currency: "USD" },
+  };
+}
+
 export function parseXaiManagementBalance(data) {
   if (!data || typeof data !== "object") return null;
   const root = (data.data && typeof data.data === "object") ? data.data : data;
@@ -2931,6 +3007,60 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
       ...(sawBroken ? { error: "输出格式变化" } : {}),
       note: sawBroken ? "百炼 CLI 输出格式变化，官方未返回该窗口。" : "请运行 bl auth login --console 登录后自动读取额度。",
     };
+  }
+  if (pid === "opencode-zen") {
+    const auth = hooks?.zenAuth || readOpenCodeZenLocalAuth();
+    if (!auth?.token) {
+      return {
+        ...base,
+        source: "unofficial",
+        status: "not_logged_in",
+        note: "未检测到本机 OpenCode Console 登录态；请先在 OpenCode 登录后刷新。",
+      };
+    }
+    if (!auth.orgId) {
+      return {
+        ...base,
+        source: "unofficial",
+        status: "not_logged_in",
+        note: "未确定 OpenCode 当前组织（x-org-id）；请在 OpenCode 切换当前组织后重试。",
+      };
+    }
+    const baseUrl = String(provider.baseUrl || "https://opencode.ai").replace(/\/+$/, "");
+    try {
+      const res = await fetchImpl(`${baseUrl}/console/api/billing/status`, {
+        headers: {
+          Authorization: `Bearer ${auth.token}`,
+          "x-org-id": auth.orgId,
+          Accept: "application/json",
+        },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (res.status === 401 || res.status === 403) {
+        return {
+          ...base,
+          source: "unofficial",
+          error: `HTTP ${res.status}`,
+          note: "登录已过期，去OpenCode重新登录后自动恢复。",
+        };
+      }
+      if (!res.ok) {
+        return { ...base, source: "unofficial", error: `HTTP ${res.status}`, note: `OpenCode Zen 余额查询失败 HTTP ${res.status}` };
+      }
+      const parsed = parseOpenCodeZenBilling(await res.json());
+      if (!parsed) {
+        return { ...base, source: "unofficial", error: "输出格式变化", note: "OpenCode Zen 接口未返回 balanceMicroCents 字段" };
+      }
+      return finalize({
+        ...base,
+        plan: base.plan || parsed.plan,
+        balance: parsed.balance,
+        source: "unofficial",
+        note: "OpenCode Zen 余额（非官方通道，本机只读引用）",
+      });
+    } catch (e) {
+      return { ...base, source: "unofficial", error: String(e?.message || e).slice(0, 80) };
+    }
   }
   if (pid === "supergrok") {
     const token = getAccountSecret(account?.authRef) || readSuperGrokLocalToken();

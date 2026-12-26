@@ -390,6 +390,7 @@ export const CLIENT_SCRIPT_PART = `
     anthropic: "claude-color.svg",
     claude: "claude-color.svg",
     opencode: "opencode.svg",
+    "opencode-zen": "opencode.svg",
     "command-code": "command-code.svg",
     "github-copilot": "copilot.svg",
     copilot: "copilot.svg",
@@ -1723,6 +1724,7 @@ export const CLIENT_SCRIPT_PART = `
     // Both Subscription Account & API Key (Subscription-first)
     "kimi-code": { modes: ["api_key", "account"], def: "api_key", modeLabel: "Kimi Code API Key / 本机 kimi login", cliHint: "粘贴 Kimi Code API Key 或在终端执行 kimi login，自动查询 5h / 7天窗口", apiKeyUrl: "https://www.kimi.com/code/console", homeUrl: "https://www.kimi.com/code", homeLabel: "kimi.com" },
     opencode: { modes: ["account", "api_key"], def: "account", modeLabel: "OpenCode 订阅账号 / Go API Key", cliHint: "支持在终端执行 opencode auth login 自动读取 5h / 7天 / 本月窗口，也可切到 API Key 登录", apiKeyUrl: "https://opencode.ai/auth", homeUrl: "https://opencode.ai/", homeLabel: "opencode.ai" },
+    "opencode-zen": { modes: ["account"], def: "account", modeLabel: "OpenCode Zen（非官方通道，默认关闭）", cliHint: "OpenCode Zen 没有官方查余额的通道。开启后 cooperation 会借用你本机 OpenCode 的登录查余额，可能随时失效；登录只在本机使用，不上传。", homeUrl: "https://opencode.ai/", homeLabel: "opencode.ai" },
     anthropic: { modes: ["account", "api_key"], def: "account", modeLabel: "Claude 订阅账号 / API Key", cliHint: "支持在终端执行 claude login 自动读取 Claude Pro/Max 订阅额度，也可切到 API Key 登录", apiKeyUrl: "https://console.anthropic.com/settings/keys", homeUrl: "https://console.anthropic.com/", homeLabel: "console.anthropic.com" },
     openai: { modes: ["account", "api_key"], def: "account", modeLabel: "ChatGPT 订阅账号 / OpenAI API Key", cliHint: "支持在终端执行 codex login 自动读取 ChatGPT Plus/Pro 额度，也可切到 API Key 登录", apiKeyUrl: "https://platform.openai.com/api-keys", homeUrl: "https://platform.openai.com/", homeLabel: "platform.openai.com" },
     // Muse split: personal (unavailable 1-line notice) vs Muse Code (official CLI)
