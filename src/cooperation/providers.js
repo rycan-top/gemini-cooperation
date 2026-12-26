@@ -55,7 +55,12 @@ function resolveAdapterForId(id, rawAdapter) {
   if (id === "gemini") return "gemini_existing";
   if (UNAVAILABLE_PROVIDER_IDS.has(id)) return "unavailable";
   if (id === "opencode" || id === "opencode-go") return "opencode_go";
-  if (id === "bailian-plan" || id === "anthropic" || id === "claude" || id === "muse-code" || id === "workbuddy" || id === "cursor" || id === "github-copilot" || id === "windsurf" || id === "kiro" || id === "command-code") {
+  if (
+    id === "bailian-plan" || id === "anthropic" || id === "claude" || id === "muse-code" ||
+    id === "workbuddy" || id === "cursor" || id === "github-copilot" || id === "windsurf" ||
+    id === "kiro" || id === "command-code" || id === "qoder" || id === "amp" ||
+    id === "factory-droid" || id === "ollama-cloud"
+  ) {
     return "local_auto";
   }
   if (VALID_ADAPTERS.has(rawAdapter)) return rawAdapter;
@@ -426,6 +431,10 @@ export const EXTRA_DETECTABLE_PROVIDERS = [
   { id: "windsurf", name: "Windsurf", adapter: "local_auto", baseUrl: "" },
   { id: "kiro", name: "Kiro", adapter: "local_auto", baseUrl: "" },
   { id: "workbuddy", name: "WorkBuddy AI", adapter: "local_auto", baseUrl: "" },
+  { id: "qoder", name: "Qoder", adapter: "local_auto", baseUrl: "" },
+  { id: "amp", name: "Amp", adapter: "local_auto", baseUrl: "" },
+  { id: "factory-droid", name: "Factory Droid", adapter: "local_auto", baseUrl: "https://api.factory.ai" },
+  { id: "ollama-cloud", name: "Ollama Cloud", adapter: "local_auto", baseUrl: "https://ollama.com" },
   // Unavailable-quota providers: 1-line explanation + official deep link only (no numeric card)
   { id: "muse", name: "Muse（个人版）", adapter: "unavailable", baseUrl: "" },
   { id: "trae", name: "Trae", adapter: "unavailable", baseUrl: "" },
@@ -2188,6 +2197,229 @@ export function readWindsurfCachedPlanInfo({ homeOverride = "", envOverride = nu
   return null;
 }
 
+export function parseAgyUsageOutput(stdout) {
+  const txt = String(stdout || "").trim();
+  if (!txt) return null;
+  try {
+    const j = JSON.parse(txt);
+    const root = (j.data && typeof j.data === "object") ? j.data : j;
+    const windows = [];
+    const list = Array.isArray(root.windows) ? root.windows : [];
+    for (const w of list) {
+      if (!w || typeof w !== "object") continue;
+      const pct = Number(w.usedPercent ?? w.used_percent ?? w.percent ?? NaN);
+      if (!Number.isFinite(pct)) continue;
+      windows.push(enrichWindowPace({
+        label: String(w.label || w.name || "周期限额"),
+        spanMs: Number(w.spanMs || 0),
+        usedPercent: clampPct(pct),
+        resetAt: normalizeResetEpochToIso(w.resetAt ?? w.reset_at ?? ""),
+      }));
+    }
+    if (!windows.length) {
+      for (const [k, label, spanMs] of [["five_hour", "5 小时", 5 * 3600 * 1000], ["weekly", "7 天", 7 * 86400 * 1000]]) {
+        const w = root[k];
+        if (!w || typeof w !== "object") continue;
+        const pct = Number(w.usedPercent ?? w.used_percent ?? w.percent ?? NaN);
+        if (!Number.isFinite(pct)) continue;
+        windows.push(enrichWindowPace({ label, spanMs, usedPercent: clampPct(pct), resetAt: normalizeResetEpochToIso(w.resetAt ?? w.reset_at ?? "") }));
+      }
+    }
+    return windows.length ? { plan: String(root.plan || "Antigravity").trim(), windows } : null;
+  } catch {
+    return null;
+  }
+}
+
+export function parseMuseUsageOutput(stdout) {
+  const txt = String(stdout || "").trim();
+  if (!txt) return null;
+  try {
+    const j = JSON.parse(txt);
+    const root = (j.data && typeof j.data === "object") ? j.data : j;
+    const windows = [];
+    if (Array.isArray(root.windows)) {
+      for (const w of root.windows) {
+        const pct = Number(w?.usedPercent ?? w?.used_percent ?? w?.percent ?? NaN);
+        if (!Number.isFinite(pct)) continue;
+        windows.push(enrichWindowPace({
+          label: String(w.label || "周期限额"),
+          spanMs: Number(w.spanMs || 0),
+          usedPercent: clampPct(pct),
+          resetAt: normalizeResetEpochToIso(w.resetAt ?? w.reset_at ?? ""),
+        }));
+      }
+    }
+    if (!windows.length && Number.isFinite(Number(root.usedPercent ?? root.used_percent))) {
+      windows.push(enrichWindowPace({
+        label: "周期限额",
+        spanMs: 7 * 86400 * 1000,
+        usedPercent: clampPct(Number(root.usedPercent ?? root.used_percent)),
+        resetAt: normalizeResetEpochToIso(root.resetAt ?? root.reset_at ?? ""),
+      }));
+    }
+    return windows.length ? { plan: String(root.plan || "Muse Code").trim(), windows } : null;
+  } catch {}
+  const m = txt.match(/(\d+(?:\.\d+)?)\s*%/);
+  if (m) {
+    return {
+      plan: "Muse Code",
+      windows: [enrichWindowPace({ label: "周期限额", spanMs: 7 * 86400 * 1000, usedPercent: clampPct(Number(m[1])) })],
+    };
+  }
+  return null;
+}
+
+export function parseQoderUsageInfo(data) {
+  if (!data || typeof data !== "object") return null;
+  const root = (data.data && typeof data.data === "object") ? data.data : data;
+  const rem = Number(root.remainingCredits ?? root.remaining ?? root.credits?.remaining ?? NaN);
+  const tot = Number(root.totalCredits ?? root.total ?? root.credits?.total ?? NaN);
+  const resetAt = normalizeResetEpochToIso(root.resetAt ?? root.reset_at ?? root.cycleEnd ?? "");
+  const packages = [];
+  if (Array.isArray(root.packages)) {
+    for (const pk of root.packages) {
+      if (!pk || typeof pk !== "object") continue;
+      const pkRem = Number(pk.remaining ?? pk.remain ?? NaN);
+      if (!Number.isFinite(pkRem)) continue;
+      packages.push({
+        name: String(pk.name || pk.type || "积分包").trim(),
+        remaining: pkRem,
+        total: Number.isFinite(Number(pk.total)) ? Number(pk.total) : null,
+        expiresAt: normalizeResetEpochToIso(pk.expiresAt ?? pk.expireTime ?? "") || null,
+      });
+    }
+  }
+  if (!Number.isFinite(rem) && !packages.length) return null;
+  const effRem = Number.isFinite(rem) ? rem : packages.reduce((s, p) => s + p.remaining, 0);
+  const effTot = Number.isFinite(tot) && tot > 0 ? tot : null;
+  const windows = effTot
+    ? [enrichWindowPace({ label: "积分月池", spanMs: 30 * 86400 * 1000, usedPercent: clampPct(((effTot - effRem) / effTot) * 100), remaining: effRem, total: effTot, resetAt })]
+    : [];
+  return {
+    plan: String(root.plan || root.tier || "Qoder").trim(),
+    region: String(root.region || "").toLowerCase().includes("intl") ? "intl" : "cn",
+    credits: { remaining: effRem, total: effTot, unit: "积分" },
+    packages: packages.length ? packages : null,
+    windows,
+  };
+}
+
+export function parseAmpUsageOutput(stdout) {
+  const txt = String(stdout || "").trim();
+  if (!txt) return null;
+  try {
+    const j = JSON.parse(txt);
+    const root = (j.data && typeof j.data === "object") ? j.data : j;
+    const rem = Number(root.remaining ?? root.creditsRemaining ?? root.credits?.remaining ?? NaN);
+    const tot = Number(root.total ?? root.creditsTotal ?? root.credits?.total ?? NaN);
+    if (Number.isFinite(rem)) {
+      const effTot = Number.isFinite(tot) && tot > 0 ? tot : null;
+      return {
+        plan: String(root.plan || "Amp").trim(),
+        credits: { remaining: rem, total: effTot, unit: "积分" },
+        windows: effTot
+          ? [enrichWindowPace({ label: "Credits", spanMs: 30 * 86400 * 1000, usedPercent: clampPct(((effTot - rem) / effTot) * 100), remaining: rem, total: effTot })]
+          : [],
+      };
+    }
+  } catch {}
+  const m = txt.match(/(\d+(?:\.\d+)?)\s*(?:\/|of)\s*(\d+(?:\.\d+)?)\s*(?:credits|积分)?/i);
+  if (m) {
+    const rem = Number(m[1]);
+    const tot = Number(m[2]);
+    if (Number.isFinite(rem) && Number.isFinite(tot) && tot > 0) {
+      return {
+        plan: "Amp",
+        credits: { remaining: rem, total: tot, unit: "积分" },
+        windows: [enrichWindowPace({ label: "Credits", spanMs: 30 * 86400 * 1000, usedPercent: clampPct(((tot - rem) / tot) * 100), remaining: rem, total: tot })],
+      };
+    }
+  }
+  return null;
+}
+
+export function parseFactoryDroidQuota(data) {
+  if (!data || typeof data !== "object") return null;
+  const root = (data.data && typeof data.data === "object") ? data.data : data;
+  const list = Array.isArray(root.limits) ? root.limits : (Array.isArray(root.windows) ? root.windows : []);
+  const windows = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    let pct = Number(item.usedPercent ?? item.used_percent ?? item.percent ?? NaN);
+    if (!Number.isFinite(pct)) {
+      const used = Number(item.used ?? NaN);
+      const limit = Number(item.limit ?? item.total ?? NaN);
+      if (Number.isFinite(used) && Number.isFinite(limit) && limit > 0) pct = (used / limit) * 100;
+    }
+    if (!Number.isFinite(pct)) continue;
+    windows.push(enrichWindowPace({
+      label: String(item.label || item.window || "滚动窗口"),
+      spanMs: Number(item.windowSeconds ? Number(item.windowSeconds) * 1000 : 0),
+      usedPercent: clampPct(pct),
+      resetAt: normalizeResetEpochToIso(item.resetAt ?? item.reset_at ?? ""),
+    }));
+  }
+  return windows.length ? { plan: String(root.plan || "Factory Droid").trim(), windows } : null;
+}
+
+export function parseOllamaCloudQuota(balanceData, usageData = null) {
+  const bal = (balanceData && typeof balanceData === "object") ? (balanceData.data || balanceData) : null;
+  const usg = (usageData && typeof usageData === "object") ? (usageData.data || usageData) : null;
+  let balance = null;
+  if (bal) {
+    const amt = Number(bal.balance ?? bal.available_balance ?? bal.remaining ?? NaN);
+    if (Number.isFinite(amt)) balance = { amount: amt.toFixed(2), currency: String(bal.currency || "USD") };
+  }
+  const windows = [];
+  if (usg) {
+    const list = Array.isArray(usg.windows) ? usg.windows : [];
+    for (const w of list) {
+      const pct = Number(w?.usedPercent ?? w?.used_percent ?? w?.percent ?? NaN);
+      if (!Number.isFinite(pct)) continue;
+      windows.push(enrichWindowPace({
+        label: String(w.label || "周期用量"),
+        spanMs: Number(w.spanMs || 0),
+        usedPercent: clampPct(pct),
+        resetAt: normalizeResetEpochToIso(w.resetAt ?? w.reset_at ?? ""),
+      }));
+    }
+  }
+  if (!balance && !windows.length) return null;
+  return { plan: "Ollama Cloud", ...(balance ? { balance } : {}), windows };
+}
+
+async function runAllowlistedCliQuota({ bin, argsList, parser, execOverride = null, notInstalledNote, notLoggedInNote, formatChangedNote }) {
+  if (!bin) {
+    return { ok: false, status: "not_installed", errorCode: "not_installed", note: notInstalledNote };
+  }
+  const runner = typeof execOverride === "function"
+    ? execOverride
+    : async (args) => execFileAsync(bin, args, { timeout: 6000, maxBuffer: 512 * 1024 });
+  let sawOutput = false;
+  for (const args of argsList) {
+    try {
+      const { stdout } = await runner(args);
+      const out = String(stdout || "").trim();
+      if (out) sawOutput = true;
+      const parsed = parser(out);
+      if (parsed) return { ok: true, parsed };
+    } catch (err) {
+      const msg = String(err?.stderr || err?.message || "");
+      if (err?.code === "ENOENT") {
+        return { ok: false, status: "not_installed", errorCode: "not_installed", note: notInstalledNote };
+      }
+      if (/not logged in|unauthenticated|unauthorized|login|expired|401|403/i.test(msg)) {
+        return { ok: false, status: "not_logged_in", errorCode: "auth_expired", error: "HTTP 401", note: notLoggedInNote };
+      }
+    }
+  }
+  if (sawOutput) {
+    return { ok: false, status: "channel_invalid", errorCode: "channel_broken", error: "输出格式变化", note: formatChangedNote };
+  }
+  return { ok: false, status: "not_logged_in", errorCode: "not_logged_in", note: notLoggedInNote };
+}
+
 export function parseKiroUsageOutput(stdout) {
   const txt = String(stdout || "").trim();
   if (!txt) return null;
@@ -2687,18 +2919,147 @@ async function fetchQuotaCore(provider, account, fetchImpl = fetch, hooks = unde
       };
     }
     if (pid === "muse-code") {
-      const museBin = process.env.GC_PROVIDERS_DIR ? "" : findCliBinaryInPath("muse");
-      if (!museBin) {
-        return { ...base, source: "official", status: "not_installed", note: "未检测到 Muse Code CLI，安装并登录后自动读取额度。" };
+      const museBin = hooks?.museBin || (process.env.GC_PROVIDERS_DIR ? "" : findCliBinaryInPath("muse"));
+      const r = await runAllowlistedCliQuota({
+        bin: museBin,
+        argsList: [["usage", "--json"], ["usage"]],
+        parser: parseMuseUsageOutput,
+        execOverride: hooks?.execMuse,
+        notInstalledNote: "未检测到 Muse Code CLI，安装并登录后自动读取额度。",
+        notLoggedInNote: "已安装 Muse Code CLI，请先在终端完成登录后刷新。",
+        formatChangedNote: "Muse Code CLI 输出格式变化，暂无法解析额度。",
+      });
+      if (r.ok) {
+        return finalize({ ...base, plan: base.plan || r.parsed.plan, windows: r.parsed.windows, source: "official", note: "Muse Code 官方 CLI（muse usage）" });
       }
-      try {
-        const { stdout } = await execFileAsync(museBin, ["quota", "--json"], { timeout: 5000 });
-        const parsed = JSON.parse(String(stdout || "").trim());
-        if (parsed && Array.isArray(parsed.windows) && parsed.windows.length) {
-          return finalize({ ...base, plan: base.plan || parsed.plan || "Muse Code", windows: parsed.windows, source: "official", note: "Muse Code 官方 CLI" });
+      return { ...base, source: "official", status: r.status, ...(r.error ? { error: r.error } : {}), note: r.note };
+    }
+    if (pid === "qoder") {
+      const qoderBin = hooks?.qoderBin || (process.env.GC_PROVIDERS_DIR ? "" : findCliBinaryInPath("qoder"));
+      const pat = getAccountSecret(account?.authRef);
+      if (pat && !hooks?.execQoder) {
+        const explicitBase = String(provider.baseUrl || "").trim().replace(/\/+$/, "");
+        const bases = explicitBase ? [explicitBase] : ["https://api.qoder.com", "https://api.qoder.cn"];
+        for (const b of bases) {
+          try {
+            const res = await fetchImpl(`${b}/v1/usage`, {
+              headers: { Authorization: `Bearer ${pat}`, Accept: "application/json" },
+              signal: AbortSignal.timeout(8000),
+            });
+            if (res.status === 401 || res.status === 403) continue;
+            if (!res.ok) continue;
+            const parsed = parseQoderUsageInfo(await res.json());
+            if (parsed) {
+              return finalize({
+                ...base,
+                plan: base.plan || parsed.plan,
+                windows: parsed.windows,
+                credits: parsed.credits,
+                ...(parsed.packages ? { packages: parsed.packages } : {}),
+                source: "official",
+                note: "Qoder 官方接口",
+              });
+            }
+          } catch {}
         }
-      } catch {}
-      return { ...base, source: "official", status: "not_logged_in", note: "已安装 Muse Code CLI，请先在终端完成登录后刷新。" };
+        return { ...base, source: "official", error: "HTTP 401", note: "Qoder PAT 无效或已过期，请更新后重试。" };
+      }
+      const r = await runAllowlistedCliQuota({
+        bin: qoderBin,
+        argsList: [["usage", "--json"]],
+        parser: (out) => { try { return parseQoderUsageInfo(JSON.parse(out)); } catch { return null; } },
+        execOverride: hooks?.execQoder,
+        notInstalledNote: "未检测到 Qoder CLI，安装登录或配置 PAT 后自动读取额度。",
+        notLoggedInNote: "已安装 Qoder，请先登录或配置 PAT 后刷新。",
+        formatChangedNote: "Qoder 输出格式变化，暂无法解析额度。",
+      });
+      if (r.ok) {
+        return finalize({
+          ...base,
+          plan: base.plan || r.parsed.plan,
+          windows: r.parsed.windows,
+          credits: r.parsed.credits,
+          ...(r.parsed.packages ? { packages: r.parsed.packages } : {}),
+          source: "official",
+          note: "Qoder 官方 CLI",
+        });
+      }
+      return { ...base, source: "official", status: r.status, ...(r.error ? { error: r.error } : {}), note: r.note };
+    }
+    if (pid === "amp") {
+      const ampBin = hooks?.ampBin || (process.env.GC_PROVIDERS_DIR ? "" : findCliBinaryInPath("amp"));
+      const r = await runAllowlistedCliQuota({
+        bin: ampBin,
+        argsList: [["usage", "--json"], ["usage"]],
+        parser: parseAmpUsageOutput,
+        execOverride: hooks?.execAmp,
+        notInstalledNote: "未检测到 Amp CLI，安装并登录后自动读取积分。",
+        notLoggedInNote: "已安装 Amp，请先登录后刷新。",
+        formatChangedNote: "Amp CLI 输出格式变化，暂无法解析积分。",
+      });
+      if (r.ok) {
+        return finalize({
+          ...base,
+          plan: base.plan || r.parsed.plan,
+          windows: r.parsed.windows,
+          ...(r.parsed.credits ? { credits: r.parsed.credits } : {}),
+          source: "official",
+          note: "Amp 官方 CLI（amp usage）",
+        });
+      }
+      return { ...base, source: "official", status: r.status, ...(r.error ? { error: r.error } : {}), note: r.note };
+    }
+    if (pid === "factory-droid") {
+      const key = getAccountSecret(account?.authRef) || String(hooks?.factoryKey || "").trim();
+      if (!key) {
+        return { ...base, source: "official", status: "not_logged_in", note: "请配置 Factory Droid API Key 后自动查询滚动窗口额度。" };
+      }
+      const baseUrl = String(provider.baseUrl || "https://api.factory.ai").replace(/\/+$/, "");
+      try {
+        const res = await fetchImpl(`${baseUrl}/api/billing/limits`, {
+          headers: { Authorization: `Bearer ${key}`, Accept: "application/json" },
+          signal: AbortSignal.timeout(8000),
+        });
+        if (res.status === 401 || res.status === 403) {
+          return { ...base, source: "official", error: `HTTP ${res.status}`, note: "Factory Droid 凭据无效或已过期，请重新配置。" };
+        }
+        if (!res.ok) return { ...base, source: "official", error: `HTTP ${res.status}`, note: `Factory Droid 查询失败 HTTP ${res.status}` };
+        const parsed = parseFactoryDroidQuota(await res.json());
+        if (!parsed) return { ...base, source: "official", error: "输出格式变化", note: "Factory Droid 接口未返回滚动窗口字段" };
+        return finalize({ ...base, plan: base.plan || parsed.plan, windows: parsed.windows, source: "official", note: "Factory Droid 官方计费接口" });
+      } catch (e) {
+        return { ...base, source: "official", error: String(e?.message || e).slice(0, 80) };
+      }
+    }
+    if (pid === "ollama-cloud") {
+      const key = getAccountSecret(account?.authRef);
+      if (!key) {
+        return { ...base, source: "official", status: "not_logged_in", note: "请配置 Ollama Cloud API Key（本地 Ollama 无额度不建卡）。" };
+      }
+      const baseUrl = String(provider.baseUrl || "https://ollama.com").replace(/\/+$/, "");
+      try {
+        const [balRes, usgRes] = await Promise.all([
+          fetchImpl(`${baseUrl}/api/balance`, { headers: { Authorization: `Bearer ${key}`, Accept: "application/json" }, signal: AbortSignal.timeout(8000) }).catch(() => null),
+          fetchImpl(`${baseUrl}/api/usage`, { headers: { Authorization: `Bearer ${key}`, Accept: "application/json" }, signal: AbortSignal.timeout(8000) }).catch(() => null),
+        ]);
+        if (balRes?.status === 401 || balRes?.status === 403 || usgRes?.status === 401 || usgRes?.status === 403) {
+          return { ...base, source: "official", error: "HTTP 401", note: "Ollama Cloud API Key 无效或已过期。" };
+        }
+        const balJson = balRes?.ok ? await balRes.json().catch(() => null) : null;
+        const usgJson = usgRes?.ok ? await usgRes.json().catch(() => null) : null;
+        const parsed = parseOllamaCloudQuota(balJson, usgJson);
+        if (!parsed) return { ...base, source: "official", error: "输出格式变化", note: "Ollama Cloud 接口未返回余额或用量字段" };
+        return finalize({
+          ...base,
+          plan: base.plan || parsed.plan,
+          windows: parsed.windows,
+          ...(parsed.balance ? { balance: parsed.balance } : {}),
+          source: "official",
+          note: "Ollama Cloud 官方接口",
+        });
+      } catch (e) {
+        return { ...base, source: "official", error: String(e?.message || e).slice(0, 80) };
+      }
     }
     if (pid === "kiro") {
       const kiroBin = hooks?.kiroBin || (process.env.GC_PROVIDERS_DIR ? "" : findCliBinaryInPath(["kiro-cli", "kiro"]));

@@ -3,6 +3,17 @@
 > 面向普通用户的功能与体验更新说明（App 内更新弹窗、热更新清单与 GitHub Release 均自动从此文件读取）。
 > 每次升级 `package.json` 版本号发版前，**必须**在文件顶部新增对应版本条目（`## [vX.Y.Z] - YYYY-MM-DD`），并按「新增功能 / 体验优化 / 问题修复」分组填写自然语言说明，禁止直接粘贴 `feat(...)` / `fix(...)` 等技术 commit 信息。详见 `docs/RELEASE_GUIDE.md`。
 
+## [v1.5.28] - 2026-12-27
+
+### 新增功能
+- 接入官方命令与官方计费接口组（统一白名单命令执行，自动识别未安装 / 未登录 / 输出格式变化三类降级）：
+  - **Muse Code**：改用官方 `muse usage` 命令读取额度，与 Muse 个人版完全分离
+  - **Qoder**：拆分为独立厂商卡片，支持官方 CLI 与 PAT 兜底读取积分月池与分包，自动识别国内 / 国际区
+  - **Amp**：通过官方 `amp usage` 读取 Credits 积分
+  - **Factory Droid**：接入官方计费限额接口读取滚动窗口
+  - **Ollama Cloud**：接入官方 `/api/balance` 与 `/api/usage` 接口（本地 Ollama 仍不建卡）
+  - **Antigravity (`agy`)**：新增 `agy usage --json` 解析器
+
 ## [v1.5.27] - 2026-12-27
 
 ### 新增功能

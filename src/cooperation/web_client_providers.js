@@ -1731,6 +1731,10 @@ export const CLIENT_SCRIPT_PART = `
     "command-code": { modes: ["account"], def: "account", modeLabel: "Command Code 本机登录态", cliHint: "在终端登录 Command Code 后自动读取积分与窗口额度", homeUrl: "https://commandcode.ai/", homeLabel: "commandcode.ai" },
     windsurf: { modes: ["account"], def: "account", modeLabel: "Windsurf 本机缓存", cliHint: "只读本机 Windsurf 缓存展示日/周窗口额度", homeUrl: "https://windsurf.com/subscription/usage", homeLabel: "windsurf.com" },
     kiro: { modes: ["account"], def: "account", modeLabel: "Kiro 官方 CLI", cliHint: "在终端运行 kiro-cli login 后自动读取积分月池", homeUrl: "https://kiro.dev/", homeLabel: "kiro.dev" },
+    qoder: { modes: ["account", "api_key"], def: "account", tokenLabel: "PAT", modeLabel: "Qoder 官方 CLI / PAT", cliHint: "本机登录 Qoder 或粘贴 PAT 自动读取积分月池与分包", homeUrl: "https://qoder.com/", homeLabel: "qoder.com" },
+    amp: { modes: ["account"], def: "account", modeLabel: "Amp 官方 CLI", cliHint: "本机安装并登录 Amp CLI 后自动读取 Credits", homeUrl: "https://ampcode.com/", homeLabel: "ampcode.com" },
+    "factory-droid": { modes: ["api_key"], def: "api_key", modeLabel: "Factory Droid API Key", cliHint: "粘贴 Factory Droid API Key 自动读取官方滚动窗口额度", apiKeyUrl: "https://app.factory.ai/settings/api-keys", homeUrl: "https://factory.ai/", homeLabel: "factory.ai" },
+    "ollama-cloud": { modes: ["api_key"], def: "api_key", modeLabel: "Ollama Cloud API Key", cliHint: "粘贴 Ollama Cloud API Key 自动读取官方余额与用量（本地 Ollama 无额度不建卡）", apiKeyUrl: "https://ollama.com/settings/keys", homeUrl: "https://ollama.com/", homeLabel: "ollama.com" },
     workbuddy: { modes: ["api_key"], def: "api_key", tokenLabel: "Access Token", modeLabel: "WorkBuddy Access Token（国内 / 国际版自动识别）", cliHint: "粘贴 WorkBuddy Access Token 自动同步积分与分包（自动识别国内/国际版，仅存钥匙串，不读加密文件、不存密码）。", homeUrl: "https://www.codebuddy.cn/", homeLabel: "codebuddy.cn" },
     // Unavailable-quota 1-line notice + deep link entries
     trae: { modes: ["account"], def: "account", unavailable: true, modeLabel: "查不到（仅官网查看）", cliHint: "这家查不到额度，cooperation 不显示猜测数字。", homeUrl: "https://www.trae.ai/account-setting#usage", homeLabel: "trae.ai" },
